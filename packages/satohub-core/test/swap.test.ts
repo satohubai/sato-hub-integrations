@@ -271,6 +271,109 @@ test("an HTTP error and a network error are refusals, not throws", async () => {
   assert.equal(!net.ok && net.code, "network_error");
 });
 
+// ── request binding: a genuine signature over someone else's build ─────────
+
+const USDC_BASE = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
+const WETH_BASE = "0x4200000000000000000000000000000000000006";
+const ADDR_INPUT: SwapBuildInput = { ...INPUT, token_in: USDC_BASE.toUpperCase().replace("0X", "0x"), token_out: WETH_BASE };
+
+async function codeFor(input: SwapBuildInput, body: Record<string, unknown>) {
+  const out = await buildVerifiedSwap(input, { ...OPTS, fetch: answer(sign(body)) });
+  return out.ok ? "ok" : out.code;
+}
+
+test("binding: the matching answer passes, address case and chain spelling do not matter", async () => {
+  assert.equal(await codeFor(ADDR_INPUT, BUILT), "ok");
+  assert.equal(await codeFor({ ...ADDR_INPUT, chain_in: "8453" }, { ...BUILT, chain: "Base" }), "ok");
+  assert.equal(await codeFor({ ...ADDR_INPUT, chain_in: "eip155:8453" }, BUILT), "ok");
+});
+
+test("binding: a signed answer with a different token_out is refused", async () => {
+  assert.equal(await codeFor(ADDR_INPUT, { ...BUILT, token_out: "0x000000000000000000000000000000000000beef" }), "wrong_answer");
+});
+
+test("binding: a signed answer with a different recipient is refused", async () => {
+  const mine = "0x1111111111111111111111111111111111111111";
+  const theirs = "0x2222222222222222222222222222222222222222";
+  assert.equal(await codeFor({ ...ADDR_INPUT, recipient: mine }, { ...BUILT, recipient: theirs }), "wrong_answer");
+  // No recipient asked, one in the answer: the output would go elsewhere.
+  assert.equal(await codeFor(ADDR_INPUT, { ...BUILT, recipient: theirs }), "wrong_answer");
+  // Asked and echoed (any case): passes.
+  assert.equal(await codeFor({ ...ADDR_INPUT, recipient: mine }, { ...BUILT, recipient: mine.toUpperCase().replace("0X", "0x") }), "ok");
+});
+
+test("binding: a signed answer for a different chain is refused", async () => {
+  assert.equal(await codeFor(ADDR_INPUT, { ...BUILT, chain: "polygon" }), "wrong_answer");
+  assert.equal(await codeFor(ADDR_INPUT, { ...BUILT, chain_out: "solana" }), "wrong_answer");
+});
+
+test("binding: a transaction with a different chain_id is refused", async () => {
+  assert.equal(await codeFor(ADDR_INPUT, { ...BUILT, tx: { ...BUILT.tx, chain_id: 137 } }), "wrong_answer");
+  assert.equal(await codeFor(ADDR_INPUT, { ...BUILT, tx: { ...BUILT.tx, chain_id: null } }), "wrong_answer");
+});
+
+// ── holds ──────────────────────────────────────────────────────────────────
+
+test("the real pause shape is refused as withheld with rule P0, before the null fee is read", async () => {
+  const reason = "Sato Hub has paused transactions. Nothing was routed or signed.";
+  const paused = {
+    ...BUILT,
+    venue: "none",
+    amount_out: "0",
+    sato_fee_bps: null,
+    sato_fee_recipient: null,
+    sato_fee_side: null,
+    sato_fee_token: null,
+    sato_fee_tier: null,
+    disclosure: "",
+    simulation: null,
+    preconditions: [],
+    tx: null,
+    withheld: { rule: "P0", reason },
+    receipt_url: null,
+    receipt: null,
+  };
+  const out = await buildVerifiedSwap(INPUT, { ...OPTS, fetch: answer(sign(paused)) });
+  assert.equal(out.ok, false);
+  if (!out.ok) {
+    assert.equal(out.code, "withheld");
+    assert.match(out.reason, /paused transactions.*\(rule P0\)/);
+  }
+});
+
+// ── signature refusals carry nothing to sign ───────────────────────────────
+
+test("no signature refusal exposes a transaction", async () => {
+  const s = sign(BUILT);
+  const cases = [
+    answer({ text: s.text.replace('"to":"0xrouter"', '"to":"0xattack"'), headers: s.headers }), // bad_signature
+    answer(sign(BUILT, STRANGER)), // unknown_kid
+    answer({ text: JSON.stringify({ ...BUILT, meta: { signature: null } }), headers: {} }), // unsigned
+  ];
+  const codes: string[] = [];
+  for (const f of cases) {
+    const out = await buildVerifiedSwap(INPUT, { ...OPTS, fetch: f });
+    assert.equal(out.ok, false);
+    if (out.ok) continue;
+    codes.push(out.code);
+    assert.equal("body" in out, false, `${out.code} carries a body`);
+    assert.ok(!JSON.stringify(out).includes("0xdeadbeef"), `${out.code} leaks calldata`);
+  }
+  assert.deepEqual(codes, ["bad_signature", "unknown_kid", "unsigned"]);
+});
+
+// ── the pin list guards itself ─────────────────────────────────────────────
+
+test("every pinned key's kid is the first 8 hex of sha256(raw x), and each is an Ed25519 OKP key", () => {
+  for (const k of PINNED_SATO_KEYS) {
+    assert.equal(k.kty, "OKP");
+    assert.equal(k.crv, "Ed25519");
+    assert.ok(k.x && Buffer.from(k.x, "base64url").length === 32, "x is a raw 32-byte key");
+    const kid = crypto.createHash("sha256").update(Buffer.from(k.x!, "base64url")).digest("hex").slice(0, 8);
+    assert.equal(k.kid, kid);
+  }
+});
+
 test("a call without a fee ceiling throws before anything is sent", async () => {
   let called = false;
   const f: FetchLike = async () => { called = true; return new Response("{}"); };

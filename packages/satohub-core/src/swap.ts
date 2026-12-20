@@ -10,8 +10,16 @@
  *      is taken on (`in` = the input token, `out` = the output token). A side
  *      you did not give a ceiling for is refused. A missing fee field is
  *      refused, never read as zero.
- *   3. THE ANSWER IS THE ONE YOU ASKED FOR: build-tx mode, the amount you sent,
- *      a route id, a transaction, signed recently.
+ *   3. THE ANSWER IS THE ONE YOU ASKED FOR: build-tx mode, a route id, a
+ *      transaction, signed recently, and bound to your request: the amount,
+ *      the input and output chains, each token you named by address, the
+ *      recipient, and the EVM chain id of the transaction.
+ *
+ * THE TAKER IS NOT BOUND. Sato Hub does not yet sign the taker into the
+ * answer, so a genuine build for another wallet would pass this check on the
+ * taker alone. Until the hub signs it, check the transaction's sender
+ * (`tx.from`, where your signer exposes it) and target (`tx.to`) yourself
+ * before you sign.
  *
  * Then it returns the UNSIGNED transaction. It never holds a key, never signs
  * and never broadcasts. You read the transaction, you sign it or you throw it
@@ -290,6 +298,106 @@ export function checkFeeCeiling(body: Record<string, unknown>, ceiling: FeeCeili
   return { ok: true, fee };
 }
 
+// ── request binding ─────────────────────────────────────────────────────────
+
+/**
+ * The swap chains and the spellings that name each, mirrored from the Sato Hub
+ * app's chain table (only what a swap request may say). The hub echoes either
+ * the caller's spelling or the display name, so both sides are read through
+ * this table before they are compared. A spelling not in it is compared as
+ * written, case-insensitively: a chain is never guessed.
+ */
+const SWAP_CHAIN_TABLE: ReadonlyArray<{ key: string; chainId: number | null; spellings: readonly string[] }> = [
+  { key: "base", chainId: 8453, spellings: ["base", "base-mainnet", "8453", "eip155:8453"] },
+  {
+    key: "bnb",
+    chainId: 56,
+    spellings: ["bnb chain", "bnb-chain", "bsc", "bnb", "bnbchain", "binance", "bnb-smart-chain", "bnb smart chain", "binance-smart-chain", "binance smart chain", "bsc-mainnet", "56", "eip155:56"],
+  },
+  { key: "arbitrum", chainId: 42161, spellings: ["arbitrum", "arb", "arbitrum-one", "arbitrum one", "arbitrum-mainnet", "42161", "eip155:42161"] },
+  { key: "polygon", chainId: 137, spellings: ["polygon", "matic", "pol", "polygon-pos", "polygon pos", "polygon-mainnet", "137", "eip155:137"] },
+  { key: "ethereum", chainId: 1, spellings: ["ethereum", "eth", "mainnet", "ethereum-mainnet", "1", "eip155:1"] },
+  { key: "solana", chainId: null, spellings: ["solana", "sol", "mainnet-beta", "solana-mainnet", "solana:5eykt4usfv8p8njdtrepy1vzqkqzkvdp"] },
+];
+
+const CHAIN_BY_SPELLING = new Map<string, { key: string; chainId: number | null }>();
+for (const c of SWAP_CHAIN_TABLE) for (const s of c.spellings) CHAIN_BY_SPELLING.set(s, { key: c.key, chainId: c.chainId });
+
+/** The chain key a spelling names, or the trimmed lowercase spelling itself when the table does not know it. */
+export function swapChainKey(spelling: string): string {
+  const t = spelling.trim().toLowerCase();
+  return CHAIN_BY_SPELLING.get(t)?.key ?? t;
+}
+
+function chainIdOf(spelling: string): number | null | undefined {
+  return CHAIN_BY_SPELLING.get(spelling.trim().toLowerCase())?.chainId;
+}
+
+const EVM_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+const SOLANA_ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+
+/** Same address: case-insensitive for EVM hex, exact for anything else (Solana base58 is case-sensitive). */
+function sameAddress(a: string, b: string): boolean {
+  return EVM_ADDRESS.test(a) && EVM_ADDRESS.test(b) ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+const isAddress = (s: string) => EVM_ADDRESS.test(s) || SOLANA_ADDRESS.test(s);
+
+/**
+ * Is this signed answer an answer to THIS request? A genuine Sato Hub
+ * signature over someone else's build must not pass. Checks the amount, the
+ * chains (normalised), each token you named by address (a symbol is resolved
+ * by the hub, so it cannot be compared), the recipient, and the EVM chain id.
+ *
+ * THE TAKER IS NOT BOUND: the hub does not yet sign it into the answer. Check
+ * the transaction's sender and target yourself before signing.
+ */
+export function checkRequestBinding(
+  input: SwapBuildInput,
+  body: Record<string, unknown>,
+  tx: Partial<UnsignedSwapTx>,
+): { ok: true } | SwapRefusal {
+  const wrong = (reason: string) => refuse("wrong_answer", reason);
+  if (body.amount_in !== input.amount_in) {
+    return wrong(`The answer is for amount_in ${JSON.stringify(body.amount_in)}, not the ${input.amount_in} you asked for.`);
+  }
+
+  const chain = str(body.chain);
+  if (!chain || swapChainKey(chain) !== swapChainKey(input.chain_in)) {
+    return wrong(`The answer is for chain ${JSON.stringify(body.chain)}, not ${input.chain_in}.`);
+  }
+  const wantOut = input.chain_out && swapChainKey(input.chain_out) !== swapChainKey(input.chain_in) ? swapChainKey(input.chain_out) : null;
+  const gotOutRaw = str(body.chain_out);
+  const gotOut = gotOutRaw && swapChainKey(gotOutRaw) !== swapChainKey(chain) ? swapChainKey(gotOutRaw) : null;
+  if (gotOut !== wantOut) {
+    return wrong(`The answer's output chain is ${JSON.stringify(body.chain_out)}, not ${input.chain_out ? JSON.stringify(input.chain_out) : "the same chain"}.`);
+  }
+
+  for (const k of ["token_in", "token_out"] as const) {
+    const asked = input[k].trim();
+    if (!isAddress(asked)) continue;
+    const got = str(body[k]);
+    if (!got || !sameAddress(got, asked)) return wrong(`The answer's ${k} is ${JSON.stringify(body[k])}, not the ${asked} you asked for.`);
+  }
+
+  const askedRecipient = input.recipient?.trim() || null;
+  const gotRecipient = str(body.recipient);
+  if (askedRecipient ? !gotRecipient || !sameAddress(gotRecipient, askedRecipient) : gotRecipient !== null) {
+    return wrong(
+      `The answer sends the output to ${gotRecipient ? gotRecipient : "the taker"}, not to ${askedRecipient ?? "the taker"} as you asked.`,
+    );
+  }
+
+  const wantId = chainIdOf(input.chain_in);
+  if (typeof wantId === "number" && tx.chain_id !== wantId) {
+    return wrong(`The transaction is for chain id ${JSON.stringify(tx.chain_id ?? null)}, not ${wantId} (${input.chain_in}).`);
+  }
+  if (wantId === null && tx.chain_id != null) {
+    return wrong(`The transaction carries EVM chain id ${tx.chain_id}, but you asked for ${input.chain_in}.`);
+  }
+  return { ok: true };
+}
+
 /**
  * Fetch a swap build from Sato Hub, verify it and check its fee. Returns the
  * unsigned transaction, or a refusal with a plain reason. Never throws for
@@ -336,14 +444,19 @@ export async function buildVerifiedSwap(input: SwapBuildInput, opts: BuildVerifi
   if (!res.ok) {
     const err = (parsed as { error?: unknown; message?: unknown } | null) ?? {};
     const said = str(err.message) ?? str(err.error);
-    return refuse("http_error", `Sato Hub answered ${res.status}${said ? `: ${said}` : "."}`, { status: res.status, body: parsed });
+    // An error body is unverified: only its error text comes back, never anything that could be signed.
+    return refuse("http_error", `Sato Hub answered ${res.status}${said ? `: ${said}` : "."}`, {
+      status: res.status,
+      body: { error: str(err.error), message: str(err.message) },
+    });
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return refuse("bad_response", "Sato Hub's answer was not a JSON object.");
   const body = parsed as Record<string, unknown>;
 
   // 1. The signature, against pinned keys only. Before anything in the body is believed.
+  //    A signature refusal carries NO body: an unverified transaction must never reach a caller.
   const sig = verifyPinned(text, res.headers, body, keys);
-  if (!sig.ok) return { ...sig, body };
+  if (!sig.ok) return sig;
   const signedAt = Date.parse(sig.signed_at);
   if (!Number.isFinite(signedAt)) return refuse("bad_signature", "The signature's timestamp cannot be read.", { body });
   const age = now() - signedAt;
@@ -358,21 +471,24 @@ export async function buildVerifiedSwap(input: SwapBuildInput, opts: BuildVerifi
   if (body.mode !== "build-tx") return refuse("wrong_answer", `Expected a build-tx answer, got mode ${JSON.stringify(body.mode)}.`, { body });
   const routeId = str(body.route_id);
   if (!routeId) return refuse("wrong_answer", "The answer carries no route_id.", { body });
-  if (body.amount_in !== input.amount_in) {
-    return refuse("wrong_answer", `The answer is for amount_in ${JSON.stringify(body.amount_in)}, not the ${input.amount_in} you asked for.`, { body });
-  }
 
-  // 3. The fee, against your ceiling.
-  const fee = checkFeeCeiling(body, opts.feeCeiling);
-  if (!fee.ok) return { ...fee, body };
-
-  // 4. A transaction, or the hub's own reason for withholding it.
+  // 3. No transaction: the hub's own reason (a pause, a policy hold, a gate refusal), before
+  //    any fee is read. A held answer carries null fee fields by design; that is a hold, not a fee problem.
   const tx = body.tx as UnsignedSwapTx | null | undefined;
   if (!tx || typeof tx !== "object") {
     const w = body.withheld as { reason?: unknown; rule?: unknown } | null | undefined;
     const why = str(w?.reason) ?? "Sato Hub returned no transaction.";
     return refuse("withheld", str(w?.rule) ? `${why} (rule ${w!.rule})` : why, { body });
   }
+
+  // 4. Bound to YOUR request: amount, chains, address tokens, recipient, chain id.
+  const binding = checkRequestBinding(input, body, tx);
+  if (!binding.ok) return { ...binding, body };
+
+  // 5. The fee, against your ceiling.
+  const fee = checkFeeCeiling(body, opts.feeCeiling);
+  if (!fee.ok) return { ...fee, body };
+
   if (!(str(tx.to) && str(tx.data)) && !str(tx.transaction_base64)) {
     return refuse("bad_response", "The transaction has neither a target and calldata nor a Solana transaction.", { body });
   }

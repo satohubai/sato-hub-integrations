@@ -164,8 +164,25 @@ and the header signature fails, which is the point.
 2. the **signed** fee is at or below **your** ceiling, for the leg it is taken
    on (`in` = the input token, `out` = the output token). A leg you give no
    ceiling is refused, and a missing fee field is refused, never read as zero;
-3. the answer is a build-tx answer for the amount you sent, with a route id and
-   a transaction, signed within the last two minutes (`maxAgeMs`).
+3. the answer is a build-tx answer with a route id and a transaction, signed
+   within the last two minutes (`maxAgeMs`), and bound to **your** request: the
+   amount, the input and output chains (spellings normalised, so `bsc` and
+   `BNB Chain` match), each token you named by address (case-insensitive on
+   EVM, exact on Solana; a symbol is resolved by the hub and cannot be
+   compared), the recipient, and the transaction's EVM chain id. Anything else
+   is refused as `wrong_answer`.
+
+**The taker is not bound.** Sato Hub does not yet sign the taker into the
+answer, so this package cannot tell a build for your wallet from a genuine
+build for another one. Until the hub signs it, check the transaction's sender
+(`tx.from`, where your signer exposes it) and target (`tx.to`) yourself before
+you sign. A recipient is echoed by the hub only on a cross-chain order, so a
+same-chain request that names a recipient is refused rather than sent to the
+taker.
+
+A held answer (a pause, a policy hold, a gate refusal: `tx: null` with
+`withheld`) comes back as `withheld` with the hub's rule and reason, before any
+fee is read.
 
 It never holds a key, never signs and never broadcasts. You sign the
 transaction yourself, or you discard it.
