@@ -1,0 +1,282 @@
+/**
+ * buildVerifiedSwap against a mocked fetch and a key pair made in the test.
+ * No network. The fixture body is the shape POST /api/swap/quote answers in
+ * build-tx mode (the Sato Hub app's own route test fixture), signed with the
+ * hub's construction: meta materialised, canonical body signature embedded at
+ * meta.signature, then the header signature over the exact serialised bytes.
+ */
+
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import { test } from "node:test";
+
+import {
+  DEFAULT_USER_AGENT,
+  PINNED_SATO_KEYS,
+  SatoHubClient,
+  bodyForSigning,
+  buildVerifiedSwap,
+  canonicalJson,
+  checkFeeCeiling,
+  signingMessage,
+  type FetchLike,
+  type Jwk,
+  type SwapBuildInput,
+} from "../src/index.js";
+
+// ── keys ───────────────────────────────────────────────────────────────────
+
+const b64url = (b: Buffer) => b.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+/** kid = first 8 hex of SHA-256 over the raw 32-byte public key, as the hub derives it. */
+function makeKey() {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
+  const jwk = publicKey.export({ format: "jwk" }) as { x: string };
+  const kid = crypto.createHash("sha256").update(Buffer.from(jwk.x, "base64url")).digest("hex").slice(0, 8);
+  const pub: Jwk = { kty: "OKP", crv: "Ed25519", x: jwk.x, kid, use: "sig", alg: "EdDSA" };
+  return { pub, privateKey, kid };
+}
+
+const HUB = makeKey();
+const STRANGER = makeKey();
+const PINNED = [HUB.pub];
+
+const NOW = Date.parse("2026-12-19T12:00:00.000Z");
+const SIGNED_AT = "2026-12-19T11:59:30.000Z";
+
+// ── the hub's signedJson, reproduced ───────────────────────────────────────
+
+function sign(input: Record<string, unknown>, key = HUB, signedAt = SIGNED_AT) {
+  const meta = input.meta && typeof input.meta === "object" ? { ...(input.meta as object) } : {};
+  const shaped = { ...input, meta };
+  const bodySig = b64url(crypto.sign(null, signingMessage(signedAt, canonicalJson(bodyForSigning(shaped))), key.privateKey));
+  const out = {
+    ...shaped,
+    meta: { ...meta, signature: { alg: "EdDSA", kid: key.kid, sig: bodySig, signed_at: signedAt, jwks_url: "https://satohub.ai/.well-known/jwks.json", canonicalization: "…" } },
+  };
+  const text = JSON.stringify(out);
+  const headerSig = b64url(crypto.sign(null, signingMessage(signedAt, text), key.privateKey));
+  return {
+    text,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "Sato-Signature": `kid=${key.kid}, alg=EdDSA, sig=${headerSig}`,
+      "Sato-Signed-At": signedAt,
+    } as Record<string, string>,
+  };
+}
+
+const BUILT = {
+  mode: "build-tx",
+  route_id: "rt_abcdef123456",
+  venue: "kyberswap",
+  chain: "base",
+  chain_out: null,
+  recipient: null,
+  bridge: null,
+  token_in: "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+  token_out: "0x4200000000000000000000000000000000000006",
+  amount_in: "1000000",
+  amount_out: "999000",
+  sato_fee_bps: 15,
+  sato_fee_recipient: "0xfee",
+  sato_fee_side: "in",
+  sato_fee_token: "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+  sato_fee_tier: "major",
+  referral: null,
+  price_impact: null,
+  disclosure: "The fee is stated before anything is signed.",
+  chosen_by: [],
+  alternatives: [],
+  preflight: null,
+  unavailable_venues: [],
+  gate: { verdict: "go", refusals: [], policy_id: "pol_1", policy_version: 3 },
+  gate_result: null,
+  simulation: { ok: true, lane: "evm_rpc", gas: "210000", expectedOut: null, revert: null, reason: null, checked_at: SIGNED_AT, digest: "a".repeat(64) },
+  preconditions: [{ kind: "approval", token: "0x8335…", spender: "0xrouter" }],
+  tx: { to: "0xrouter", approval_target: "0xrouter", data: "0xdeadbeef", value: "0", gas: null, chain_id: 8453, transaction_base64: null },
+  withheld: null,
+  checked_at: SIGNED_AT,
+  caveat: "A quote is a reading of this moment.",
+  lane: "same-chain",
+  receipt_url: "https://satohub.ai/r/rt_abcdef123456",
+  receipt: { written: true, degraded: false, reason: null },
+  non_custodial: "Sato Hub holds no keys, signs nothing and broadcasts nothing.",
+};
+
+const INPUT: SwapBuildInput = {
+  chain_in: "base",
+  token_in: "USDC",
+  token_out: "WETH",
+  amount_in: "1000000",
+  taker: "0x000000000000000000000000000000000000dEaD",
+};
+
+type Call = { url: string; init?: RequestInit };
+
+function answer(signed: { text: string; headers: Record<string, string> }, calls: Call[] = [], status = 200): FetchLike {
+  return async (url, init) => {
+    calls.push({ url, init });
+    return new Response(signed.text, { status, headers: signed.headers });
+  };
+}
+
+const OPTS = { feeCeiling: { in: 20 }, pinnedKeys: PINNED, now: () => NOW };
+
+// ── the cases ──────────────────────────────────────────────────────────────
+
+test("a valid signed build passes and returns the unsigned transaction, fee, route id and receipt", async () => {
+  const calls: Call[] = [];
+  const out = await buildVerifiedSwap(INPUT, { ...OPTS, fetch: answer(sign(BUILT), calls) });
+  assert.equal(out.ok, true, out.ok ? "" : out.reason);
+  if (!out.ok) return;
+  assert.deepEqual(out.unsignedTx, BUILT.tx);
+  assert.equal(out.routeId, "rt_abcdef123456");
+  assert.deepEqual(out.fee, { bps: 15, side: "in", token: BUILT.sato_fee_token, tier: "major", recipient: "0xfee" });
+  assert.equal(out.quote.amount_out, "999000");
+  assert.equal(out.quote.preconditions.length, 1);
+  assert.deepEqual(out.receipt, { url: BUILT.receipt_url, written: true, degraded: false, reason: null });
+  assert.equal(out.signature.kid, HUB.kid);
+  assert.equal(out.signature.via, "header");
+
+  // The request: POST /api/swap/quote, build-tx, a timeout signal, and nothing invented.
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]!.url, "https://satohub.ai/api/swap/quote");
+  assert.equal(calls[0]!.init?.method, "POST");
+  assert.ok(calls[0]!.init?.signal, "the request carries a timeout signal");
+  assert.deepEqual(JSON.parse(String(calls[0]!.init?.body)), { ...INPUT, mode: "build-tx" });
+});
+
+test("the body signature alone verifies when a proxy dropped the headers", async () => {
+  const s = sign(BUILT);
+  const out = await buildVerifiedSwap(INPUT, { ...OPTS, fetch: answer({ text: s.text, headers: { "content-type": "application/json" } }) });
+  assert.equal(out.ok, true, out.ok ? "" : out.reason);
+  if (out.ok) assert.equal(out.signature.via, "body");
+});
+
+test("a tampered body is refused, and no transaction comes back", async () => {
+  const s = sign(BUILT);
+  const tampered = { ...s, text: s.text.replace('"to":"0xrouter"', '"to":"0xattack"') };
+  assert.notEqual(tampered.text, s.text);
+  const out = await buildVerifiedSwap(INPUT, { ...OPTS, fetch: answer(tampered) });
+  assert.equal(out.ok, false);
+  if (out.ok) return;
+  assert.equal(out.code, "bad_signature");
+  assert.equal("unsignedTx" in out, false);
+
+  // A lowered fee, re-serialised without the headers, fails the body signature too.
+  const lowered = JSON.parse(s.text);
+  lowered.sato_fee_bps = 1;
+  const out2 = await buildVerifiedSwap(INPUT, { ...OPTS, fetch: answer({ text: JSON.stringify(lowered), headers: {} }) });
+  assert.equal(out2.ok, false);
+  if (!out2.ok) assert.equal(out2.code, "bad_signature");
+});
+
+test("a key id the package does not pin is refused, and no key is fetched", async () => {
+  const calls: Call[] = [];
+  const out = await buildVerifiedSwap(INPUT, { ...OPTS, fetch: answer(sign(BUILT, STRANGER), calls) });
+  assert.equal(out.ok, false);
+  if (!out.ok) {
+    assert.equal(out.code, "unknown_kid");
+    assert.match(out.reason, new RegExp(STRANGER.kid));
+  }
+  assert.equal(calls.length, 1, "only the build call; no JWKS fetch");
+  assert.ok(!calls.some((c) => c.url.includes("jwks")));
+});
+
+test("with the shipped pin list (empty in this release) every answer is refused", async () => {
+  assert.equal(PINNED_SATO_KEYS.length, 0);
+  const out = await buildVerifiedSwap(INPUT, { feeCeiling: { in: 20 }, now: () => NOW, fetch: answer(sign(BUILT)) });
+  assert.equal(out.ok, false);
+  if (!out.ok) assert.equal(out.code, "unknown_kid");
+});
+
+test("an unsigned answer is refused", async () => {
+  const out = await buildVerifiedSwap(INPUT, { ...OPTS, fetch: answer({ text: JSON.stringify({ ...BUILT, meta: { signature: null } }), headers: {} }) });
+  assert.equal(out.ok, false);
+  if (!out.ok) assert.equal(out.code, "unsigned");
+});
+
+test("a fee above the ceiling is refused", async () => {
+  const out = await buildVerifiedSwap(INPUT, { ...OPTS, feeCeiling: { in: 10 }, fetch: answer(sign(BUILT)) });
+  assert.equal(out.ok, false);
+  if (!out.ok) {
+    assert.equal(out.code, "fee_above_ceiling");
+    assert.match(out.reason, /15 bps.*10 bps/);
+  }
+  // At the ceiling exactly is accepted.
+  const at = await buildVerifiedSwap(INPUT, { ...OPTS, feeCeiling: { in: 15 }, fetch: answer(sign(BUILT)) });
+  assert.equal(at.ok, true);
+});
+
+test("a fee on a leg the ceiling does not name is refused", async () => {
+  const out = await buildVerifiedSwap(INPUT, { ...OPTS, feeCeiling: { out: 100 }, fetch: answer(sign(BUILT)) });
+  assert.equal(out.ok, false);
+  if (!out.ok) assert.equal(out.code, "fee_side_not_allowed");
+});
+
+test("missing or null fee fields are refused, never read as zero", async () => {
+  const { sato_fee_bps: _b, ...noBps } = BUILT;
+  const { sato_fee_side: _s, ...noSide } = BUILT;
+  for (const body of [noBps, noSide, { ...BUILT, sato_fee_bps: null }, { ...BUILT, sato_fee_side: null }, { ...BUILT, sato_fee_bps: "15" }]) {
+    const out = await buildVerifiedSwap(INPUT, { ...OPTS, fetch: answer(sign(body as Record<string, unknown>)) });
+    assert.equal(out.ok, false);
+    if (!out.ok) assert.equal(out.code, "fee_missing", JSON.stringify(body).slice(0, 80));
+  }
+  // A stated zero fee with no leg is a real zero, and passes.
+  assert.equal(checkFeeCeiling({ sato_fee_bps: 0, sato_fee_side: null }, { in: 0 }).ok, true);
+});
+
+test("the default user agent is the package's own, unchanged", async () => {
+  assert.equal(DEFAULT_USER_AGENT, "satohub-core-client/0.2.3");
+  const calls: Call[] = [];
+  await buildVerifiedSwap(INPUT, { ...OPTS, fetch: answer(sign(BUILT), calls) });
+  assert.equal((calls[0]!.init?.headers as Record<string, string>)["user-agent"], DEFAULT_USER_AGENT);
+
+  // Through a client, the client's own user agent and base URL are used.
+  const viaClient: Call[] = [];
+  const client = new SatoHubClient({ fetch: answer(sign(BUILT), viaClient), userAgent: "my-agent/1.0", baseUrl: "https://preview.example" });
+  const out = await client.buildVerifiedSwap(INPUT, OPTS);
+  assert.equal(out.ok, true);
+  assert.equal(viaClient[0]!.url, "https://preview.example/api/swap/quote");
+  assert.equal((viaClient[0]!.init?.headers as Record<string, string>)["user-agent"], "my-agent/1.0");
+});
+
+test("a withheld build returns the hub's reason, not a transaction", async () => {
+  const out = await buildVerifiedSwap(INPUT, {
+    ...OPTS,
+    fetch: answer(sign({ ...BUILT, tx: null, withheld: { reason: "unknown refuses by default", rule: "E3" } })),
+  });
+  assert.equal(out.ok, false);
+  if (!out.ok) {
+    assert.equal(out.code, "withheld");
+    assert.match(out.reason, /unknown refuses by default \(rule E3\)/);
+  }
+});
+
+test("an answer for a different amount, a stale signature, or a recommend answer is refused", async () => {
+  const other = await buildVerifiedSwap(INPUT, { ...OPTS, fetch: answer(sign({ ...BUILT, amount_in: "999999999" })) });
+  assert.equal(!other.ok && other.code, "wrong_answer");
+  const stale = await buildVerifiedSwap(INPUT, { ...OPTS, fetch: answer(sign(BUILT, HUB, "2026-12-19T11:00:00.000Z")) });
+  assert.equal(!stale.ok && stale.code, "stale");
+  const rec = await buildVerifiedSwap(INPUT, { ...OPTS, fetch: answer(sign({ ...BUILT, mode: "recommend" })) });
+  assert.equal(!rec.ok && rec.code, "wrong_answer");
+});
+
+test("an HTTP error and a network error are refusals, not throws", async () => {
+  const http = await buildVerifiedSwap(INPUT, { ...OPTS, fetch: answer({ text: JSON.stringify({ error: "Missing required field: taker." }), headers: {} }, [], 400) });
+  assert.equal(!http.ok && http.code, "http_error");
+  if (!http.ok) assert.equal(http.status, 400);
+  const net = await buildVerifiedSwap(INPUT, { ...OPTS, fetch: async () => { throw new Error("ECONNRESET"); } });
+  assert.equal(!net.ok && net.code, "network_error");
+});
+
+test("a call without a fee ceiling throws before anything is sent", async () => {
+  let called = false;
+  const f: FetchLike = async () => { called = true; return new Response("{}"); };
+  await assert.rejects(buildVerifiedSwap(INPUT, { fetch: f } as never), /feeCeiling is required/);
+  await assert.rejects(buildVerifiedSwap(INPUT, { feeCeiling: {}, fetch: f }), /names no fee leg/);
+  await assert.rejects(buildVerifiedSwap(INPUT, { feeCeiling: { in: -1 }, fetch: f }), /non-negative/);
+  await assert.rejects(buildVerifiedSwap({ ...INPUT, amount_in: "1.5" }, { feeCeiling: { in: 5 }, fetch: f }), /integer string/);
+  assert.equal(called, false);
+});

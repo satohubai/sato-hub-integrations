@@ -22,6 +22,7 @@
 import type { CheckResponse, CustodySubjectKind, InstallCheckResponse } from "./custody.js";
 import type { RecipientHostedInput, RecipientIncludeField, RecipientReading } from "./scan.js";
 import { verifyBodySignature, verifyResponseSignature, type Jwks, type VerifyResult } from "./verify.js";
+import { buildVerifiedSwap, type BuildVerifiedSwapOptions, type SwapBuildInput, type VerifiedSwapResult } from "./swap.js";
 
 /**
  * The default User-Agent: the client's name and this package's version. Sato Hub's analytics
@@ -236,6 +237,25 @@ export class SatoHubClient {
   async checkRecipient(input: RecipientHostedInput, opts: { include?: readonly RecipientIncludeField[] } = {}): Promise<SatoResponse<RecipientReading>> {
     if (!input?.chain?.trim() || !input?.to?.trim()) throw new Error("chain and to are required.");
     return this.postJson("/api/scan/recipient", recipientBody(input, opts.include)) as Promise<SatoResponse<RecipientReading>>;
+  }
+
+  /**
+   * Ask Sato Hub to build a swap, then hand back the UNSIGNED transaction only
+   * if the signature verifies against a pinned key and the signed fee fits
+   * `opts.feeCeiling`. Uses this client's base URL, fetch, timeout and user
+   * agent. Never signs. See `buildVerifiedSwap` in swap.ts.
+   */
+  async buildVerifiedSwap(
+    input: SwapBuildInput,
+    opts: Omit<BuildVerifiedSwapOptions, "baseUrl" | "fetch" | "userAgent">,
+  ): Promise<VerifiedSwapResult> {
+    return buildVerifiedSwap(input, {
+      timeoutMs: Math.max(this.timeoutMs, 45_000),
+      ...opts,
+      baseUrl: this.baseUrl,
+      fetch: this.doFetch,
+      userAgent: this.userAgent,
+    });
   }
 
   // ── wire ─────────────────────────────────────────────────────────────────

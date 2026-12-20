@@ -153,6 +153,60 @@ Verify the **bytes as received**, never a re-serialised object: one added space
 and the header signature fails, which is the point.
 [The scheme.](https://satohub.ai/.well-known/sato-signing.json)
 
+## A verified swap build: check the signature and the fee before you sign
+
+`buildVerifiedSwap` asks Sato Hub to build a swap (`POST /api/swap/quote`,
+`mode: "build-tx"`) and hands back the **unsigned** transaction only when:
+
+1. the signature verifies against a public key **pinned in this package**. A
+   key id it does not already hold is refused; no key is ever fetched at run
+   time, so a key change reaches you only through a new release;
+2. the **signed** fee is at or below **your** ceiling, for the leg it is taken
+   on (`in` = the input token, `out` = the output token). A leg you give no
+   ceiling is refused, and a missing fee field is refused, never read as zero;
+3. the answer is a build-tx answer for the amount you sent, with a route id and
+   a transaction, signed within the last two minutes (`maxAgeMs`).
+
+It never holds a key, never signs and never broadcasts. You sign the
+transaction yourself, or you discard it.
+
+```ts
+import { buildVerifiedSwap } from "satohub-core";
+
+const out = await buildVerifiedSwap(
+  {
+    chain_in: "base",
+    token_in: "USDC",
+    token_out: "WETH",
+    amount_in: "1000000", // 1 USDC, in its smallest unit
+    taker: "0xYourAddress",
+  },
+  { feeCeiling: { in: 30 } }, // your own limit, in basis points
+);
+
+if (out.ok) {
+  // out.unsignedTx   to / data / value / chain_id, or transaction_base64 on Solana
+  // out.fee          { bps, side, token, tier, recipient }, as signed
+  // out.quote        venue, amounts, disclosure, preconditions (approvals you still owe)
+  // out.routeId, out.receipt
+} else {
+  // out.code: "unknown_kid" | "bad_signature" | "fee_above_ceiling" | "fee_missing" | "withheld" | ...
+  console.log(out.reason); // a plain sentence; nothing to sign came back
+}
+```
+
+`client.buildVerifiedSwap(input, opts)` does the same with a client's base URL,
+fetch and user agent. `checkFeeCeiling(body, ceiling)` and `verifyPinned(...)`
+are exported on their own.
+
+**Pinned keys.** `PINNED_SATO_KEYS` is **empty in this release**: when it was
+cut, `https://satohub.ai/.well-known/jwks.json` published no key, so there was
+nothing to pin. Until a release pins one, every build is refused unless you pass
+`pinnedKeys` from a copy you checked yourself.
+
+This module types no rate. The current fee schedule is at
+[satohub.ai/pricing](https://satohub.ai/pricing); choose your ceiling from it.
+
 ## Schemas (optional)
 
 `satohub-core/schemas` exports the four Zod schemas the framework packages use.
