@@ -177,8 +177,9 @@ answer, so this package cannot tell a build for your wallet from a genuine
 build for another one. Until the hub signs it, check the transaction's sender
 (`tx.from`, where your signer exposes it) and target (`tx.to`) yourself before
 you sign. The recipient check: if you named a recipient, the answer must send
-to it; if you named none, it must send to the taker (a cross-chain answer
-echoes the taker as its destination, a same-chain answer leaves it empty).
+to it; if you named none, it must send to the taker (a deBridge answer
+echoes the taker as its destination; other answers leave it empty, which
+counts as the taker).
 Addresses compare case-insensitively on EVM chains and exactly on Solana. A
 same-chain request that names a recipient other than the taker is refused
 rather than sent to the taker.
