@@ -47,13 +47,21 @@ import { verifyBodySignature, verifyResponseSignature, type Jwk, type VerifyResu
  * public key here and keeps the retired one for the 90 days the hub promises
  * to keep publishing it.
  *
- * EMPTY IN THIS RELEASE, on purpose: on 2026-12-19 https://satohub.ai/.well-known/jwks.json
- * published no key (`{ "keys": [] }`), so there was no public key to pin and
- * nothing to invent. Until a key is pinned here, `buildVerifiedSwap` refuses
- * every answer (`unknown_kid` or `unsigned`) unless you pass `pinnedKeys`
- * yourself, from a copy you checked by hand.
+ * Pinned: kid `b04bd38b`, an Ed25519 (OKP) key, checked 2026-12-20 against
+ * https://satohub.ai/.well-known/jwks.json and against the key the Sato Agent
+ * kit pins. The kid is the first 8 hex characters of sha256 over the raw
+ * 32-byte public key (`x`); the test suite re-derives it.
  */
-export const PINNED_SATO_KEYS: readonly Jwk[] = Object.freeze([]);
+export const PINNED_SATO_KEYS: readonly Jwk[] = Object.freeze([
+  Object.freeze({
+    kty: "OKP",
+    crv: "Ed25519",
+    x: "O6p4TLC9-KCD0JOA8Uga4cpX5G56DhgOEE884qIk7Zg",
+    kid: "b04bd38b",
+    use: "sig",
+    alg: "EdDSA",
+  }),
+]);
 
 // ── types ───────────────────────────────────────────────────────────────────
 
@@ -305,7 +313,9 @@ export function checkFeeCeiling(body: Record<string, unknown>, ceiling: FeeCeili
  * app's chain table (only what a swap request may say). The hub echoes either
  * the caller's spelling or the display name, so both sides are read through
  * this table before they are compared. A spelling not in it is compared as
- * written, case-insensitively: a chain is never guessed.
+ * written, case-insensitively: a chain is never guessed. Ethereum, Avalanche
+ * and Optimism are chains the hub's EVM swap venue quotes; their spellings
+ * are the hub's own aliases for them.
  */
 const SWAP_CHAIN_TABLE: ReadonlyArray<{ key: string; chainId: number | null; spellings: readonly string[] }> = [
   { key: "base", chainId: 8453, spellings: ["base", "base-mainnet", "8453", "eip155:8453"] },
@@ -317,6 +327,8 @@ const SWAP_CHAIN_TABLE: ReadonlyArray<{ key: string; chainId: number | null; spe
   { key: "arbitrum", chainId: 42161, spellings: ["arbitrum", "arb", "arbitrum-one", "arbitrum one", "arbitrum-mainnet", "42161", "eip155:42161"] },
   { key: "polygon", chainId: 137, spellings: ["polygon", "matic", "pol", "polygon-pos", "polygon pos", "polygon-mainnet", "137", "eip155:137"] },
   { key: "ethereum", chainId: 1, spellings: ["ethereum", "eth", "mainnet", "ethereum-mainnet", "1", "eip155:1"] },
+  { key: "avalanche", chainId: 43114, spellings: ["avalanche", "avax", "avalanche-c", "avalanche-c-chain", "43114", "eip155:43114"] },
+  { key: "optimism", chainId: 10, spellings: ["optimism", "op", "op-mainnet", "optimism-mainnet", "10", "eip155:10"] },
   { key: "solana", chainId: null, spellings: ["solana", "sol", "mainnet-beta", "solana-mainnet", "solana:5eykt4usfv8p8njdtrepy1vzqkqzkvdp"] },
 ];
 
@@ -336,9 +348,16 @@ function chainIdOf(spelling: string): number | null | undefined {
 const EVM_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 const SOLANA_ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
-/** Same address: case-insensitive for EVM hex, exact for anything else (Solana base58 is case-sensitive). */
-function sameAddress(a: string, b: string): boolean {
-  return EVM_ADDRESS.test(a) && EVM_ADDRESS.test(b) ? a.toLowerCase() === b.toLowerCase() : a === b;
+/**
+ * Same address on `chain`: case-insensitive for EVM hex, exact for anything
+ * else. On Solana (base58, case-sensitive) it is always exact, even for a
+ * string that happens to look like EVM hex.
+ */
+function sameAddress(a: string, b: string, chain: string): boolean {
+  const x = a.trim();
+  const y = b.trim();
+  const evm = swapChainKey(chain) !== "solana" && EVM_ADDRESS.test(x) && EVM_ADDRESS.test(y);
+  return evm ? x.toLowerCase() === y.toLowerCase() : x === y;
 }
 
 const isAddress = (s: string) => EVM_ADDRESS.test(s) || SOLANA_ADDRESS.test(s);
@@ -373,18 +392,27 @@ export function checkRequestBinding(
     return wrong(`The answer's output chain is ${JSON.stringify(body.chain_out)}, not ${input.chain_out ? JSON.stringify(input.chain_out) : "the same chain"}.`);
   }
 
+  // The output side lives on the output chain (the input chain when the order is same-chain).
+  const outChain = input.chain_out?.trim() ? input.chain_out : input.chain_in;
   for (const k of ["token_in", "token_out"] as const) {
     const asked = input[k].trim();
     if (!isAddress(asked)) continue;
     const got = str(body[k]);
-    if (!got || !sameAddress(got, asked)) return wrong(`The answer's ${k} is ${JSON.stringify(body[k])}, not the ${asked} you asked for.`);
+    const onChain = k === "token_in" ? input.chain_in : outChain;
+    if (!got || !sameAddress(got, asked, onChain)) return wrong(`The answer's ${k} is ${JSON.stringify(body[k])}, not the ${asked} you asked for.`);
   }
 
+  // Where the output goes. Asked for a recipient: it must be that one. Asked for none: it must be
+  // the taker (a cross-chain answer echoes the taker as its destination; a same-chain answer
+  // carries null, which means the taker). Compared on the output chain's address rules.
+  const taker = input.taker.trim();
   const askedRecipient = input.recipient?.trim() || null;
-  const gotRecipient = str(body.recipient);
-  if (askedRecipient ? !gotRecipient || !sameAddress(gotRecipient, askedRecipient) : gotRecipient !== null) {
+  const expected = askedRecipient ?? taker;
+  const gotRecipient = str(body.recipient)?.trim() || null;
+  const effective = gotRecipient ?? taker;
+  if (!sameAddress(effective, expected, outChain)) {
     return wrong(
-      `The answer sends the output to ${gotRecipient ? gotRecipient : "the taker"}, not to ${askedRecipient ?? "the taker"} as you asked.`,
+      `The answer sends the output to ${gotRecipient ?? "the taker"}, not to ${askedRecipient ?? `the taker (${taker})`} as you asked.`,
     );
   }
 

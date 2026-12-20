@@ -176,9 +176,12 @@ and the header signature fails, which is the point.
 answer, so this package cannot tell a build for your wallet from a genuine
 build for another one. Until the hub signs it, check the transaction's sender
 (`tx.from`, where your signer exposes it) and target (`tx.to`) yourself before
-you sign. A recipient is echoed by the hub only on a cross-chain order, so a
-same-chain request that names a recipient is refused rather than sent to the
-taker.
+you sign. The recipient check: if you named a recipient, the answer must send
+to it; if you named none, it must send to the taker (a cross-chain answer
+echoes the taker as its destination, a same-chain answer leaves it empty).
+Addresses compare case-insensitively on EVM chains and exactly on Solana. A
+same-chain request that names a recipient other than the taker is refused
+rather than sent to the taker.
 
 A held answer (a pause, a policy hold, a gate refusal: `tx: null` with
 `withheld`) comes back as `withheld` with the hub's rule and reason, before any
@@ -216,10 +219,11 @@ if (out.ok) {
 fetch and user agent. `checkFeeCeiling(body, ceiling)` and `verifyPinned(...)`
 are exported on their own.
 
-**Pinned keys.** `PINNED_SATO_KEYS` is **empty in this release**: when it was
-cut, `https://satohub.ai/.well-known/jwks.json` published no key, so there was
-nothing to pin. Until a release pins one, every build is refused unless you pass
-`pinnedKeys` from a copy you checked yourself.
+**Pinned keys.** `PINNED_SATO_KEYS` holds Sato Hub's current Ed25519 signing
+key, kid `b04bd38b`, as published at `https://satohub.ai/.well-known/jwks.json`.
+An answer signed under any other kid is refused. When Sato Hub rotates its key,
+a new release of this package pins the new one; you can also pass `pinnedKeys`
+from a copy you checked yourself.
 
 This module types no rate. The current fee schedule is at
 [satohub.ai/pricing](https://satohub.ai/pricing); choose your ceiling from it.

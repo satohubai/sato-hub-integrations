@@ -19,6 +19,8 @@ import {
   canonicalJson,
   checkFeeCeiling,
   signingMessage,
+  swapChainKey,
+  verifyPinned,
   type FetchLike,
   type Jwk,
   type SwapBuildInput,
@@ -172,7 +174,7 @@ test("a tampered body is refused, and no transaction comes back", async () => {
   if (!out2.ok) assert.equal(out2.code, "bad_signature");
 });
 
-test("a key id the package does not pin is refused, and no key is fetched", async () => {
+test("a key id the package does not pin is refused as unknown_kid, and no key is fetched", async () => {
   const calls: Call[] = [];
   const out = await buildVerifiedSwap(INPUT, { ...OPTS, fetch: answer(sign(BUILT, STRANGER), calls) });
   assert.equal(out.ok, false);
@@ -184,11 +186,55 @@ test("a key id the package does not pin is refused, and no key is fetched", asyn
   assert.ok(!calls.some((c) => c.url.includes("jwks")));
 });
 
-test("with the shipped pin list (empty in this release) every answer is refused", async () => {
-  assert.equal(PINNED_SATO_KEYS.length, 0);
-  const out = await buildVerifiedSwap(INPUT, { feeCeiling: { in: 20 }, now: () => NOW, fetch: answer(sign(BUILT)) });
-  assert.equal(out.ok, false);
-  if (!out.ok) assert.equal(out.code, "unknown_kid");
+test("kid check: an unpinned kid is refused by the kid check itself, on both signature paths", () => {
+  // A genuine, intact signature by STRANGER: the only thing wrong is that its kid is not pinned.
+  const s = sign(BUILT, STRANGER);
+  const parsed = JSON.parse(s.text) as Record<string, unknown>;
+  for (const headers of [new Headers(s.headers), new Headers()]) {
+    const out = verifyPinned(s.text, headers, parsed, [HUB.pub]);
+    assert.equal(out.ok, false);
+    // unknown_kid, not bad_signature: the refusal comes from the pin list, before any cryptography.
+    if (!out.ok) {
+      assert.equal(out.code, "unknown_kid");
+      assert.match(out.reason, new RegExp(STRANGER.kid));
+    }
+  }
+  // Control: the same bytes verify once STRANGER is pinned, so nothing else refused them above.
+  assert.equal(verifyPinned(s.text, new Headers(s.headers), parsed, [HUB.pub, STRANGER.pub]).ok, true);
+  assert.equal(verifyPinned(s.text, new Headers(), parsed, [HUB.pub, STRANGER.pub]).ok, true);
+});
+
+test("kid check: a pinned kid with a signature from another key is refused as bad_signature", async () => {
+  // Signed by STRANGER's private key, but claiming HUB's pinned kid, header and body both.
+  const forged = sign(BUILT, { ...STRANGER, kid: HUB.kid });
+  const viaHeader = await buildVerifiedSwap(INPUT, { ...OPTS, fetch: answer(forged) });
+  assert.equal(!viaHeader.ok && viaHeader.code, "bad_signature");
+  const viaBody = await buildVerifiedSwap(INPUT, { ...OPTS, fetch: answer({ text: forged.text, headers: {} }) });
+  assert.equal(!viaBody.ok && viaBody.code, "bad_signature");
+
+  // A pin binds the kid to its key bytes: HUB's kid pinned to STRANGER's x refuses HUB's real signature.
+  const swapped: Jwk = { ...HUB.pub, x: STRANGER.pub.x };
+  const out = await buildVerifiedSwap(INPUT, { ...OPTS, pinnedKeys: [swapped], fetch: answer(sign(BUILT)) });
+  assert.equal(!out.ok && out.code, "bad_signature");
+});
+
+test("the shipped pin list holds Sato Hub's key b04bd38b with its published x", () => {
+  assert.ok(PINNED_SATO_KEYS.length > 0, "the shipped pin list is not empty");
+  const k = PINNED_SATO_KEYS.find((p) => p.kid === "b04bd38b");
+  assert.ok(k, "kid b04bd38b is pinned");
+  assert.equal(k!.x, "O6p4TLC9-KCD0JOA8Uga4cpX5G56DhgOEE884qIk7Zg");
+  assert.equal(k!.kty, "OKP");
+  assert.equal(k!.crv, "Ed25519");
+  assert.equal(k!.alg, "EdDSA");
+  assert.ok(Object.isFrozen(PINNED_SATO_KEYS) && Object.isFrozen(k), "the pin list cannot be changed at run time");
+});
+
+test("with the shipped pin list, an answer under any other key is refused, and a forged b04bd38b is refused", async () => {
+  const base = { feeCeiling: { in: 20 }, now: () => NOW };
+  const other = await buildVerifiedSwap(INPUT, { ...base, fetch: answer(sign(BUILT)) });
+  assert.equal(!other.ok && other.code, "unknown_kid");
+  const forged = await buildVerifiedSwap(INPUT, { ...base, fetch: answer(sign(BUILT, { ...STRANGER, kid: "b04bd38b" })) });
+  assert.equal(!forged.ok && forged.code, "bad_signature");
 });
 
 test("an unsigned answer is refused", async () => {
@@ -302,6 +348,62 @@ test("binding: a signed answer with a different recipient is refused", async () 
   assert.equal(await codeFor({ ...ADDR_INPUT, recipient: mine }, { ...BUILT, recipient: mine.toUpperCase().replace("0X", "0x") }), "ok");
 });
 
+test("binding: no recipient asked, an answer that sends to the taker passes (deBridge cross-chain shape)", async () => {
+  const taker = INPUT.taker; // 0x...dEaD, mixed case
+  const cross = { ...BUILT, chain_out: "arbitrum", lane: "cross-chain", venue: "debridge" };
+  const crossIn: SwapBuildInput = { ...ADDR_INPUT, chain_out: "arbitrum", token_out: "0x82af49447d8a07e3bd95bd0d56f35241523fbab1" };
+  const crossBody = { ...cross, token_out: crossIn.token_out };
+  assert.equal(await codeFor(crossIn, { ...crossBody, recipient: taker }), "ok");
+  assert.equal(await codeFor(crossIn, { ...crossBody, recipient: taker.toLowerCase() }), "ok", "EVM compares case-insensitively");
+  assert.equal(await codeFor(crossIn, { ...crossBody, recipient: "0x2222222222222222222222222222222222222222" }), "wrong_answer");
+  // Asked for the taker by name, and the answer echoes it: passes. Same-chain null = the taker: passes.
+  assert.equal(await codeFor({ ...crossIn, recipient: taker }, { ...crossBody, recipient: taker.toLowerCase() }), "ok");
+  assert.equal(await codeFor({ ...ADDR_INPUT, recipient: taker }, { ...BUILT, recipient: null }), "ok");
+  // Asked for someone else on a same-chain order and the answer carries null (= the taker): refused.
+  assert.equal(await codeFor({ ...ADDR_INPUT, recipient: "0x1111111111111111111111111111111111111111" }, { ...BUILT, recipient: null }), "wrong_answer");
+});
+
+test("binding: Solana recipients compare exactly, case and all", async () => {
+  const SOL_TAKER = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU";
+  const SOL_USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+  const SOL_WSOL = "So11111111111111111111111111111111111111112";
+  const solIn: SwapBuildInput = { chain_in: "solana", token_in: SOL_USDC, token_out: SOL_WSOL, amount_in: "1000000", taker: SOL_TAKER };
+  const solBody = {
+    ...BUILT,
+    chain: "Solana",
+    venue: "jupiter",
+    token_in: SOL_USDC,
+    token_out: SOL_WSOL,
+    sato_fee_token: SOL_USDC,
+    tx: { to: null, approval_target: null, data: null, value: null, gas: null, chain_id: null, transaction_base64: "AQAB" },
+  };
+  assert.equal(await codeFor(solIn, { ...solBody, recipient: null }), "ok");
+  assert.equal(await codeFor(solIn, { ...solBody, recipient: SOL_TAKER }), "ok");
+  assert.equal(await codeFor(solIn, { ...solBody, recipient: SOL_TAKER.toLowerCase() }), "wrong_answer");
+  // A token address on Solana is exact too.
+  assert.equal(await codeFor(solIn, { ...solBody, token_out: SOL_WSOL.toUpperCase() }), "wrong_answer");
+
+  // Cross-chain Base -> Solana: the asked Solana recipient must come back exactly.
+  const toSol: SwapBuildInput = { ...ADDR_INPUT, chain_out: "solana", token_out: SOL_USDC, recipient: SOL_TAKER };
+  const toSolBody = { ...BUILT, chain_out: "solana", token_out: SOL_USDC, venue: "debridge" };
+  assert.equal(await codeFor(toSol, { ...toSolBody, recipient: SOL_TAKER }), "ok");
+  assert.equal(await codeFor(toSol, { ...toSolBody, recipient: SOL_TAKER.toUpperCase() }), "wrong_answer");
+  assert.equal(await codeFor(toSol, { ...toSolBody, recipient: null }), "wrong_answer", "null = the EVM taker, not the Solana recipient asked for");
+});
+
+test("binding: Avalanche and Optimism are in the chain table, by every spelling the hub accepts", async () => {
+  for (const s of ["avalanche", "Avalanche", "avax", "avalanche-c", "avalanche-c-chain", "43114", "eip155:43114"]) assert.equal(swapChainKey(s), "avalanche", s);
+  for (const s of ["optimism", "Optimism", "op", "op-mainnet", "optimism-mainnet", "10", "eip155:10"]) assert.equal(swapChainKey(s), "optimism", s);
+
+  const avax = { ...BUILT, chain: "Avalanche", tx: { ...BUILT.tx, chain_id: 43114 } };
+  assert.equal(await codeFor({ ...ADDR_INPUT, chain_in: "avax" }, avax), "ok");
+  assert.equal(await codeFor({ ...ADDR_INPUT, chain_in: "avax" }, { ...avax, tx: { ...avax.tx, chain_id: 8453 } }), "wrong_answer");
+  const op = { ...BUILT, chain: "Optimism", tx: { ...BUILT.tx, chain_id: 10 } };
+  assert.equal(await codeFor({ ...ADDR_INPUT, chain_in: "op" }, op), "ok");
+  assert.equal(await codeFor({ ...ADDR_INPUT, chain_in: "eip155:10" }, { ...op, tx: { ...op.tx, chain_id: 43114 } }), "wrong_answer");
+  assert.equal(await codeFor({ ...ADDR_INPUT, chain_in: "optimism" }, { ...op, chain: "Avalanche" }), "wrong_answer");
+});
+
 test("binding: a signed answer for a different chain is refused", async () => {
   assert.equal(await codeFor(ADDR_INPUT, { ...BUILT, chain: "polygon" }), "wrong_answer");
   assert.equal(await codeFor(ADDR_INPUT, { ...BUILT, chain_out: "solana" }), "wrong_answer");
@@ -365,6 +467,7 @@ test("no signature refusal exposes a transaction", async () => {
 // ── the pin list guards itself ─────────────────────────────────────────────
 
 test("every pinned key's kid is the first 8 hex of sha256(raw x), and each is an Ed25519 OKP key", () => {
+  assert.ok(PINNED_SATO_KEYS.length > 0, "an empty pin list would make this loop check nothing");
   for (const k of PINNED_SATO_KEYS) {
     assert.equal(k.kty, "OKP");
     assert.equal(k.crv, "Ed25519");
