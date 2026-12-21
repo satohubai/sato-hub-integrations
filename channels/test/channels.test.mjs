@@ -109,6 +109,31 @@ test("Base MCP plugin: canonical sections in canonical order", () => {
   assert.match(body, /Target tool: \*\*`send_calls`\*\*/);
 });
 
+test("Base MCP plugin: checks for the user's own mainnet policy file before prepare and before send_calls", () => {
+  const md = readFileSync(join(root, "base-mcp", "sato-kit.md"), "utf8");
+  const between = (from, to) => md.slice(md.indexOf(from), md.indexOf(to, md.indexOf(from) + from.length));
+
+  // The default policy (`fork`) prepares a Base swap with Base's own chain id, so no text may say otherwise.
+  assert.doesNotMatch(md, /refuses every mainnet request/);
+  const install = between("## Installation", "## Surface Routing");
+  assert.match(install, /network `fork`/);
+  assert.match(install, /8453/);
+  assert.match(install, /must not write or edit/);
+
+  // Orchestration: the policy step comes before the first prepare, reads doctor, and stops.
+  const swap = between("### Swap", "### Read").split("\n").filter((l) => /^\d+\. /.test(l));
+  const policyStep = swap.findIndex((l) => l.includes("doctor --json"));
+  const prepareStep = swap.findIndex((l) => l.includes("prepare swap.prepare"));
+  assert.ok(policyStep >= 0 && policyStep < prepareStep, "policy step before prepare");
+  assert.match(swap[policyStep], /`policy\.source` is `file`/);
+  assert.match(swap[policyStep], /`network` is `mainnet`/);
+  assert.match(swap[policyStep], /stop/);
+  swap.forEach((l, i) => assert.ok(l.startsWith(`${i + 1}. `), l));
+
+  const submission = between("## Submission", "## Example Prompts");
+  assert.match(submission, /never submit an intent prepared without a policy file whose `network` is `mainnet`/i);
+});
+
 // ── skills ───────────────────────────────────────────────────────────────────
 
 test("ClawHub SKILL.md is the kit skill with ClawHub's two frontmatter changes, and is current", () => {
