@@ -28,6 +28,7 @@ import {
   toolDefinitions,
 } from "../surface/index.js";
 import type { ToolDef, Toolsets } from "../surface/index.js";
+import { sendErrorDetails } from "../send-errors.js";
 import { loadKitFromEnv } from "../config/index.js";
 import type { LoadKitOptions } from "../config/index.js";
 import { KIT_USER_AGENT, KIT_VERSION } from "../version.js";
@@ -87,7 +88,12 @@ function ok(header: string, structured: Record<string, unknown>): CallToolResult
   return { content: [{ type: "text", text: textMirror(header, structured) }], structuredContent: structured };
 }
 
-/** Meta key for a failed call's machine-readable detail (error message, refusals). */
+/**
+ * Meta key for a failed call's machine-readable detail: the error message, and
+ * either `refusals` or, for a send that may have or did go out, `code`
+ * ("uncertain_send" | "sent_not_recorded"), `send_state`, `counted`,
+ * `intent_id`, `receipt` and any hash or signature.
+ */
 export const ERROR_META_KEY = "ai.satohub/error";
 
 // A failed call carries no structuredContent: clients validate structuredContent
@@ -182,7 +188,7 @@ export function createKitMcpServer(kit: Kit, opts: KitMcpServerOptions = {}): Se
       }
     } catch (e) {
       const refusals = (e as { refusals?: unknown }).refusals;
-      return fail(e instanceof Error ? e.message : String(e), Array.isArray(refusals) ? { refusals } : {});
+      return fail(e instanceof Error ? e.message : String(e), sendErrorDetails(e) ?? (Array.isArray(refusals) ? { refusals } : {}));
     }
   });
 

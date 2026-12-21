@@ -9,6 +9,9 @@ import { KIT_VERSION } from "../version.js";
 // drift.ts imports only node:fs and node:path, so it is cheap to load eagerly for its formatter.
 import { driftLines } from "./drift.js";
 import type { DriftReport } from "./drift.js";
+// send-errors.ts imports types only.
+import { sendErrorDetails } from "../send-errors.js";
+import type { SendErrorDetails } from "../send-errors.js";
 
 export type CliIo = {
   stdout: (s: string) => void;
@@ -58,10 +61,10 @@ const VALUE_FLAGS: Record<Command, readonly string[]> = {
 };
 
 type Refusal = { rule: string; limit: string; observed: string; message: string };
-type CliErrorBody = { code: string; message: string; refusals?: Refusal[] };
+type CliErrorBody = { code: string; message: string; refusals?: Refusal[] } & Partial<Omit<SendErrorDetails, "code">>;
 
 class CliError extends Error {
-  constructor(public code: string, message: string, public exit: number = EXIT_ERROR, public refusals?: Refusal[]) {
+  constructor(public code: string, message: string, public exit: number = EXIT_ERROR, public refusals?: Refusal[], public sent?: SendErrorDetails) {
     super(message);
   }
 }
@@ -130,6 +133,8 @@ function refusalsOf(e: unknown): Refusal[] | undefined {
 function toCliError(e: unknown): CliError {
   if (e instanceof CliError) return e;
   const message = e instanceof Error ? e.message : String(e);
+  const sent = sendErrorDetails(e);
+  if (sent) return new CliError(sent.code, message, EXIT_ERROR, undefined, sent);
   const refusals = refusalsOf(e);
   if (refusals) return new CliError("refused", message, EXIT_REFUSED, refusals);
   if (/refused by the policy pre-flight/.test(message)) return new CliError("refused", message, EXIT_REFUSED);
@@ -321,13 +326,14 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     return EXIT_OK;
   } catch (e) {
     const err = toCliError(e);
-    const body: CliErrorBody = { code: err.code, message: err.message };
+    const body: CliErrorBody = { ...err.sent, code: err.code, message: err.message };
     if (err.refusals) body.refusals = err.refusals;
     if (json) {
       io.stdout(JSON.stringify({ ok: false, command: command ?? null, error: body }) + "\n");
     } else {
       io.stderr(`sato-kit: ${err.message}\n`);
       for (const r of err.refusals ?? []) io.stderr(`  refused: ${r.rule} (limit ${r.limit}, observed ${r.observed}) — ${r.message}\n`);
+      if (err.sent) io.stderr(`  ${err.code}: send_state ${err.sent.send_state}, counted in the daily USD total, receipt ${err.sent.receipt?.status ?? "not written"}\n`);
     }
     return err.exit;
   }
