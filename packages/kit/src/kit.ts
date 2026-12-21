@@ -159,8 +159,8 @@ export function createKit(opts: KitOptions): Kit {
 
   const iso = (ms: number) => new Date(ms).toISOString();
 
-  /** Intents this kit has consumed whose outcome receipt is not written yet. */
-  const inFlight = new Set<string>();
+  /** Intents this kit has consumed whose outcome is not known yet, with the USD each one holds (null = unknown). */
+  const inFlight = new Map<string, number | null>();
   /** The store's spend lock (shared by every kit on the store), else this kit's own queue. */
   const ownQueue = serialQueue();
   const spendLock = <T>(fn: () => Promise<T>): Promise<T> => (store.withLock ? store.withLock(fn) : ownQueue(fn));
@@ -211,32 +211,53 @@ export function createKit(opts: KitOptions): Kit {
    * may have gone out (state uncertain). A send the kit or the signer proved
    * never went out is recorded `refused` and does not count.
    *
+   * A send is STICKY: once an intent has an `executed` or `failed` receipt, no
+   * other receipt for that intent (expired, refused, prepared), before or after
+   * it, takes it out of its day.
+   *
    * A RESERVED intent counts too: one execute has consumed (the reservation,
    * made under the spend lock) but whose outcome receipt is not written yet. It
    * is at the signer now, or its process stopped there, so its state is
-   * uncertain. Its day is any day from its `prepared` receipt to its expiry.
+   * uncertain. An intent THIS kit has at the signer counts on every day until
+   * it comes back. One consumed by another process, or by one that stopped, is
+   * known only from the store, and counts from its `prepared` day to its expiry
+   * day. An `expired` receipt does not release it.
    *
-   * The latest receipt per intent decides. The sidecar is read only when the
-   * stored record still matches the receipt's hash-chained params_digest, and
-   * only a finite USD value >= 0 is used; anything else makes the total null.
+   * The sidecar is read only when the stored record still matches the receipt's
+   * params_digest, and only a finite USD value >= 0 is used; anything else makes
+   * the total null. The receipt chain itself is not verified here.
    */
   async function usdSpentToday(): Promise<number | null> {
     const day = iso(clock()).slice(0, 10);
-    const latest = new Map<string, Receipt>();
-    for (const r of await receipts.read()) latest.set(r.intent_id, r);
+    const dayOf = (at: string) => at.slice(0, 10);
+    const byIntent = new Map<string, Receipt[]>();
+    for (const r of await receipts.read()) {
+      const seen = byIntent.get(r.intent_id);
+      if (seen) seen.push(r);
+      else byIntent.set(r.intent_id, [r]);
+    }
     let total = 0;
-    for (const [id, r] of latest) {
-      let counts = false;
-      if (r.status === "executed" || r.status === "failed") {
-        counts = r.created_at.slice(0, 10) === day;
-      } else if (r.status === "prepared" && r.created_at.slice(0, 10) <= day && r.mandate.expires_at.slice(0, 10) >= day) {
-        counts = inFlight.has(id) || (store.consumed ? await store.consumed(id) : false);
+    for (const usd of inFlight.values()) {
+      if (usd === null) return null;
+      total += usd;
+    }
+    for (const [id, rs] of byIntent) {
+      if (inFlight.has(id)) continue; // counted above, once
+      const sends = rs.filter((r) => isSend(r));
+      let counted: Receipt | undefined;
+      if (sends.length > 0) {
+        counted = sends.find((r) => dayOf(r.created_at) === day);
+      } else if (!rs.some((r) => r.status === "refused")) {
+        // Only prepared and expired receipts: did an execute consume it without recording an outcome?
+        const first = rs[0]!;
+        const inWindow = dayOf(first.created_at) <= day && dayOf(first.mandate.expires_at) >= day;
+        if (inWindow && store.consumed && (await store.consumed(id))) counted = first;
       }
-      if (!counts) continue;
+      if (!counted) continue;
       const rec = await store.get(id);
-      if (!rec || paramsDigest(rec.params) !== r.params_digest) return null;
-      const usd = (rec.params as { usd_value?: unknown } | null)?.usd_value;
-      if (typeof usd !== "number" || !Number.isFinite(usd) || usd < 0) return null;
+      if (!rec || paramsDigest(rec.params) !== counted.params_digest) return null;
+      const usd = boundUsd(rec);
+      if (usd === null) return null;
       total += usd;
     }
     return total;
@@ -445,70 +466,43 @@ export function createKit(opts: KitOptions): Kit {
       // Expiry comes from the HMAC-bound expires_at, never the unbound expires_at_ms.
       const expiresMs = Date.parse(record.intent.expires_at);
       if (!Number.isFinite(expiresMs)) throw integrityError();
-      if (clock() >= expiresMs) {
-        await writeReceipt(record, "expired", null, "none");
-        throw new Error(`intent ${id} expired at ${record.intent.expires_at}; prepare a new intent`);
-      }
-      // prepare's verdict is advisory: it never lets an intent through on its own
-      // (the current policy is judged again below), but a refusal it recorded stands.
-      if (!b.verdict.ok) {
-        // The refusals ride on the error so every door (CLI, MCP, adapters) can name rule, limit and observed.
-        throw Object.assign(new Error(`intent ${id} was refused by the policy pre-flight: ${refusalList(b.verdict.refusals)}`), {
-          refusals: [...b.verdict.refusals],
-        });
-      }
-      const signer = opts.signer;
-      if (!signer) throw new Error("no signer configured; execute needs a signer");
-      const ukind = record.unsigned.kind;
-      if (ukind === "x402_payment") {
-        throw new Error(`intent ${id} is an ${ukind}; execute does not send x402 payments (EVM transactions only, plus typed data and Solana transactions)`);
-      }
-      // Capability check BEFORE consuming, so a signer that cannot sign this kind leaves the intent executable.
-      if (ukind === "solana_tx" && !signer.sendSolanaTransaction && !(signer.signSolanaTransaction && ctx.solanaRpc)) {
-        throw new Error(
-          `intent ${id} is a solana_tx; signer "${signer.kind}" lacks the optional sendSolanaTransaction capability ` +
-            "(or signSolanaTransaction together with a solanaRpc on the kit)",
-        );
-      }
 
-      // A signer that can move real funds needs a total that survives a restart.
-      if (signer.testOnly !== true) {
-        const volatile = [receipts.durable === false ? "receipt log" : null, store.durable === false ? "intent store" : null].filter((x) => x !== null);
-        if (volatile.length > 0) {
-          throw new Error(
-            `execute refused: the ${volatile.join(" and ")} ${volatile.length > 1 ? "are" : "is"} kept in memory, so the daily USD total ` +
-              "would read zero after a restart, and this signer can move real funds. Nothing was sent. Pass durable stores to createKit: " +
-              "`receipts` (e.g. fileReceiptLog(path)) and `intents` (e.g. fileIntentStore(dir)). In-memory stores are allowed only with a " +
-              "fork/testnet signer (`testOnly: true`).",
-          );
+      // RESERVE, atomically. Everything that decides whether this intent may
+      // still run happens in ONE section under the spend lock, in this order:
+      //   1. already taken (at the signer, or consumed before): say so, write nothing;
+      //   2. expired: write the `expired` receipt;
+      //   3. what prepare refused, or this signer or store cannot do;
+      //   4. the CURRENT policy against the bound facts and the day's total
+      //      (reserved and uncertain sends included), then consume the intent.
+      // The consumed intent is the reservation: it counts until its outcome
+      // receipt says otherwise.
+      const { once, signer } = await spendLock(async (): Promise<{ once: IntentRecord; signer: Signer }> => {
+        const alreadyExecuted = () => new Error(`intent ${id} already executed`);
+        const past = (await receipts.read()).filter((r) => r.intent_id === id);
+        if (inFlight.has(id) || past.some((r) => isSend(r)) || (store.consumed && (await store.consumed(id)))) throw alreadyExecuted();
+        if (clock() >= expiresMs) {
+          if (!past.some((r) => r.status === "expired")) {
+            // A store without consumed() cannot say whether an execute took this intent and stopped, so ask it to
+            // consume: null means it did. (An expired intent can never run, so consuming it here costs nothing.)
+            if (!store.consumed && !(await store.consume(id))) throw alreadyExecuted();
+            await writeReceipt(record, "expired", null, "none");
+          }
+          throw new Error(`intent ${id} expired at ${record.intent.expires_at}; prepare a new intent`);
         }
-      }
-
-      // RESERVE, atomically: under the spend lock, read the day's total
-      // (reserved and uncertain sends included), judge the CURRENT policy
-      // against the bound facts, and consume the intent. The consumed intent is
-      // the reservation: it counts until its outcome receipt says otherwise.
-      type Reservation =
-        | { kind: "taken" }
-        | { kind: "refused"; refusals: Refusal[] }
-        | { kind: "reserved"; once: IntentRecord };
-      const reserved = await spendLock(async (): Promise<Reservation> => {
-        if (inFlight.has(id) || (store.consumed && (await store.consumed(id)))) return { kind: "taken" };
+        const signer = assertExecutable(record, b);
         const now = judge(b.unsigned.kind, b.facts, b.simulation, null, await usdSpentToday(), b.ttl_s);
-        if (!now.ok) return { kind: "refused", refusals: now.refusals };
+        if (!now.ok) {
+          throw Object.assign(new Error(`intent ${id} was refused by the current policy at execute: ${refusalList(now.refusals)}`), {
+            refusals: [...now.refusals],
+          });
+        }
         const once = await store.consume(id);
-        if (!once) return { kind: "taken" };
-        inFlight.add(id);
-        return { kind: "reserved", once };
+        if (!once) throw alreadyExecuted();
+        inFlight.set(id, boundUsd(record));
+        return { once, signer };
       });
-      if (reserved.kind === "refused") {
-        throw Object.assign(new Error(`intent ${id} was refused by the current policy at execute: ${refusalList(reserved.refusals)}`), {
-          refusals: [...reserved.refusals],
-        });
-      }
-      if (reserved.kind === "taken") throw new Error(`intent ${id} already executed`);
       try {
-        return await dispatchReserved(record, reserved.once, signer);
+        return await dispatchReserved(record, once, signer);
       } finally {
         inFlight.delete(id);
       }
@@ -526,6 +520,48 @@ export function createKit(opts: KitOptions): Kit {
         .filter((d) => !needle || d.id.toLowerCase().includes(needle) || d.title.toLowerCase().includes(needle));
     },
   };
+
+  /**
+   * The checks that need no total: what prepare refused, and what this signer
+   * and these stores can do. Runs BEFORE consuming, so an intent it refuses can
+   * still run once the kit is set up for it. Returns the signer.
+   */
+  function assertExecutable(record: IntentRecord, b: BoundIntent): Signer {
+    const id = record.intent.intent_id;
+    // prepare's verdict is advisory: it never lets an intent through on its own
+    // (the current policy is judged again after this), but a refusal it recorded stands.
+    if (!b.verdict.ok) {
+      // The refusals ride on the error so every door (CLI, MCP, adapters) can name rule, limit and observed.
+      throw Object.assign(new Error(`intent ${id} was refused by the policy pre-flight: ${refusalList(b.verdict.refusals)}`), {
+        refusals: [...b.verdict.refusals],
+      });
+    }
+    const signer = opts.signer;
+    if (!signer) throw new Error("no signer configured; execute needs a signer");
+    const ukind = record.unsigned.kind;
+    if (ukind === "x402_payment") {
+      throw new Error(`intent ${id} is an ${ukind}; execute does not send x402 payments (EVM transactions only, plus typed data and Solana transactions)`);
+    }
+    if (ukind === "solana_tx" && !signer.sendSolanaTransaction && !(signer.signSolanaTransaction && ctx.solanaRpc)) {
+      throw new Error(
+        `intent ${id} is a solana_tx; signer "${signer.kind}" lacks the optional sendSolanaTransaction capability ` +
+          "(or signSolanaTransaction together with a solanaRpc on the kit)",
+      );
+    }
+    // A signer that can move real funds needs a total that survives a restart.
+    if (signer.testOnly !== true) {
+      const volatile = [receipts.durable === false ? "receipt log" : null, store.durable === false ? "intent store" : null].filter((x) => x !== null);
+      if (volatile.length > 0) {
+        throw new Error(
+          `execute refused: the ${volatile.join(" and ")} ${volatile.length > 1 ? "are" : "is"} kept in memory, so the daily USD total ` +
+            "would read zero after a restart, and this signer can move real funds. Nothing was sent. Pass durable stores to createKit: " +
+            "`receipts` (e.g. fileReceiptLog(path)) and `intents` (e.g. fileIntentStore(dir)). In-memory stores are allowed only with a " +
+            "fork/testnet signer (`testOnly: true`).",
+        );
+      }
+    }
+    return signer;
+  }
 
   /**
    * Hands a reserved intent to the signer and writes its outcome receipt. Signs
@@ -607,6 +643,17 @@ function bindableFacts(facts: PrepareBuild["facts"]): BoundFacts {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(rest)) out[k] = typeof v === "number" && !Number.isFinite(v) ? null : v;
   return out as BoundFacts;
+}
+
+/** A receipt that says the payload reached the signer: `executed`, or `failed` (uncertain, counted). */
+function isSend(r: Receipt): boolean {
+  return r.status === "executed" || r.status === "failed";
+}
+
+/** The USD value bound into a stored intent, or null when it is not a finite number >= 0. */
+function boundUsd(record: IntentRecord): number | null {
+  const usd = (record.params as { usd_value?: unknown } | null)?.usd_value;
+  return typeof usd === "number" && Number.isFinite(usd) && usd >= 0 ? usd : null;
 }
 
 /** Every copy in the record that execute or a receipt reads equals its bound counterpart. */
