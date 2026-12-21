@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **An uncertain send stays counted (stricter).** When `execute` has handed the payload to the
+  signer and the signer throws, the send may already have been broadcast. Until now its receipt was
+  `failed` and its USD left the daily total, so the same budget could be spent twice. Now:
+  - a `failed` receipt counts toward `max_usd_per_day`, like `executed`. This includes `failed`
+    receipts already in a log from 0.1.x, for the day they were written;
+  - `execute` throws `UncertainSendError` (`send_state: "uncertain"`, `counted: true`, the `failed`
+    receipt, and the signer's error as `cause`). Its message starts with the signer's own message.
+    The kit never resends;
+  - a failure that provably sent nothing is recorded `refused` and does not count: a check that
+    fails before the signer is called (a typed-data signer address mismatch), or a signer error that
+    is a `SignerNotSentError`. `humanApprove`'s `ApprovalRefusedError` is now one, because a person
+    declined before the inner signer was called. Signer authors may throw `SignerNotSentError` only
+    when nothing was signed or sent;
+  - new exports: `UncertainSendError`, `SignerNotSentError`, `isProvenNotSent`.
+
 - **ODA licence.** The Onchain Action Descriptor spec is now licensed under Apache-2.0 (copyright
   2026 Prime Signal LLC). `src/spec` carries the re-vendored README (§10 Licence), `LICENSE` and
   `NOTICE`; the package ships `LICENSE-ODA` and a `NOTICE` saying `dist/spec` is Apache-2.0 while the

@@ -44,10 +44,36 @@ import { resolveSafeTxService, safeApiKeyFor } from "./safe/service.js";
 import { evaluatePreflight } from "./policy/preflight.js";
 import { simulateTx } from "./actions/tx_simulate.js";
 import { ActionRefusedError } from "./actions/_util.js";
+import { isProvenNotSent } from "./signers/shared.js";
 import { computeIntentId, newNonce, paramsDigest, randomIntentSecret, verifyIntentId } from "./intent/hmac.js";
 import { memoryIntentStore } from "./intent/store.js";
 import { memoryReceiptLog } from "./receipts/log.js";
 import { KIT_USER_AGENT } from "./version.js";
+
+/**
+ * Thrown by execute when the payload reached the signer and the signer threw
+ * without proving that nothing was sent (see SignerNotSentError). The send may
+ * have gone out, so its USD STAYS COUNTED in the daily total and the receipt is
+ * `failed`. The kit never resends: check the chain (or the signer's own
+ * records) before preparing the same action again. `cause` is the signer's error.
+ */
+export class UncertainSendError extends Error {
+  readonly send_state = "uncertain" as const;
+  readonly counted = true as const;
+  readonly intent_id: string;
+  readonly receipt: Receipt;
+  constructor(intent_id: string, cause: unknown, receipt: Receipt) {
+    const why = cause instanceof Error ? cause.message : String(cause);
+    super(
+      `${why} — intent ${intent_id} reached the signer and may have been sent; it stays counted in the daily USD total ` +
+        "(state uncertain). The kit does not resend: check the chain before preparing it again.",
+      { cause },
+    );
+    this.name = "UncertainSendError";
+    this.intent_id = intent_id;
+    this.receipt = receipt;
+  }
+}
 
 /** simulateTx(unsigned, ctx) as exported by actions/tx_simulate.ts. */
 export type SimulateTx = (unsigned: UnsignedEvmTx, ctx: ActionContext) => Promise<SimulationResult>;
@@ -163,12 +189,17 @@ export function createKit(opts: KitOptions): Kit {
    * SIDECAR in the intent store (bound into params_digest at prepare) and read
    * back here by intent_id. An executed receipt today whose USD value is not
    * known makes the total unknown (null) — never a guessed zero.
+   *
+   * A `failed` receipt COUNTS: it is written only after the payload reached the
+   * signer and the signer threw without proving nothing was sent, so the send
+   * may have gone out (state uncertain). A send the kit or the signer proved
+   * never went out is recorded `refused` and does not count.
    */
   async function usdSpentToday(): Promise<number | null> {
     const day = iso(clock()).slice(0, 10);
     let total = 0;
     for (const r of await receipts.read()) {
-      if (r.status !== "executed" || r.created_at.slice(0, 10) !== day) continue;
+      if ((r.status !== "executed" && r.status !== "failed") || r.created_at.slice(0, 10) !== day) continue;
       const rec = await store.get(r.intent_id);
       const usd = (rec?.params as { usd_value?: unknown } | undefined)?.usd_value;
       if (typeof usd !== "number" || !Number.isFinite(usd)) return null;
@@ -185,12 +216,18 @@ export function createKit(opts: KitOptions): Kit {
    * signTypedData, then the Safe Transaction Service POST when `submit` is set.
    * With a submit block: returns the safeTxHash. Without one: returns the
    * signature itself, so it lands on the receipt instead of being lost.
+   * `dispatch()` is called just before the payload reaches the signer.
    */
-  async function executeTypedData(u: UnsignedTypedData, signer: Signer): Promise<{ safe_tx_hash: string } | { typed_data_signature: string }> {
+  async function executeTypedData(
+    u: UnsignedTypedData,
+    signer: Signer,
+    dispatch: () => void,
+  ): Promise<{ safe_tx_hash: string } | { typed_data_signature: string }> {
     const addr = await signer.address(u.chain as never);
     if (addr.toLowerCase() !== u.signer.toLowerCase()) {
       throw new Error(`typed_data names signer ${u.signer}, but the configured signer is ${addr}`);
     }
+    dispatch();
     const signature = await signer.signTypedData({ domain: u.domain, types: u.types, primaryType: u.primaryType, message: u.message });
     if (!u.submit) return { typed_data_signature: signature };
     const safe_tx_hash = await proposeToSafeTxService(u, signature, {
@@ -200,9 +237,13 @@ export function createKit(opts: KitOptions): Kit {
   }
 
   /** sendSolanaTransaction when the signer has it; otherwise signSolanaTransaction + the kit's solanaRpc. */
-  async function executeSolana(u: UnsignedSolanaTx, signer: Signer): Promise<string> {
-    if (signer.sendSolanaTransaction) return (await signer.sendSolanaTransaction(u)).signature;
+  async function executeSolana(u: UnsignedSolanaTx, signer: Signer, dispatch: () => void): Promise<string> {
+    if (signer.sendSolanaTransaction) {
+      dispatch();
+      return (await signer.sendSolanaTransaction(u)).signature;
+    }
     if (signer.signSolanaTransaction && ctx.solanaRpc) {
+      dispatch();
       const signed = await signer.signSolanaTransaction(u);
       return sendSignedSolanaTx(ctx.solanaRpc(u.chain), signed);
     }
@@ -354,27 +395,32 @@ export function createKit(opts: KitOptions): Kit {
 
       const approval = signer.kind === "human-approve" ? "human" : "policy";
       const u = once.unsigned;
+      // `dispatched` turns true just before the payload reaches the signer. From
+      // then on a thrown error leaves the send's state uncertain: it may have been
+      // broadcast, so it stays counted (`failed`) unless the signer proves nothing
+      // was sent. A failure before that point provably sent nothing (`refused`).
+      // Nothing here ever resends.
+      let dispatched = false;
+      const dispatch = () => { dispatched = true; };
+      let outcome: { tx_hash: string | null; extra: { safe_tx_hash?: string; signature?: string; typed_data_signature?: string } };
       try {
         if (u.kind === "typed_data") {
-          const extra = await executeTypedData(u, signer);
-          return writeReceipt(once, "executed", null, approval, extra);
-        }
-        if (u.kind === "solana_tx") {
-          const signature = await executeSolana(u, signer);
-          return writeReceipt(once, "executed", null, approval, { signature });
+          outcome = { tx_hash: null, extra: await executeTypedData(u, signer, dispatch) };
+        } else if (u.kind === "solana_tx") {
+          outcome = { tx_hash: null, extra: { signature: await executeSolana(u, signer, dispatch) } };
+        } else {
+          dispatch();
+          outcome = { tx_hash: (await signer.sendTransaction(u as UnsignedEvmTx)).tx_hash, extra: {} };
         }
       } catch (e) {
-        await writeReceipt(once, "failed", null, approval);
-        throw e;
+        if (!dispatched || isProvenNotSent(e)) {
+          await writeReceipt(once, "refused", null, approval);
+          throw e;
+        }
+        const failed = await writeReceipt(once, "failed", null, approval);
+        throw new UncertainSendError(id, e, failed);
       }
-      let tx_hash: string;
-      try {
-        ({ tx_hash } = await signer.sendTransaction(u as UnsignedEvmTx));
-      } catch (e) {
-        await writeReceipt(once, "failed", null, approval);
-        throw e;
-      }
-      return writeReceipt(once, "executed", tx_hash, approval);
+      return writeReceipt(once, "executed", outcome.tx_hash, approval, outcome.extra);
     },
 
     describe(id: string): ActionDescriptor {

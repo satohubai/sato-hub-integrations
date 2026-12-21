@@ -7,6 +7,7 @@
  */
 import type { OdaChain, UnsignedEvmTx, UnsignedSolanaTx } from "../spec/index.js";
 import type { Signer, TypedDataInput } from "../types.js";
+import { SignerNotSentError } from "./shared.js";
 
 export type ApprovalSummary =
   | { kind: "evm_tx"; signer: Signer["kind"]; tx: UnsignedEvmTx }
@@ -15,7 +16,11 @@ export type ApprovalSummary =
 
 export type ApproveFn = (summary: ApprovalSummary) => Promise<boolean>;
 
-export class ApprovalRefusedError extends Error {
+/**
+ * Thrown before the inner signer is called, so nothing was signed or sent: a
+ * SignerNotSentError, and the kit releases the intent's USD.
+ */
+export class ApprovalRefusedError extends SignerNotSentError {
   constructor(what: string) {
     super(`human-approve: ${what} was not approved`);
     this.name = "ApprovalRefusedError";

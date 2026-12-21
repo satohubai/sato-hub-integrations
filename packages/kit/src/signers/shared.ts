@@ -12,6 +12,26 @@ export function isMainnetChainId(id: number): boolean {
   return MAINNET_CHAIN_IDS.has(id);
 }
 
+/**
+ * Thrown by a signer ONLY when it can prove nothing was signed or sent: for
+ * example a person declined before the inner signer was called. The kit then
+ * releases the intent's USD from the daily total and records the receipt as
+ * `refused`. Any other error thrown after the payload reached the signer
+ * leaves the send's state uncertain, and the kit keeps it counted.
+ */
+export class SignerNotSentError extends Error {
+  readonly notSent = true as const;
+  constructor(message: string) {
+    super(message);
+    this.name = "SignerNotSentError";
+  }
+}
+
+/** True when `e` is a signer's proof that nothing was signed or sent (see SignerNotSentError). */
+export function isProvenNotSent(e: unknown): boolean {
+  return typeof e === "object" && e !== null && (e as { notSent?: unknown }).notSent === true;
+}
+
 const HEX_RE = /^0x[0-9a-fA-F]*$/;
 const ADDR_RE = /^0x[0-9a-fA-F]{40}$/;
 
