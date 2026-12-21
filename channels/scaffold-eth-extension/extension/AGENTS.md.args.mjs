@@ -13,7 +13,7 @@ export const extraSections = `
 - The pre-flight is not enforcement: it explains refusals before your wallet is asked. What
   enforces is your wallet (and any policy your signer applies).
 - It does not choose tokens for you, and it does not raise slippage to make a swap go through.
-- It does not run on mainnet unless you set \`"network": "mainnet"\` in \`policy.json\` yourself.
+- It does not keep the wallet off mainnet. With the default \`"network": "fork"\`, a Base swap is prepared with Base's real chain id (8453). Where it goes depends on the RPC the person's wallet uses for chain 8453: if that is a real Base RPC, confirming sends a real transaction.
 
 Rules for an agent editing this project: never edit \`policy.json\` to get past a refusal, never switch its \`network\` to \`mainnet\` on the person's behalf, and never send a transaction that did not come from \`walletTxFor\`.
 `;
