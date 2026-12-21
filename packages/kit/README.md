@@ -121,14 +121,17 @@ are built at runtime from the provider you pass, and appear under toolset `all`.
 
 ### Signers
 
-- `viemLocalSigner` — a key in this process. Fork/testnet by default; refuses mainnet chain ids
-  unless `allowMainnet: true` (not recommended). `generate: true` makes a throwaway in-memory key.
+- `viemLocalSigner` — a key in this process. Unless `allowMainnet: true` (not recommended) it signs
+  only for the test chain ids in `TEST_CHAIN_IDS`: 31337 (a local fork), 11155111, 84532, 421614 and
+  11155420 (Ethereum, Base, Arbitrum and Optimism Sepolia). It refuses any other chain id, and typed
+  data with no `chainId` in its signed domain. `generate: true` makes a throwaway in-memory key.
 - `owsSigner` — a structural adapter over an Open Wallet Standard account; OWS's policy engine
   enforces. See `src/signers/OWS.md`.
 - `cdpSigner` — a structural adapter over a Coinbase CDP server account; CDP enforces its policies.
   Pass a compiled policy as `nativePolicy` to carry it with the signer (the adapter does not register it).
-- `solanaLocalSigner` — local Solana signing for devnet and tests only; refuses any non-devnet
-  payload and a mainnet-beta RPC, with no mainnet switch.
+- `solanaLocalSigner` — local Solana signing for devnet and tests only; refuses any payload not
+  labelled devnet, and sends only through an RPC that reports the devnet genesis hash. There is no
+  mainnet switch. Signing alone asks no RPC, so do not fund this key on mainnet-beta.
 - `humanApprove(signer, approve)` — wraps any signer so a person approves each summary before it signs.
 
 ### Policy compilers
@@ -168,10 +171,34 @@ filled in.
 `max_usd_per_day` is checked twice. `prepare` explains a refusal before anything is signed.
 `execute` decides: under a lock it reads the day's total from the receipt log, judges the kit's
 current policy against the facts bound into the intent, and only then hands the payload to the
-signer. A send that reached the signer and threw stays counted until you check it (the kit never
-resends). This is the kit's own pre-flight; the signer's native policy, where it has one, is what
-enforces. The total covers one machine: processes that share one `.sato/` folder share it, a
-second machine with the same wallet does not.
+signer. This is the kit's own pre-flight; the signer's native policy, where it has one, is what
+enforces.
+
+What the total counts, and what it does not:
+
+- **A send counts until midnight UTC of its day, and nothing releases it earlier.** That includes an
+  uncertain one: the payload reached the signer, which then threw without proving that nothing was
+  sent. Checking the chain and finding that it never landed does not give the USD back. The kit never
+  resends.
+- **`execute` throws two errors for a send that counts.** `UncertainSendError` (`send_state:
+  "uncertain"`): it may have gone out. `SentNotRecordedError` (`send_state: "sent"`): it did go out,
+  its receipt could not be written, and the error carries the hash or signature. Keep that reference.
+  Their messages leave out URLs, long hex and signed transactions. Their `cause` does not: it can
+  hold an RPC URL with its API key and the signed raw transaction, so do not log it.
+- **A send with no receipt at all is known only from memory or from the intent store.** This kit
+  object counts what it has at the signer now whatever the date. Another process, or this one after a restart, counts
+  such an intent only from the UTC day it was prepared to the UTC day it expires. So a send that
+  another process has held at the signer past midnight after its expiry is missing from the total here
+  until its receipt is written.
+- **A missing or edited intent file makes the total unknown,** and a set `max_usd_per_day` then
+  refuses (`unknown_verdict`). Do not prune `.sato/intents` for the current UTC day.
+- **The total does not verify the receipt chain.** It reads the receipts as they stand. Someone who
+  can edit `receipts.jsonl` can remove a send from it. `kit.receipts.verify()` reports a broken
+  chain; nothing calls it for you.
+- **It covers one machine.** Processes that share one `.sato/` folder share the total and take turns
+  through a lock file there. A second machine with the same wallet does not. Neither do containers
+  that share the folder and a hostname but not their process ids: each sees the other's lock as left
+  by a dead process. Give them one kit between them.
 
 ### Upgrading
 
@@ -190,8 +217,27 @@ const kit = createKit({
 ```
 
 Tests and forks can keep the in-memory defaults with a fork/testnet signer (`viemLocalSigner`
-without `allowMainnet`, `solanaLocalSigner`, or a stub marked `testOnly: true`). Intents prepared
-by 0.1.x must be prepared again. See CHANGELOG for every change.
+without `allowMainnet`, `solanaLocalSigner`, or a stub marked `testOnly: true`).
+
+Also expect:
+
+- **Intents prepared by 0.1.x must be prepared again.**
+- **On the day you upgrade, 0.1.x `failed` receipts from that UTC day count,** declined approvals
+  included, because 0.1.x recorded a decline as `failed` too. The day's budget can look used up. It
+  clears at midnight UTC and nothing releases it earlier.
+- **A missing or pruned intent file makes the day's total unknown,** and a set `max_usd_per_day`
+  refuses until midnight UTC.
+- **`viemLocalSigner` without `allowMainnet` accepts less.** Only the chain ids in `TEST_CHAIN_IDS`,
+  where 0.1.x refused five mainnets and accepted everything else (BNB Chain and Avalanche among
+  them). Typed data must have a numeric `chainId` in its signed domain, so a proposal for a Safe below
+  1.3.0 is refused. A local fork that reports the forked chain's own id is refused as before: run it
+  with `anvil --chain-id 31337` and pass `fork: true`.
+- **`solanaLocalSigner` sends only to the devnet genesis.** A local validator or testnet RPC is
+  refused, where 0.1.x refused only mainnet-beta.
+- **`execute` has new errors and codes.** See "Spending limits in the library" above and "Host
+  adapters: envelope and error codes" below.
+
+See CHANGELOG for every change.
 
 ## Recommended .gitignore
 
@@ -242,9 +288,18 @@ Its actions read arguments from `options.parameters` (then
 - `{ ok: false, tool, error: { code, message, refusals? }, intent? }`
 
 Error codes: `unknown_tool`, `invalid_input`, `policy_refused`,
-`approval_required`, `approval_denied`, `not_configured`, `error`. A policy
-refusal lists each `{ rule, limit, observed }`. `execute` takes `{ intent_id }`
-and nothing else, and every host asks a person before it runs.
+`approval_required`, `approval_denied`, `not_configured`, `uncertain_send`,
+`sent_not_recorded`, `error`. A policy refusal lists each
+`{ rule, limit, observed }`. `execute` takes `{ intent_id }` and nothing else,
+and every host asks a person before it runs.
+
+`uncertain_send` means the payload reached the signer and may have been sent;
+`sent_not_recorded` means it was sent and its receipt could not be written.
+Neither is a reason to try again. Both errors also carry `send_state`
+(`uncertain` or `sent`), `counted: true`, `intent_id`, `receipt` (the `failed`
+receipt, or null when none was written) and any `tx_hash`, `safe_tx_hash`,
+`signature` or `typed_data_signature`. The CLI's `--json` error and the MCP
+server's `_meta["ai.satohub/error"]` carry the same fields; the CLI exits 1.
 
 On the MCP server a refused prepare is a normal result whose
 `structuredContent.policy.refusals` names each rule; a failed call sets

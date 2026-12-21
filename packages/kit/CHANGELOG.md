@@ -7,15 +7,39 @@
   `failed` and its USD left the daily total, so the same budget could be spent twice. Now:
   - a `failed` receipt counts toward `max_usd_per_day`, like `executed`. This includes `failed`
     receipts already in a log from 0.1.x, for the day they were written;
-  - `execute` throws `UncertainSendError` (`send_state: "uncertain"`, `counted: true`, the `failed`
-    receipt, and the signer's error as `cause`). Its message starts with the signer's own message.
-    The kit never resends;
+  - it counts until midnight UTC of its day, and nothing releases it earlier;
+  - `execute` throws `UncertainSendError` (`send_state: "uncertain"`, `counted: true`, `intent_id`,
+    the `failed` receipt or null when it could not be written, and the signer's error as `cause`).
+    Its message starts with the signer's own (viem's `shortMessage` where there is one), with URLs,
+    long hex and signed transactions taken out. `cause` is untouched and may hold an RPC URL with its
+    API key and the signed raw transaction. The kit never resends;
   - a failure that provably sent nothing is recorded `refused` and does not count: a check that
-    fails before the signer is called (a typed-data signer address mismatch), or a signer error that
-    is a `SignerNotSentError`. `humanApprove`'s `ApprovalRefusedError` is now one, because a person
-    declined before the inner signer was called. Signer authors may throw `SignerNotSentError` only
-    when nothing was signed or sent;
-  - new exports: `UncertainSendError`, `SignerNotSentError`, `isProvenNotSent`.
+    fails before the signer is called (a typed-data signer address mismatch), or a
+    `SignerNotSentError` thrown by the signer call itself. One thrown later, by the Safe Transaction
+    Service POST or the RPC send that follows a signature, is not proof. `humanApprove`'s
+    `ApprovalRefusedError` is now one, because a person declined before the inner signer was called.
+    Every shipped signer throws it for a check that fails before its signing call, an unreachable RPC
+    included. Signer authors may throw it only when nothing was signed or sent;
+  - new exports: `UncertainSendError`, `SentNotRecordedError`, `sendErrorDetails`,
+    `SignerNotSentError`, `isProvenNotSent`.
+- **A sent payload whose receipt cannot be written says so.** `execute` throws
+  `SentNotRecordedError` (`send_state: "sent"`, `counted: true`) with the hash or signature, instead
+  of the receipt log's own error, which lost it. The send stays counted by that kit object for the
+  day, and by others from the intent store.
+- **A send never leaves its day's total.** Once an intent has an `executed` or `failed` receipt, or
+  has been consumed, no later receipt (`expired`, `refused`) takes it out. `execute` on such an
+  intent answers "already executed" and writes no receipt, before it looks at the expiry; an intent
+  that expired unused gets one `expired` receipt, not one per call. An intent this kit has at the
+  signer counts whatever the date.
+- **New error codes.** The adapters' envelope, the CLI and the MCP server report `uncertain_send` and
+  `sent_not_recorded` with `send_state`, `counted`, `intent_id`, `receipt` and any hash or signature.
+  An adapter could call an uncertain send `invalid_input` because of a word in the signer's message.
+- **`viemLocalSigner` without `allowMainnet` accepts less (stricter).** It signs only for the chain
+  ids in the new `TEST_CHAIN_IDS` export (31337, 11155111, 84532, 421614, 11155420); it used to refuse
+  five mainnets and accept every other id. It refuses typed data whose signed domain has no numeric
+  `chainId` (a Safe below 1.3.0), because that signature is valid on every chain.
+- **`solanaLocalSigner` sends only to the devnet genesis (stricter).** It used to refuse only the
+  mainnet-beta genesis. New export: `SOLANA_DEVNET_GENESIS_HASH`.
 - **Behaviour break: in-memory stores no longer spend with a real signer.** `execute` refuses when
   the receipt log or the intent store is in memory (the defaults, or `memoryReceiptLog()` /
   `memoryIntentStore()` passed in) and the signer can move real funds. The daily USD total is read
@@ -53,13 +77,16 @@
 - **Locks.** `fileIntentStore` holds `<dir>/.spend.lock` while reserving; `fileReceiptLog` holds
   `<path>.lock` while appending, so processes on one machine sharing `.sato/` take turns and keep
   one unbroken receipt chain. A lock whose holder process has exited is removed automatically; a
-  live holder is waited for up to 10 s, then refused with the lock's path. Neither lock spans
-  machines: two machines with the same wallet each keep their own total.
+  live holder is waited for up to 10 s, then refused with the lock's path. Removing one takes a
+  `<lock>.break` file; if a process dies in that moment the `.break` file stays, and `execute` is
+  refused, naming both files, until a person removes them. Neither lock spans machines: two machines
+  with the same wallet each keep their own total. Nor do they cover containers that share the
+  directory and a hostname but not their process ids.
 - **Additive types.** `Signer.testOnly?`; `IntentStore.consumed?`, `withLock?`, `durable?`;
-  `ReceiptLog.durable?`. A custom store should implement `withLock` and `consumed` to be safe
-  across processes (without them the kit serialises and counts in-flight sends in its own process
-  only), and set `durable: false` if it does not survive a restart. Absent `durable` is treated as
-  durable.
+  `ReceiptLog.durable?`. A custom store that several processes share needs `withLock`, so that only
+  one of them reserves at a time, and `consumed`, so that each counts what another has at the signer.
+  Without them the kit serialises executes and counts in-flight sends in its own process only. Set
+  `durable: false` if the store does not survive a restart; absent is treated as durable.
 - The day is still the current UTC day; a rolling 24 hours is a separate, later change.
 
 - **ODA licence.** The Onchain Action Descriptor spec is now licensed under Apache-2.0 (copyright
