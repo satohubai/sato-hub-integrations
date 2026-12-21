@@ -100,7 +100,7 @@ function metaDefs(): Record<MetaToolName, Omit<ToolDef, "annotations" | "_meta" 
       effects: EXECUTE_EFFECTS,
       title: "Execute a prepared intent",
       description:
-        "Signs and broadcasts one intent that a prepare tool returned, identified by its intent_id and nothing else. Use it after a person has read the intent summary, the simulation and the fee disclosure and approved that exact intent. Do not use it to change an amount, a recipient or a venue: prepare a new intent instead. It fails when the intent expired, was refused by the policy pre-flight, was already executed, or no signer is configured. Effect: moves funds on the chain named in the intent and appends a receipt to the local receipt log.",
+        "Signs and broadcasts one intent that a prepare tool returned, identified by its intent_id and nothing else. Use it after a person has read the intent summary, the simulation and the fee disclosure and approved that exact intent. Do not use it to change an amount, a recipient or a venue: prepare a new intent instead. It fails when the intent expired, was refused by the policy pre-flight, was already used, or no signer is configured. Effect: moves funds on the chain named in the intent and appends a receipt to the local receipt log.",
       inputSchema: {
         type: "object",
         properties: {

@@ -38,7 +38,7 @@ test("prepare -> execute sends the stored tx once; second execute is rejected", 
   assert.equal(r.status, "executed");
   assert.match(r.tx_hash ?? "", /^0x/);
   assert.equal(r.mandate.approval, "policy");
-  await assert.rejects(kit.execute({ intent_id: p.intent_id }), /already executed/);
+  await assert.rejects(kit.execute({ intent_id: p.intent_id }), /already used/);
   assert.equal(sent.length, 1);
   assert.equal(sent[0]!.value, "5");
   assert.deepEqual((await receipts.read()).map((x) => x.status), ["prepared", "executed"]);
@@ -139,6 +139,6 @@ test("failed send writes a failed receipt and the intent stays consumed", async 
     evaluate: () => ({ ok: true, refusals: [] }), simulate: async () => okSim });
   const p = await kit.prepare("test.send", { amount: "5" });
   await assert.rejects(kit.execute({ intent_id: p.intent_id }), /rpc down/);
-  await assert.rejects(kit.execute({ intent_id: p.intent_id }), /already executed/);
+  await assert.rejects(kit.execute({ intent_id: p.intent_id }), /already used/);
   assert.deepEqual((await receipts.read()).map((x) => x.status), ["prepared", "failed"]);
 });

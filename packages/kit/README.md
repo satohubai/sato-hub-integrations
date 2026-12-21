@@ -221,7 +221,8 @@ without `allowMainnet`, `solanaLocalSigner`, or a stub marked `testOnly: true`).
 
 Also expect:
 
-- **Intents prepared by 0.1.x must be prepared again.**
+- **Intents prepared by 0.1.x and not yet used must be prepared again.** If 0.1.x already used one,
+  `execute` says so: check its receipt or the chain first, because it may have been sent.
 - **On the day you upgrade, 0.1.x `failed` receipts from that UTC day count,** declined approvals
   included, because 0.1.x recorded a decline as `failed` too. The day's budget can look used up. It
   clears at midnight UTC and nothing releases it earlier.

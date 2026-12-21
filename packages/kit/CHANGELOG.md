@@ -16,10 +16,18 @@
   - a failure that provably sent nothing is recorded `refused` and does not count: a check that
     fails before the signer is called (a typed-data signer address mismatch), or a
     `SignerNotSentError` thrown by the signer call itself. One thrown later, by the Safe Transaction
-    Service POST or the RPC send that follows a signature, is not proof. `humanApprove`'s
-    `ApprovalRefusedError` is now one, because a person declined before the inner signer was called.
-    Every shipped signer throws it for a check that fails before its signing call, an unreachable RPC
-    included. Signer authors may throw it only when nothing was signed or sent;
+    Service POST or the RPC send that follows a signature, is not proof, and `solanaLocalSigner` no
+    longer passes on such a claim from its RPC. `humanApprove`'s `ApprovalRefusedError` is now one,
+    because a person declined before the inner signer was called. Every shipped signer throws it for a
+    check of its own that fails before its signing call. An unreachable RPC is one only where the
+    signer asks the RPC first: `viemLocalSigner` (`eth_chainId`) and `solanaLocalSigner`
+    (`getGenesisHash`). `owsSigner` and `cdpSigner` ask nothing first, so there an unreachable RPC
+    stays counted, as does any RPC failure after `viemLocalSigner`'s first check. Signer authors may
+    throw it only when nothing was signed or sent;
+  - the message of any error thrown before or by the signer call, and of a simulation that throws, is
+    redacted the same way. An error whose message hides nothing is passed on unchanged; otherwise it
+    is a `SignerNotSentError` with the original as `cause`. The kit's own lock errors keep the lock
+    file's path;
   - new exports: `UncertainSendError`, `SentNotRecordedError`, `sendErrorDetails`,
     `SignerNotSentError`, `isProvenNotSent`.
 - **A sent payload whose receipt cannot be written says so.** `execute` throws
@@ -28,9 +36,11 @@
   day, and by others from the intent store.
 - **A send never leaves its day's total.** Once an intent has an `executed` or `failed` receipt, or
   has been consumed, no later receipt (`expired`, `refused`) takes it out. `execute` on such an
-  intent answers "already executed" and writes no receipt, before it looks at the expiry; an intent
-  that expired unused gets one `expired` receipt, not one per call. An intent this kit has at the
-  signer counts whatever the date.
+  intent answers "was already used; see its receipt" (it said "already executed", also for a declined
+  or uncertain one) and writes no receipt, before it looks at the expiry; an intent that expired
+  unused gets one `expired` receipt, not one per call. An intent this kit has at the signer counts
+  whatever the date, also when it comes back while another execute is reading the total. If it comes
+  back proven not sent just then, that other execute may still be refused; it can be run again.
 - **New error codes.** The adapters' envelope, the CLI and the MCP server report `uncertain_send` and
   `sent_not_recorded` with `send_state`, `counted`, `intent_id`, `receipt` and any hash or signature.
   An adapter could call an uncertain send `invalid_input` because of a word in the signer's message.
@@ -69,7 +79,9 @@
   `params_digest` of a new intent is therefore not the 0.1.x digest of `{ params, unsigned,
   usd_value }`.
 - **Intents stored by 0.1.x are refused** at execute with "prepared by an older kit … prepare a new
-  intent". Nothing is sent. Their receipts still count toward the day's total.
+  intent". Their receipts still count toward the day's total. If one was already used, the error says
+  so, with its receipt's status and hash, and says to check that instead of preparing it again. An
+  intent that fails its integrity check (a changed secret, an edited file) gets the same treatment.
 - **The USD sidecar is checked.** The total uses an intent's stored `usd_value` only when the stored
   record still matches its receipt's hash-chained `params_digest`, and only a finite value ≥ 0. An
   edited or missing record makes the total unknown, which a set daily cap refuses
@@ -85,7 +97,8 @@
 - **Additive types.** `Signer.testOnly?`; `IntentStore.consumed?`, `withLock?`, `durable?`;
   `ReceiptLog.durable?`. A custom store that several processes share needs `withLock`, so that only
   one of them reserves at a time, and `consumed`, so that each counts what another has at the signer.
-  Without them the kit serialises executes and counts in-flight sends in its own process only. Set
+  Without them each kit object serialises only its own executes and counts only its own in-flight
+  sends, so two kit objects on one store, even in one process, can together pass the cap. Set
   `durable: false` if the store does not survive a restart; absent is treated as durable.
 - The day is still the current UTC day; a rolling 24 hours is a separate, later change.
 

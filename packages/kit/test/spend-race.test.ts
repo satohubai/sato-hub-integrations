@@ -211,7 +211,7 @@ test("B1: re-executing an intent that comes back during the check says it was us
       slow.finish();
       await first;
       release();
-      assert.match((await again).message, /already (used|executed)/, name);
+      assert.match((await again).message, /already used/, name);
       assert.equal(slow.sends(), 1, name);
     });
   }

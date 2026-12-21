@@ -28,7 +28,7 @@ for (const [name, stores] of Object.entries(STORE_KINDS)) {
       now = T0 + TTL_MS + 1;
       const e = await thrown(kit.execute({ intent_id }));
       assert.equal(await spentToday(kit), 60, "the spend must stay in the day's total");
-      assert.match(e.message, /already executed/);
+      assert.match(e.message, /already used/);
       assert.deepEqual(await statuses(kit, intent_id), ["prepared", "executed"], "no receipt for a repeat");
       assert.deepEqual(log, ["evm_tx"]);
     });
@@ -44,7 +44,7 @@ for (const [name, stores] of Object.entries(STORE_KINDS)) {
       now = T0 + TTL_MS + 1;
       const e = await thrown(kit.execute({ intent_id }));
       assert.equal(await spentToday(kit), 60);
-      assert.match(e.message, /already executed/);
+      assert.match(e.message, /already used/);
       assert.deepEqual(await statuses(kit, intent_id), ["prepared", "failed"]);
     });
   });
@@ -67,7 +67,7 @@ for (const [name, stores] of Object.entries(STORE_KINDS)) {
       finish();
       await running;
       assert.equal(during, 60, "the send at the signer must stay counted");
-      assert.match(e.message, /already executed/);
+      assert.match(e.message, /already used/);
       assert.equal(await spentToday(kit), 60);
       assert.deepEqual(await statuses(kit, intent_id), ["prepared", "executed"]);
     });

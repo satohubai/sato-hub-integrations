@@ -76,6 +76,21 @@ export async function beforeSigning<T>(checks: () => T | Promise<T>): Promise<T>
   }
 }
 
+/**
+ * Runs what a signer does AFTER it has signed (the RPC send). Whatever that
+ * throws, a signature exists, so no error leaves here as a "not sent" proof:
+ * one that claims to be is rethrown as a plain Error (its message redacted, the
+ * original on `cause`), and the kit keeps the send counted.
+ */
+export async function afterSigning<T>(send: () => Promise<T>): Promise<T> {
+  try {
+    return await send();
+  } catch (e) {
+    if (!isProvenNotSent(e)) throw e;
+    throw new Error(publicMessage(e), { cause: e });
+  }
+}
+
 const HEX_RE =/^0x[0-9a-fA-F]*$/;
 const ADDR_RE = /^0x[0-9a-fA-F]{40}$/;
 

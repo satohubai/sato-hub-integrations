@@ -58,7 +58,7 @@ for (const [name, stores] of Object.entries(STORE_KINDS)) {
       const { intent_id } = await kit.prepare("test.spend_evm_tx", { n: 1 });
       await thrown(kit.execute({ intent_id }));
       assert.equal(await spentToday(kit), 60);
-      assert.match((await thrown(kit.execute({ intent_id }))).message, /already executed/);
+      assert.match((await thrown(kit.execute({ intent_id }))).message, /already used/);
       assert.deepEqual(log, ["evm_tx"]);
       now = T0 + 26 * 3600_000;
       assert.equal(await spentToday(kit), 0, "it leaves the total with its day, like a written receipt");

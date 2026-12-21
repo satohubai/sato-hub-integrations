@@ -152,7 +152,8 @@ export interface IntentStore {
    * exclusive across every kit that shares the store (fileIntentStore: across
    * processes on one machine sharing the directory). The kit reads the day's
    * total, judges the current policy and consumes the intent inside it.
-   * Without it, the kit serialises executes in its own process only.
+   * Without it, each kit object serialises only its own executes: two kits on
+   * the store, even in one process, can both reserve the same budget.
    */
   withLock?<T>(fn: () => Promise<T>): Promise<T>;
   /** OPTIONAL (additive). false = lost on restart (memoryIntentStore). Absent = treated as durable. */

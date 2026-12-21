@@ -126,7 +126,24 @@ async function breakIfStale(path: string, seen: string | null, token: string): P
  */
 export async function withFileLock<T>(path: string, fn: () => Promise<T>, o: FileLockOptions = {}): Promise<T> {
   const token = `${process.pid} ${hostname()} ${randomUUID()}`;
-  const deadline = Date.now() + (o.waitMs ?? 10_000);
+  try {
+    await acquire(path, token, Date.now() + (o.waitMs ?? 10_000));
+  } catch (e) {
+    // Names the file for whoever words this error (see storeMessage in send-errors.ts).
+    throw e instanceof Error ? Object.assign(e, { lock_path: path }) : e;
+  }
+  try {
+    return await fn();
+  } finally {
+    // A failed release never replaces what `fn` returned or threw: its work is
+    // done. The file stays, still naming this process, so the next caller waits
+    // and is then refused by name.
+    await unlinkIfSame(path, token).catch(() => undefined);
+  }
+}
+
+/** Creates the lock file holding `token`, waiting for a live holder until `deadline`, then refuses naming the file. */
+async function acquire(path: string, token: string, deadline: number): Promise<void> {
   while (!(await tryCreate(path, token))) {
     const seen = await readOrNull(path);
     const gone = await holderGone(path, seen);
@@ -141,13 +158,5 @@ export async function withFileLock<T>(path: string, fn: () => Promise<T>, o: Fil
       );
     }
     await sleep(10 + Math.floor(Math.random() * 20));
-  }
-  try {
-    return await fn();
-  } finally {
-    // A failed release never replaces what `fn` returned or threw: its work is
-    // done. The file stays, still naming this process, so the next caller waits
-    // and is then refused by name.
-    await unlinkIfSame(path, token).catch(() => undefined);
   }
 }

@@ -149,7 +149,7 @@ test("erc20 transfer end to end: captured, simulated, pre-flight passes, execute
   assert.equal(r.status, "executed");
   assert.equal(sent.length, 1);
   assert.deepEqual(sent[0], u);
-  await assert.rejects(kit.execute({ intent_id: intent.intent_id }), /already executed/);
+  await assert.rejects(kit.execute({ intent_id: intent.intent_id }), /already used/);
   assert.equal(sent.length, 1);
   assert.deepEqual(NET, [], "no network call outside the kit's rpc");
 });

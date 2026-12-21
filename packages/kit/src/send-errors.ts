@@ -38,6 +38,19 @@ export function publicMessage(e: unknown): string {
 }
 
 /**
+ * publicMessage for an error of a store or its lock. When the kit's own file
+ * lock could not be taken, the person has to find that file, so its path
+ * (`lock_path`, set only by withFileLock) stays readable even where it looks
+ * like a secret. Everything around it is redacted. Never use this for a
+ * signer's or an RPC's error.
+ */
+export function storeMessage(e: unknown): string {
+  const path = (e as { lock_path?: unknown } | null | undefined)?.lock_path;
+  if (!(e instanceof Error) || typeof path !== "string" || path === "") return publicMessage(e);
+  return e.message.split(path).map(publicMessage).join(path);
+}
+
+/**
  * Thrown by execute when the payload reached the signer and the signer threw
  * without proving that nothing was sent (see SignerNotSentError). The send may
  * have gone out, so its USD STAYS COUNTED in the daily total until midnight UTC
@@ -59,7 +72,7 @@ export class UncertainSendError extends Error {
     super(
       `${publicMessage(cause)} — intent ${intent_id} reached the signer and may have been sent; it stays counted in the daily USD total ` +
         "(state uncertain). The kit does not resend: check the chain before preparing it again." +
-        (receipt ? "" : ` Its receipt could not be written (${publicMessage(receiptError)}).`),
+        (receipt ? "" : ` Its receipt could not be written (${storeMessage(receiptError)}).`),
       { cause },
     );
     this.name = "UncertainSendError";
@@ -89,7 +102,7 @@ export class SentNotRecordedError extends Error {
     const named = REFERENCE_FIELDS.filter((k) => typeof ref[k] === "string").map((k) => `${k} ${ref[k]}`).join(", ");
     super(
       `intent ${intent_id} ${ref.typed_data_signature ? "was signed" : "was sent"} (${named || "the signer gave no reference"}), but its receipt could not be ` +
-        `written (${publicMessage(cause)}). It stays counted in the daily USD total. Keep that reference, and do not prepare it again.`,
+        `written (${storeMessage(cause)}). It stays counted in the daily USD total. Keep that reference, and do not prepare it again.`,
       { cause },
     );
     this.name = "SentNotRecordedError";

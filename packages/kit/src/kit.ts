@@ -54,7 +54,7 @@ import { evaluatePreflight } from "./policy/preflight.js";
 import { simulateTx } from "./actions/tx_simulate.js";
 import { ActionRefusedError } from "./actions/_util.js";
 import { SignerNotSentError, isProvenNotSent } from "./signers/shared.js";
-import { SentNotRecordedError, UncertainSendError, publicMessage } from "./send-errors.js";
+import { SentNotRecordedError, UncertainSendError, publicMessage, storeMessage } from "./send-errors.js";
 import type { SendReference } from "./send-errors.js";
 import { computeIntentId, newNonce, paramsDigest, randomIntentSecret, verifyIntentId } from "./intent/hmac.js";
 import { memoryIntentStore } from "./intent/store.js";
@@ -161,7 +161,7 @@ export function createKit(opts: KitOptions): Kit {
       return await (store.withLock ? store.withLock(run) : ownQueue(run));
     } catch (e) {
       if (own) throw (own as { error: unknown }).error;
-      throw new Error(`could not take the spend lock (${publicMessage(e)}). Nothing was signed.`, { cause: e });
+      throw new Error(`could not take the spend lock (${storeMessage(e)}). Nothing was signed.`, { cause: e });
     }
   }
 
@@ -393,7 +393,7 @@ export function createKit(opts: KitOptions): Kit {
         try {
           simulation = await (opts.simulateSolana ?? simulateSolanaTx)(built.unsigned, ctx);
         } catch (e) {
-          simError = e instanceof Error ? e.message : String(e);
+          simError = publicMessage(e); // it goes into the refusal and the receipt, and can quote an RPC URL
         }
       } else if (built.unsigned.kind === "evm_tx") {
         const simulate: SimulateTx | undefined = opts.simulate ?? simulateTx;
@@ -401,7 +401,7 @@ export function createKit(opts: KitOptions): Kit {
           try {
             simulation = await simulate(built.unsigned, ctx);
           } catch (e) {
-            simError = e instanceof Error ? e.message : String(e);
+            simError = publicMessage(e);
           }
         } else {
           simError = "no simulator available";
@@ -463,29 +463,29 @@ export function createKit(opts: KitOptions): Kit {
 
       const record = await store.get(id);
       if (!record) throw new Error(`unknown intent_id ${id}`);
-      const integrityError = () => new Error(`intent ${id} failed its integrity check (HMAC mismatch); prepare a new intent`);
+      const integrityError = () => unusableError(id, `intent ${id} failed its integrity check (HMAC mismatch)`);
 
       // Re-verify the MAC over what is stored. The HMAC covers action,
       // params_digest, expires_at and nonce; params_digest covers the bound
       // object, so a changed param, payload, fact, simulation or verdict fails here.
       const digest = paramsDigest(record.params);
       const macOk = verifyIntentId(secret, id, { action: record.intent.action, params_digest: digest, expires_at: record.intent.expires_at, nonce: record.nonce });
-      if (digest !== record.params_digest || !macOk || record.intent.intent_id !== id) throw integrityError();
+      if (digest !== record.params_digest || !macOk || record.intent.intent_id !== id) throw await integrityError();
       const bound = record.params as Partial<BoundIntent> | null;
       if (typeof bound !== "object" || bound === null || bound.binding !== INTENT_BINDING_VERSION) {
-        throw new Error(
-          `intent ${id} was prepared by an older kit (0.1.x) that does not bind the facts execute re-checks against the current policy; ` +
-            "nothing was sent; prepare a new intent",
+        throw await unusableError(
+          id,
+          `intent ${id} was prepared by an older kit (0.1.x) that does not bind the facts execute re-checks against the current policy`,
         );
       }
       const b = bound as BoundIntent;
       // Every copy execute or a receipt reads must equal the bound one. An edit to
       // an unbound copy (say intent.policy.ok) is refused, never used.
-      if (!matchesBinding(record, b)) throw integrityError();
+      if (!matchesBinding(record, b)) throw await integrityError();
 
       // Expiry comes from the HMAC-bound expires_at, never the unbound expires_at_ms.
       const expiresMs = Date.parse(record.intent.expires_at);
-      if (!Number.isFinite(expiresMs)) throw integrityError();
+      if (!Number.isFinite(expiresMs)) throw await integrityError();
 
       // RESERVE, atomically. Everything that decides whether this intent may
       // still run happens in ONE section under the spend lock, in this order:
@@ -498,15 +498,16 @@ export function createKit(opts: KitOptions): Kit {
       // receipt says otherwise.
       let reserved = false;
       const { once, signer } = await spendLock(async (): Promise<{ once: IntentRecord; signer: Signer }> => {
-        const alreadyExecuted = () => new Error(`intent ${id} already executed`);
+        // Executed, uncertain, declined, or still at the signer: the receipt (when there is one) says which.
+        const alreadyUsed = () => new Error(`intent ${id} was already used; see its receipt`);
         const atSigner = inFlight.has(id); // before the read: it can come back during it
         const past = (await receipts.read()).filter((r) => r.intent_id === id);
-        if (atSigner || unrecorded.has(id) || past.some((r) => isSend(r)) || (store.consumed && (await store.consumed(id)))) throw alreadyExecuted();
+        if (atSigner || unrecorded.has(id) || past.some((r) => isSend(r)) || (store.consumed && (await store.consumed(id)))) throw alreadyUsed();
         if (clock() >= expiresMs) {
           if (!past.some((r) => r.status === "expired")) {
             // A store without consumed() cannot say whether an execute took this intent and stopped, so ask it to
             // consume: null means it did. (An expired intent can never run, so consuming it here costs nothing.)
-            if (!store.consumed && !(await store.consume(id))) throw alreadyExecuted();
+            if (!store.consumed && !(await store.consume(id))) throw alreadyUsed();
             await writeReceipt(record, "expired", null, "none");
           }
           throw new Error(`intent ${id} expired at ${record.intent.expires_at}; prepare a new intent`);
@@ -519,7 +520,7 @@ export function createKit(opts: KitOptions): Kit {
           });
         }
         const once = await store.consume(id);
-        if (!once) throw alreadyExecuted();
+        if (!once) throw alreadyUsed();
         inFlight.set(id, boundUsd(record));
         reserved = true;
         return { once, signer };
@@ -547,6 +548,33 @@ export function createKit(opts: KitOptions): Kit {
         .filter((d) => !needle || d.id.toLowerCase().includes(needle) || d.title.toLowerCase().includes(needle));
     },
   };
+
+  /**
+   * The error for a stored intent execute cannot use at all (an older binding, a
+   * changed secret, an edited record). It may have been SENT before that, so the
+   * message says what is known of an earlier use, and suggests a new intent only
+   * when none is recorded. It never decides anything: the intent is refused
+   * either way.
+   */
+  async function unusableError(id: string, why: string): Promise<Error> {
+    const atSigner = inFlight.has(id); // before the read: it can come back during it
+    let sent: Receipt | undefined;
+    let used: boolean;
+    try {
+      sent = (await receipts.read()).filter((r) => r.intent_id === id && isSend(r)).pop();
+      used = sent !== undefined || atSigner || unrecorded.has(id) || (store.consumed ? await store.consumed(id) : false);
+    } catch (e) {
+      return new Error(
+        `${why}. This call sent nothing, but the records of an earlier send could not be read (${storeMessage(e)}): ` +
+          "check the chain before preparing the same action again",
+        { cause: e },
+      );
+    }
+    if (!used) return new Error(`${why}. No earlier send of it is recorded and this call sent nothing; prepare a new intent`);
+    const ref = sent?.tx_hash ?? sent?.signature ?? sent?.safe_tx_hash; // a typed-data signature stays in the receipt
+    const known = sent ? `its receipt says ${sent.status}${ref ? ` (${ref})` : ""}` : "it has no receipt of a send, and may have been sent";
+    return new Error(`${why}. It was already used: ${known}. Check that before preparing the same action again`);
+  }
 
   /**
    * The checks that need no total: what prepare refused, and what this signer
@@ -603,10 +631,12 @@ export function createKit(opts: KitOptions): Kit {
     const released = async (e: unknown): Promise<unknown> => {
       try {
         await writeReceipt(record, "refused", null, approval);
-        return e;
+        // As it came when its message hides nothing, so its class and fields stay (ApprovalRefusedError).
+        const message = publicMessage(e);
+        return e instanceof Error && e.message === message ? e : new SignerNotSentError(message, { cause: e });
       } catch (receiptError) {
         return new SignerNotSentError(
-          `${publicMessage(e)} — nothing was sent, but the receipt could not be written (${publicMessage(receiptError)}), ` +
+          `${publicMessage(e)} — nothing was sent, but the receipt could not be written (${storeMessage(receiptError)}), ` +
             `so intent ${id} may stay counted in the daily USD total.`,
           { cause: e },
         );

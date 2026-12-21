@@ -21,7 +21,7 @@
 import type { OdaChain, UnsignedSolanaTx } from "../spec/index.js";
 import type { SignedSolanaTx, Signer, SolanaRpcProvider } from "../types.js";
 import { SOLANA_DEVNET_GENESIS_HASH, SOLANA_MAINNET_GENESIS_HASH, sendSignedSolanaTx } from "../solana/index.js";
-import { SignerNotSentError, beforeSigning } from "./shared.js";
+import { SignerNotSentError, afterSigning, beforeSigning } from "./shared.js";
 
 export type SolanaLocalSignerOptions = (
   | { secretKey: Uint8Array; generate?: false }
@@ -123,7 +123,8 @@ export function solanaLocalSigner(opts: SolanaLocalSignerOptions): SolanaLocalSi
         }
         return { rpc, ready: await readyToSign(tx) };
       });
-      return { signature: await sendSignedSolanaTx(rpc, await sign(ready)) };
+      const signed = await sign(ready);
+      return { signature: await afterSigning(() => sendSignedSolanaTx(rpc, signed)) };
     },
   };
 }

@@ -242,7 +242,7 @@ test("solana_tx: execute signs and sends on devnet; receipt carries the signatur
   assert.deepEqual(fake.calls.map((c) => c.method), ["simulateTransaction", "getGenesisHash", "sendTransaction"]);
   assert.equal(validateReceipt(r).ok, true);
   assert.equal((await receipts.verify()).ok, true);
-  await assert.rejects(kit.execute({ intent_id: p.intent_id }), /already executed/);
+  await assert.rejects(kit.execute({ intent_id: p.intent_id }), /already used/);
 });
 
 test("solana_tx: a signer without the optional Solana capability fails naming it, and the intent stays unconsumed", async () => {
