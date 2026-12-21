@@ -17,12 +17,14 @@ export function isMainnetChainId(id: number): boolean {
  * example a person declined before the inner signer was called. The kit then
  * releases the intent's USD from the daily total and records the receipt as
  * `refused`. Any other error thrown after the payload reached the signer
- * leaves the send's state uncertain, and the kit keeps it counted.
+ * leaves the send's state uncertain, and the kit keeps it counted. The kit
+ * honours it only from the signer call itself, not from the Safe Transaction
+ * Service POST or an RPC send that follows a signature.
  */
 export class SignerNotSentError extends Error {
   readonly notSent = true as const;
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
     this.name = "SignerNotSentError";
   }
 }

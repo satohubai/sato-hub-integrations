@@ -125,8 +125,8 @@ export async function withFileLock<T>(path: string, fn: () => Promise<T>, o: Fil
     }
     if (Date.now() >= deadline) {
       throw new Error(
-        `could not take the spend lock ${path}: another process holds it (${(seen ?? "").split(" ").slice(0, 2).join(" on ") || "unknown holder"}). ` +
-          "Nothing was signed. If no kit process is running, remove that file.",
+        `another process holds the lock ${path} (${(seen ?? "").split(" ").slice(0, 2).join(" on ") || "unknown holder"}); ` +
+          "if no kit process is running, remove that file",
       );
     }
     await sleep(10 + Math.floor(Math.random() * 20));
@@ -134,6 +134,9 @@ export async function withFileLock<T>(path: string, fn: () => Promise<T>, o: Fil
   try {
     return await fn();
   } finally {
-    await unlinkIfSame(path, token);
+    // A failed release never replaces what `fn` returned or threw: its work is
+    // done. The file stays, still naming this process, so the next caller waits
+    // and is then refused by name.
+    await unlinkIfSame(path, token).catch(() => undefined);
   }
 }

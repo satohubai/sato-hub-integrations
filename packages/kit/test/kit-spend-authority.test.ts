@@ -477,11 +477,11 @@ test("spend lock: a lock left by a process that has exited is broken; a live hol
     await assert.rejects(readFile(lock, "utf8"), { code: "ENOENT" });
 
     await writeFile(lock, `${process.pid} ${hostname()} live-token`); // this process: alive
-    await assert.rejects(withFileLock(lock, async () => "ran", { waitMs: 50 }), /could not take the spend lock[\s\S]*Nothing was signed/);
+    await assert.rejects(withFileLock(lock, async () => "ran", { waitMs: 50 }), /another process holds the lock[\s\S]*\.spend\.lock/);
     assert.equal(await readFile(lock, "utf8"), `${process.pid} ${hostname()} live-token`, "a live holder's lock is never removed");
 
     await writeFile(lock, `1 another-host.example live-token`);
-    await assert.rejects(withFileLock(lock, async () => "ran", { waitMs: 50 }), /could not take the spend lock/);
+    await assert.rejects(withFileLock(lock, async () => "ran", { waitMs: 50 }), /another-host\.example/);
   });
 });
 
