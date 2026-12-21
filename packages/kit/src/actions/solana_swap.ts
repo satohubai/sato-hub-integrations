@@ -15,10 +15,11 @@
 import { ACTION_SCHEMA_ID, odaIdToToolName } from "../spec/index.js";
 import type { ActionDescriptor, FeeDisclosure, UnsignedSolanaTx } from "../spec/index.js";
 import type { ActionContext, PrepareAction, PrepareBuild, ReadAction, SolanaCluster } from "../types.js";
+import { chainNetwork } from "../policy/chain-network.js";
 import { ActionInputError, baseUnits, isoNow, obj, slippage } from "./_util.js";
 import {
   JUPITER_BASE_URL, NO_SATO_FEE_SOLANA, SOLANA_SWAP_CHAINS, SOLANA_SWAP_VENUES, baseUnitsToNumber, cluster, clusterSchema,
-  jupiterQuote, jupiterSwapTx, networkOf, normaliseMint, pubkey, pubkeySchema, satoSolanaQuote, stableOf,
+  jupiterQuote, jupiterSwapTx, normaliseMint, pubkey, pubkeySchema, satoSolanaQuote, stableOf,
 } from "./_solana.js";
 import type { SolanaSwapQuote, SolanaSwapRequest, SolanaSwapVenue } from "./_solana.js";
 import { SOLANA_PUBKEY_PATTERN, fromBase64, readTransaction } from "../solana/codec.js";
@@ -289,7 +290,8 @@ export async function buildSolanaSwapPrepare(input: unknown, ctx: ActionContext)
     facts: {
       action: PREPARE_ID,
       chain: request.chain,
-      network: networkOf(request.chain),
+      // The cluster's own network under every policy, fork included: there is no Solana fork mode.
+      network: chainNetwork(request.chain),
       token: request.input_mint,
       token_amount_base_units: request.amount,
       usd_value: usd.usd_value,

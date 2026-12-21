@@ -228,16 +228,22 @@ test("solana.transfer: prepare -> execute on devnet with a throwaway key; the re
   assert.ok(q.policy.refusals.some((x) => x.rule === "token_allowlist" && x.observed === `solana-devnet:${DEVNET_USDC}`));
 });
 
-test("solana.transfer on mainnet is refused by a policy whose network is not mainnet", async () => {
-  const f = transferRpc({ recipientAtaExists: true, from: WALLET, to: OTHER });
-  const kit = createKit({
-    policy: { ...DEFAULT_POLICY, network: "testnet" }, secret: new Uint8Array(32).fill(3), solanaRpc: () => f.rpc,
-    rpc: () => { throw new Error("no evm rpc"); }, fetch: (async () => { throw new Error("no network"); }) as typeof fetch,
-    clock: () => Date.UTC(2026, 8, 28), actions: coreActions(),
+// fork is refused too: there is no Solana fork mode, so the cluster name says where the payload goes.
+for (const network of ["testnet", "fork"] as const) {
+  test(`solana.transfer on mainnet is refused by a ${network} policy; devnet does not meet that rule`, async () => {
+    const f = transferRpc({ recipientAtaExists: true, from: WALLET, to: OTHER });
+    const kit = createKit({
+      policy: { ...DEFAULT_POLICY, network }, secret: new Uint8Array(32).fill(3), solanaRpc: () => f.rpc,
+      rpc: () => { throw new Error("no evm rpc"); }, fetch: (async () => { throw new Error("no network"); }) as typeof fetch,
+      clock: () => Date.UTC(2026, 8, 28), actions: coreActions(),
+    });
+    const input = { from: WALLET, to: OTHER, amount: "1000" };
+    const p = await kit.prepare("solana.transfer", { ...input, chain: "solana" });
+    assert.ok(p.policy.refusals.some((x) => x.rule === "network_mainnet_not_enabled"));
+    const d = await kit.prepare("solana.transfer", { ...input, chain: "solana-devnet" });
+    assert.ok(!d.policy.refusals.some((x) => x.rule === "network_mainnet_not_enabled"));
   });
-  const p = await kit.prepare("solana.transfer", { chain: "solana", from: WALLET, to: OTHER, amount: "1000" });
-  assert.ok(p.policy.refusals.some((x) => x.rule === "network_mainnet_not_enabled"));
-});
+}
 
 // ── swaps ───────────────────────────────────────────────────────────────────
 

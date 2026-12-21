@@ -16,6 +16,7 @@ import { encodeFunctionData, erc20Abi } from "viem";
 import { ACTION_SCHEMA_ID, odaIdToToolName } from "../spec/index.js";
 import type { ActionDescriptor, FeeDisclosure, UnsignedEvmTx } from "../spec/index.js";
 import type { ActionContext, PrepareAction, PrepareBuild } from "../types.js";
+import { networkFact } from "../policy/chain-network.js";
 import { ActionInputError, EVM_CHAIN_IDS, SWAP_CHAINS, VIEM_PIN, classifyRpcError, isoNow } from "./_util.js";
 import { bridgeInputProperties, lifiBridgeQuote, parseBridgeInput, satoBridgeQuote } from "./_bridge.js";
 import type { BridgeQuote } from "./_bridge.js";
@@ -179,7 +180,8 @@ export async function buildBridgePrepare(input: unknown, ctx: ActionContext): Pr
     facts: {
       action: ID,
       chain: request.from_chain,
-      network: ctx.policy.network,
+      // Both sides: a bridge that touches a mainnet at either end is a mainnet intent.
+      network: networkFact(ctx.policy.network, request.from_chain, request.to_chain),
       token: request.from_token,
       token_amount_base_units: request.from_amount,
       usd_value: usd.usd_value,

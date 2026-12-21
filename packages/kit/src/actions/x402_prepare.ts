@@ -19,6 +19,7 @@
 import { ACTION_SCHEMA_ID, allowlistPermits, odaIdToToolName } from "../spec/index.js";
 import type { ActionDescriptor, OdaChain, Refusal, UnsignedX402Payment } from "../spec/index.js";
 import type { ActionContext, PrepareAction, PrepareBuild } from "../types.js";
+import { networkFact } from "../policy/chain-network.js";
 import { ActionInputError, ActionRefusedError, baseUnits, http, obj } from "./_util.js";
 
 const ID = "x402.prepare";
@@ -217,7 +218,8 @@ export async function buildX402Prepare(input: unknown, ctx: ActionContext): Prom
       params: { url, x402_version: req.x402_version, scheme: req.scheme, network: req.network, asset: req.asset, pay_to: req.pay_to, amount: req.amount, max_amount_base_units: max.toString() },
       unsigned,
       facts: {
-        action: ID, chain, network: ctx.policy.network, token: req.asset, token_amount_base_units: req.amount,
+        // chain is the network of the requirement being paid.
+        action: ID, chain, network: networkFact(ctx.policy.network, chain), token: req.asset, token_amount_base_units: req.amount,
         usd_value: usd, usd_spent_today: null, contract: req.asset, recipient: req.pay_to,
       },
       summary: `Pay ${req.amount} base units of ${req.asset} on ${req.network} to ${req.pay_to} for ${req.resource} (x402 v${req.x402_version}, scheme ${req.scheme}).`,

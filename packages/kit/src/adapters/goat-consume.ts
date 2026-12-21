@@ -51,6 +51,7 @@ import type { ActionDescriptor, JsonSchemaObject, UnsignedEvmTx } from "../spec/
 import type { ActionContext, AnyAction, PrepareAction, PrepareBuild, ReadAction } from "../types.js";
 import { ActionInputError, EVM_CHAIN_IDS } from "../actions/_util.js";
 import type { EvmChain } from "../actions/_util.js";
+import { networkFact } from "../policy/chain-network.js";
 import { BASE_UNITS_PATTERN, EVM_ADDRESS_PATTERN, NATIVE_SYMBOL, factsFromTx, segment, toBig, zodToPortable } from "./_consume.js";
 
 /** The @goat-sdk/core version this adapter is tested against (brought in by the @goat-sdk/plugin-erc20 devDependency). */
@@ -348,7 +349,7 @@ export async function fromGoatPlugin(plugin: GoatPlugin, opts: FromGoatOptions):
         return {
           params: { plugin: pluginName, tool: toolName, args: r.args, captured_txs: 1, usd_value: null },
           unsigned,
-          facts: { action: id, chain, network: ctx.policy.network, ...f, usd_value: null, usd_spent_today: null },
+          facts: { action: id, chain, network: networkFact(ctx.policy.network, chain), ...f, usd_value: null, usd_spent_today: null },
           summary: `GOAT ${pluginName}.${toolName} on ${chain}: one transaction to ${unsigned.to}, value ${unsigned.value} wei, calldata ${unsigned.data.slice(0, 10)}${f.token ? `; moves ${f.token_amount_base_units} base units of ${f.token}` : ""}${f.recipient ? ` to ${f.recipient}` : ""}. Captured from the plugin's own code; nothing was sent. USD value: unknown.`,
           fee_disclosure: null,
         };
