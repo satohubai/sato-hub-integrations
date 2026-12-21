@@ -5,10 +5,13 @@
  * dependency, loaded on first use). It exists for devnet and tests.
  *
  * - Refuses any payload whose chain is not "solana-devnet".
- * - Before sending, asks the RPC for its genesis hash and refuses the
- *   mainnet-beta genesis, so a devnet-labelled payload pointed at a mainnet
- *   RPC is still refused. There is no allowMainnet switch: for real funds use a
- *   signer whose policy is enforced outside the agent process.
+ * - Before sending, asks the RPC for its genesis hash and refuses anything but
+ *   the devnet genesis, so a devnet-labelled payload pointed at a mainnet RPC
+ *   (or a local validator) is refused. There is no allowMainnet switch: for real
+ *   funds use a signer whose policy is enforced outside the agent process.
+ * - signSolanaTransaction only signs, and asks no RPC: it goes by the payload's
+ *   chain label. A Solana signature names a recent blockhash, not a cluster, so
+ *   do not fund this key on mainnet-beta.
  * - `generate: true` makes a throwaway key held only in memory.
  * - Its EVM methods throw: it signs Solana transactions only.
  *
@@ -17,7 +20,8 @@
  */
 import type { OdaChain, UnsignedSolanaTx } from "../spec/index.js";
 import type { SignedSolanaTx, Signer, SolanaRpcProvider } from "../types.js";
-import { SOLANA_MAINNET_GENESIS_HASH, sendSignedSolanaTx } from "../solana/index.js";
+import { SOLANA_DEVNET_GENESIS_HASH, SOLANA_MAINNET_GENESIS_HASH, sendSignedSolanaTx } from "../solana/index.js";
+import { SignerNotSentError, beforeSigning } from "./shared.js";
 
 export type SolanaLocalSignerOptions = (
   | { secretKey: Uint8Array; generate?: false }
@@ -68,23 +72,29 @@ export function solanaLocalSigner(opts: SolanaLocalSignerOptions): SolanaLocalSi
   const keyPair = (): Promise<KeyPairSigner> =>
     (signerP ??= loadSolanaKit().then((k) => (secret ? k.createKeyPairSignerFromBytes(secret) : k.generateKeyPairSigner())));
 
-  async function sign(tx: UnsignedSolanaTx): Promise<SignedSolanaTx> {
+  /** Every check, and the decode, that comes before the key is used. */
+  async function readyToSign(tx: UnsignedSolanaTx) {
     guardDevnet(tx);
     const k = await loadSolanaKit();
     const me = await keyPair();
     if (tx.fee_payer !== me.address) throw new Error(`solanaLocalSigner: fee_payer ${tx.fee_payer} is not this signer's key ${me.address}`);
     const decoded = k.getTransactionDecoder().decode(k.getBase64Encoder().encode(tx.transaction_base64));
+    return { k, me, decoded };
+  }
+
+  async function sign({ k, me, decoded }: Awaited<ReturnType<typeof readyToSign>>): Promise<SignedSolanaTx> {
     const signed = await k.partiallySignTransaction([me.keyPair], decoded);
     return { transaction_base64: k.getBase64EncodedWireTransaction(signed), signature: k.getSignatureFromTransaction(signed) };
   }
 
   const refuseEvm = (): never => {
-    throw new Error("solanaLocalSigner signs Solana transactions only");
+    throw new SignerNotSentError("solanaLocalSigner signs Solana transactions only");
   };
 
   return {
     kind: "solana-local",
-    // Devnet only, with no mainnet switch: nothing it signs moves real funds.
+    // It sends only to the devnet genesis and signs only payloads labelled devnet,
+    // with no mainnet switch. The label is not proof of a cluster (see above).
     testOnly: true,
     async address(_chain: OdaChain) {
       return (await keyPair()).address as unknown as `0x${string}`;
@@ -98,15 +108,22 @@ export function solanaLocalSigner(opts: SolanaLocalSignerOptions): SolanaLocalSi
     async signTypedData() {
       return refuseEvm();
     },
-    signSolanaTransaction: sign,
+    async signSolanaTransaction(tx: UnsignedSolanaTx) {
+      return sign(await beforeSigning(() => readyToSign(tx)));
+    },
     async sendSolanaTransaction(tx: UnsignedSolanaTx) {
-      guardDevnet(tx);
-      if (!opts.rpc) throw new Error("solanaLocalSigner: no rpc configured; use signSolanaTransaction or pass rpc");
-      const rpc = opts.rpc(tx.chain);
-      const genesis = await rpc.request("getGenesisHash", []);
-      if (genesis === SOLANA_MAINNET_GENESIS_HASH) throw new Error("solanaLocalSigner: the RPC reports the mainnet-beta genesis hash; refusing");
-      const signed = await sign(tx);
-      return { signature: await sendSignedSolanaTx(rpc, signed) };
+      const { rpc, ready } = await beforeSigning(async () => {
+        guardDevnet(tx);
+        if (!opts.rpc) throw new Error("solanaLocalSigner: no rpc configured; use signSolanaTransaction or pass rpc");
+        const rpc = opts.rpc(tx.chain);
+        const genesis = await rpc.request("getGenesisHash", []);
+        if (genesis !== SOLANA_DEVNET_GENESIS_HASH) {
+          const what = genesis === SOLANA_MAINNET_GENESIS_HASH ? "the mainnet-beta genesis hash" : `genesis hash ${String(genesis)}`;
+          throw new Error(`solanaLocalSigner: the RPC reports ${what}, not the devnet genesis hash; refusing`);
+        }
+        return { rpc, ready: await readyToSign(tx) };
+      });
+      return { signature: await sendSignedSolanaTx(rpc, await sign(ready)) };
     },
   };
 }

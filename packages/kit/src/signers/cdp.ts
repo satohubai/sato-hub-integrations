@@ -12,7 +12,7 @@
  */
 import type { OdaChain, UnsignedEvmTx } from "../spec/index.js";
 import type { Signer, TypedDataInput } from "../types.js";
-import { assertFromMatches, assertUnsignedEvmTx } from "./shared.js";
+import { assertFromMatches, assertUnsignedEvmTx, beforeSigning } from "./shared.js";
 
 /** The members of a CDP EvmServerAccount this adapter calls. */
 export interface CdpEvmAccountLike {
@@ -57,10 +57,13 @@ export function cdpSigner(opts: CdpSignerOptions): Signer {
       return account.address;
     },
     async sendTransaction(tx: UnsignedEvmTx) {
-      assertUnsignedEvmTx(tx);
-      assertFromMatches(tx, account.address);
-      const network = CDP_NETWORKS[tx.chain as OdaChain];
-      if (!network) throw new Error(`cdpSigner: chain ${tx.chain} has no CDP network mapping`);
+      const network = await beforeSigning(() => {
+        assertUnsignedEvmTx(tx);
+        assertFromMatches(tx, account.address);
+        const name = CDP_NETWORKS[tx.chain as OdaChain];
+        if (!name) throw new Error(`cdpSigner: chain ${tx.chain} has no CDP network mapping`);
+        return name;
+      });
       const r = await account.sendTransaction({
         network,
         transaction: { to: tx.to as `0x${string}`, data: tx.data as `0x${string}`, value: BigInt(tx.value) },

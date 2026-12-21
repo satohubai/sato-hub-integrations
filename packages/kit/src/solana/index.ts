@@ -4,8 +4,11 @@
 import type { SimulationResult, UnsignedSolanaTx } from "../spec/index.js";
 import type { ActionContext, KitFetch, SignedSolanaTx, SolanaRpc } from "../types.js";
 
-/** Genesis hash of Solana mainnet-beta. A devnet-only signer refuses an RPC that reports it. */
+/** Genesis hash of Solana mainnet-beta. */
 export const SOLANA_MAINNET_GENESIS_HASH = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
+
+/** Genesis hash of Solana devnet. The devnet-only signer sends through no RPC that reports another one. */
+export const SOLANA_DEVNET_GENESIS_HASH = "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG";
 
 export class SolanaRpcError extends Error {
   constructor(method: string, public readonly code: number | null, message: string) {
