@@ -67,5 +67,6 @@ export function humanApprove(inner: Signer, approve: ApproveFn): Signer {
     };
   }
   if (inner.nativePolicy) s.nativePolicy = inner.nativePolicy;
+  if (inner.testOnly === true) s.testOnly = true;
   return s;
 }

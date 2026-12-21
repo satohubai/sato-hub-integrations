@@ -52,6 +52,8 @@ export function fakeEvaluator(calls: string[], extra: { refuseAll?: boolean } = 
 export function fakeSigner(sent: UnsignedEvmTx[], fail = false): Signer {
   return {
     kind: "viem-local",
+    // A stub with no key on a testnet chain: may run with the in-memory stores.
+    testOnly: true,
     async address() { return "0x0000000000000000000000000000000000000001"; },
     async sendTransaction(t) {
       if (fail) throw new Error("rpc down");

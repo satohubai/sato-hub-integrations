@@ -84,6 +84,8 @@ export function solanaLocalSigner(opts: SolanaLocalSignerOptions): SolanaLocalSi
 
   return {
     kind: "solana-local",
+    // Devnet only, with no mainnet switch: nothing it signs moves real funds.
+    testOnly: true,
     async address(_chain: OdaChain) {
       return (await keyPair()).address as unknown as `0x${string}`;
     },

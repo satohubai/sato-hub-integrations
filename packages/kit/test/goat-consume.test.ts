@@ -55,6 +55,7 @@ function fakeChain() {
 function signer(sent: UnsignedEvmTx[]): Signer {
   return {
     kind: "viem-local",
+    testOnly: true, // a stub with no key: may run with the in-memory stores
     async address() { return ME; },
     async sendTransaction(t) { sent.push(t); return { tx_hash: `0x${String(sent.length).padStart(64, "0")}` as `0x${string}` }; },
     async signTypedData() { throw new Error("not used"); },

@@ -4,18 +4,34 @@
 // returned, and every later consume() returns null (the kit turns that into
 // "already executed"). fileIntentStore makes the mark with an atomic rename,
 // so two processes sharing a directory cannot both consume one intent.
-import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+//
+// consume() is also the kit's spend RESERVATION: the kit consumes an intent
+// under withLock(), after the day's total and the current policy pass, and an
+// intent that is consumed but has no outcome receipt yet still counts toward
+// the total (it is at the signer, or its process stopped there).
+import { access, chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isIntentId } from "../spec/index.js";
 import type { IntentRecord, IntentStore } from "../types.js";
 import { randomIntentSecret } from "./hmac.js";
+import { serialQueue, withFileLock } from "./lock.js";
 
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 
+/**
+ * In this process only. Lost on restart, so the kit refuses to execute with it
+ * unless the signer is a fork/testnet signer (`testOnly`).
+ */
 export function memoryIntentStore(): IntentStore {
   const records = new Map<string, IntentRecord>();
   const consumed = new Set<string>();
+  const lock = serialQueue();
   return {
+    durable: false,
+    withLock: (fn) => lock(fn),
+    async consumed(id) {
+      return consumed.has(id);
+    },
     async put(record) {
       records.set(record.intent.intent_id, clone(record));
     },
@@ -50,11 +66,31 @@ async function readJson(path: string): Promise<IntentRecord | null> {
  * One JSON file per intent in `dir` (mode 0600, written to a temp file and
  * renamed into place). Consumed intents are renamed to `<id>.consumed.json`.
  * The directory holds unsigned payloads — keep it out of version control.
+ *
+ * withLock() holds `<dir>/.spend.lock`, so kits in different processes on one
+ * machine that share `dir` take turns reserving. It does not span machines.
  */
 export function fileIntentStore(dir: string): IntentStore {
   const live = (id: string) => join(dir, `${id}.json`);
   const done = (id: string) => join(dir, `${id}.consumed.json`);
+  const local = serialQueue();
   return {
+    durable: true,
+    withLock: (fn) =>
+      local(async () => {
+        await mkdir(dir, { recursive: true, mode: 0o700 });
+        return withFileLock(join(dir, ".spend.lock"), fn);
+      }),
+    async consumed(id) {
+      assertId(id);
+      try {
+        await access(done(id));
+        return true;
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === "ENOENT") return false;
+        throw e;
+      }
+    },
     async put(record) {
       const id = record.intent.intent_id;
       assertId(id);

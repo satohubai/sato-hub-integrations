@@ -8,6 +8,7 @@ import { RECEIPT_GENESIS_PREV_HASH, RECEIPT_SCHEMA_ID, firstBrokenLink, receiptH
 import type { Receipt } from "../spec/index.js";
 import type { ReceiptDraft, ReceiptLog } from "../types.js";
 import { sha256Hex } from "../intent/hmac.js";
+import { withFileLock } from "../intent/lock.js";
 
 /** Fills schema, seq, prev_hash and hash onto a draft, linking it after `prev`. */
 export function sealReceipt(draft: ReceiptDraft, prev: Receipt | null): Receipt {
@@ -36,10 +37,16 @@ function serial(): <T>(fn: () => Promise<T>) => Promise<T> {
   };
 }
 
+/**
+ * In this process only: the daily USD total read from it starts at zero after a
+ * restart, so the kit refuses to execute with it unless the signer is a
+ * fork/testnet signer (`testOnly`).
+ */
 export function memoryReceiptLog(): ReceiptLog {
   const lines: Receipt[] = [];
   const queue = serial();
   return {
+    durable: false,
     append: (draft) =>
       queue(async () => {
         const r = sealReceipt(draft, lines[lines.length - 1] ?? null);
@@ -62,17 +69,24 @@ async function readLines(path: string): Promise<Receipt[]> {
   return text.split("\n").filter((l) => l.trim() !== "").map((l) => JSON.parse(l) as Receipt);
 }
 
-/** Appends one JSON line per receipt to `path` (mode 0600). One writer process per file. */
+/**
+ * Appends one JSON line per receipt to `path` (mode 0600). Each append reads
+ * the last line and appends under the lock file `<path>.lock`, so processes on
+ * one machine sharing the file keep one unbroken chain. Not across machines.
+ */
 export function fileReceiptLog(path: string): ReceiptLog {
   const queue = serial();
   return {
+    durable: true,
     append: (draft) =>
       queue(async () => {
-        const lines = await readLines(path);
-        const r = sealReceipt(draft, lines[lines.length - 1] ?? null);
         await mkdir(dirname(path), { recursive: true });
-        await appendFile(path, JSON.stringify(r) + "\n", { mode: 0o600 });
-        return r;
+        return withFileLock(`${path}.lock`, async () => {
+          const lines = await readLines(path);
+          const r = sealReceipt(draft, lines[lines.length - 1] ?? null);
+          await appendFile(path, JSON.stringify(r) + "\n", { mode: 0o600 });
+          return r;
+        });
       }),
     read: () => readLines(path),
     verify: async () => {

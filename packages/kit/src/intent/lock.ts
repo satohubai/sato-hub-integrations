@@ -1,0 +1,139 @@
+// INTENT builder. The spend lock: one holder at a time for a store's critical
+// section (read the day's total, judge the current policy, consume the intent).
+//
+// serialQueue() serialises callers inside one process. withFileLock() adds an
+// exclusive lock FILE so processes on ONE machine that share the directory
+// take turns. It is not a lock across machines: a network filesystem or a
+// second copy of the wallet elsewhere is outside it.
+//
+// A lock is broken automatically only when its holder is provably gone: the
+// file names a pid on this host and that pid no longer exists. A live holder,
+// a holder on another host, or a pid reused by another process is waited for,
+// then refused with an error naming the file. Breaking goes through a second
+// "break" lock and re-reads the holder first, so two waiters cannot both break
+// it and both proceed.
+import { randomUUID } from "node:crypto";
+import { open, readFile, stat, unlink } from "node:fs/promises";
+import { hostname } from "node:os";
+
+/** Serialises async critical sections inside one process. */
+export function serialQueue(): <T>(fn: () => Promise<T>) => Promise<T> {
+  let tail: Promise<unknown> = Promise.resolve();
+  return (fn) => {
+    const run = tail.then(fn, fn);
+    tail = run.catch(() => undefined);
+    return run;
+  };
+}
+
+export type FileLockOptions = {
+  /** How long to wait for a live holder before refusing. Default 10 000 ms. */
+  waitMs?: number;
+};
+
+/** A lock or break file left empty (its writer died between create and write) is stale after this long. */
+const UNREADABLE_STALE_MS = 30_000;
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+function code(e: unknown): string | undefined {
+  return (e as NodeJS.ErrnoException)?.code;
+}
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return code(e) === "EPERM"; // exists, owned by another user
+  }
+}
+
+async function readOrNull(path: string): Promise<string | null> {
+  try {
+    return await readFile(path, "utf8");
+  } catch (e) {
+    if (code(e) === "ENOENT") return null;
+    throw e;
+  }
+}
+
+/** Creates `path` exclusively holding `token`. False when it already exists. */
+async function tryCreate(path: string, token: string): Promise<boolean> {
+  let fh;
+  try {
+    fh = await open(path, "wx", 0o600);
+  } catch (e) {
+    if (code(e) === "EEXIST") return false;
+    throw e;
+  }
+  try {
+    await fh.writeFile(token, "utf8");
+  } finally {
+    await fh.close();
+  }
+  return true;
+}
+
+/** True when the holder recorded in `content` is provably gone. */
+async function holderGone(path: string, content: string | null): Promise<boolean> {
+  if (content === null) return false; // released meanwhile: just retry
+  const [pid, host] = content.split(" ");
+  const n = Number(pid);
+  if (Number.isSafeInteger(n) && n > 0 && host) return host === hostname() && !pidAlive(n);
+  // Empty or partial: its writer died between create and write. Old enough → stale.
+  try {
+    return Date.now() - (await stat(path)).mtimeMs > UNREADABLE_STALE_MS;
+  } catch (e) {
+    if (code(e) === "ENOENT") return false;
+    throw e;
+  }
+}
+
+async function unlinkIfSame(path: string, content: string): Promise<void> {
+  if ((await readOrNull(path)) === content) await unlink(path).catch((e) => { if (code(e) !== "ENOENT") throw e; });
+}
+
+/** Removes a lock whose holder is gone, serialised by `<path>.break` and re-checked under it. */
+async function breakIfStale(path: string, seen: string | null, token: string): Promise<void> {
+  const brk = `${path}.break`;
+  if (!(await tryCreate(brk, token))) {
+    const other = await readOrNull(brk);
+    if (await holderGone(brk, other)) await unlinkIfSame(brk, other ?? "");
+    return;
+  }
+  try {
+    const now = await readOrNull(path);
+    if (now !== null && now === seen && (await holderGone(path, now))) await unlinkIfSame(path, now);
+  } finally {
+    await unlinkIfSame(brk, token);
+  }
+}
+
+/**
+ * Runs `fn` while holding the exclusive lock file `path`. The file holds
+ * "<pid> <host> <uuid>" and is removed afterwards (only if still ours).
+ */
+export async function withFileLock<T>(path: string, fn: () => Promise<T>, o: FileLockOptions = {}): Promise<T> {
+  const token = `${process.pid} ${hostname()} ${randomUUID()}`;
+  const deadline = Date.now() + (o.waitMs ?? 10_000);
+  while (!(await tryCreate(path, token))) {
+    const seen = await readOrNull(path);
+    if (await holderGone(path, seen)) {
+      await breakIfStale(path, seen, token);
+      continue;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `could not take the spend lock ${path}: another process holds it (${(seen ?? "").split(" ").slice(0, 2).join(" on ") || "unknown holder"}). ` +
+          "Nothing was signed. If no kit process is running, remove that file.",
+      );
+    }
+    await sleep(10 + Math.floor(Math.random() * 20));
+  }
+  try {
+    return await fn();
+  } finally {
+    await unlinkIfSame(path, token);
+  }
+}

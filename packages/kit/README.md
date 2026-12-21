@@ -163,6 +163,36 @@ Tools that sign carry `anthropic/requiresUserInteraction` in `_meta`.
 published by the templates repo. When that file cannot be read, the answer says so; nothing is
 filled in.
 
+### Spending limits in the library
+
+`max_usd_per_day` is checked twice. `prepare` explains a refusal before anything is signed.
+`execute` decides: under a lock it reads the day's total from the receipt log, judges the kit's
+current policy against the facts bound into the intent, and only then hands the payload to the
+signer. A send that reached the signer and threw stays counted until you check it (the kit never
+resends). This is the kit's own pre-flight; the signer's native policy, where it has one, is what
+enforces. The total covers one machine: processes that share one `.sato/` folder share it, a
+second machine with the same wallet does not.
+
+### Upgrading
+
+From 0.1.x, a library host whose signer can move real funds must pass durable stores, or `execute`
+refuses:
+
+```ts
+import { createKit, fileIntentStore, fileReceiptLog, loadOrCreateIntentSecret } from "@satohub/kit";
+
+const kit = createKit({
+  policy, rpc, signer, actions,
+  secret: await loadOrCreateIntentSecret(".sato"),
+  intents: fileIntentStore(".sato/intents"),
+  receipts: fileReceiptLog(".sato/receipts.jsonl"),
+});
+```
+
+Tests and forks can keep the in-memory defaults with a fork/testnet signer (`viemLocalSigner`
+without `allowMainnet`, `solanaLocalSigner`, or a stub marked `testOnly: true`). Intents prepared
+by 0.1.x must be prepared again. See CHANGELOG for every change.
+
 ## Recommended .gitignore
 
 The file intent store and the intent HMAC secret live under `.sato/` by default

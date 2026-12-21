@@ -80,6 +80,14 @@ export interface Signer {
   /** OPTIONAL (Phase 2 wave 2). Signs and sends a Solana transaction; returns its base58 signature. */
   sendSolanaTransaction?(tx: UnsignedSolanaTx): Promise<{ signature: string }>;
   nativePolicy?: NativeSignerPolicy;
+  /**
+   * OPTIONAL (additive). True only for a signer that refuses every mainnet (fork,
+   * testnet or devnet only), so nothing it signs can move real funds. Such a
+   * signer may run with the in-memory intent store and receipt log; any other
+   * signer needs durable ones, or execute refuses (the daily USD total would
+   * otherwise read zero after a restart). Absent = can move real funds.
+   */
+  testOnly?: boolean;
 }
 
 /** The facts an action hands the pre-flight evaluator. */
@@ -130,6 +138,23 @@ export interface IntentStore {
   get(intent_id: string): Promise<IntentRecord | null>;
   /** Atomic once: returns the record the first time, null on every later call. */
   consume(intent_id: string): Promise<IntentRecord | null>;
+  /**
+   * OPTIONAL (additive). True once consume() has taken this intent. The kit
+   * counts a consumed intent with no outcome receipt yet (at the signer, or its
+   * process stopped there) toward the daily USD total. Without it, only intents
+   * in flight in this process are counted that way.
+   */
+  consumed?(intent_id: string): Promise<boolean>;
+  /**
+   * OPTIONAL (additive). Runs `fn` while holding this store's spend lock,
+   * exclusive across every kit that shares the store (fileIntentStore: across
+   * processes on one machine sharing the directory). The kit reads the day's
+   * total, judges the current policy and consumes the intent inside it.
+   * Without it, the kit serialises executes in its own process only.
+   */
+  withLock?<T>(fn: () => Promise<T>): Promise<T>;
+  /** OPTIONAL (additive). false = lost on restart (memoryIntentStore). Absent = treated as durable. */
+  durable?: boolean;
 }
 
 /** Receipt fields the log fills itself: schema, seq, prev_hash, hash. */
@@ -140,6 +165,8 @@ export interface ReceiptLog {
   read(): Promise<Receipt[]>;
   /** broken_at = seq of the first broken link, or null when the chain holds. */
   verify(): Promise<{ ok: boolean; broken_at: number | null }>;
+  /** OPTIONAL (additive). false = lost on restart (memoryReceiptLog). Absent = treated as durable. */
+  durable?: boolean;
 }
 
 /** Recorded responses for offline runs, keyed by the action's own fixture names. */

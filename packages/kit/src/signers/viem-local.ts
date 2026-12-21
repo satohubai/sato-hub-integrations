@@ -66,6 +66,8 @@ export function viemLocalSigner(opts: ViemLocalSignerOptions): Signer {
 
   return {
     kind: "viem-local",
+    // Without allowMainnet it refuses every mainnet chain id, so it cannot move real funds.
+    testOnly: !allowMainnet,
     async address(_chain: OdaChain) {
       return account.address;
     },

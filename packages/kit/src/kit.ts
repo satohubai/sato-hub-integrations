@@ -1,13 +1,18 @@
 // INTENT builder. prepare -> execute; execute takes only { intent_id }.
 //
 // prepare does the thinking (build, simulate, pre-flight, fee disclosure) and
-// returns an opaque intent_id bound by HMAC to the exact parameters and
-// payload. execute takes that id and nothing else, so nothing can change
-// between approval and signature.
+// returns an opaque intent_id bound by HMAC to the exact parameters, payload
+// and the facts the policy is judged on. execute takes that id and nothing
+// else, so nothing can change between approval and signature.
 //
 // The policy here is a PRE-FLIGHT: it explains refusals before anything is
 // signed. ENFORCEMENT lives in the signer (and its native policy, when it has
 // one) — a kit refusal is not a substitute for a signer that enforces.
+//
+// The daily USD budget is RESERVED at execute: under the store's spend lock,
+// execute reads the day's total, judges the kit's current policy, and consumes
+// the intent. A send that reached the signer stays counted unless it is proven
+// unsent. The total spans the processes sharing one store on one machine.
 //
 // Secret: pass `secret` (or `intentSecret`), e.g. from loadOrCreateIntentSecret.
 // Without one the kit uses a random per-process secret, and prepared intents
@@ -15,6 +20,7 @@
 import { approvalHints, canonicalJson, parseExecuteRequest } from "./spec/index.js";
 import type {
   ActionDescriptor,
+  FeeDisclosure,
   OdaEffect,
   PreparedIntent,
   Receipt,
@@ -22,6 +28,7 @@ import type {
   Refusal,
   SimulationResult,
   UnsignedEvmTx,
+  UnsignedPayload,
   UnsignedSolanaTx,
   UnsignedTypedData,
 } from "./spec/index.js";
@@ -34,6 +41,8 @@ import type {
   IntentStore,
   Kit,
   PrepareAction,
+  PrepareBuild,
+  PreflightFacts,
   ReadAction,
   ReceiptLog,
   Signer,
@@ -47,6 +56,7 @@ import { ActionRefusedError } from "./actions/_util.js";
 import { isProvenNotSent } from "./signers/shared.js";
 import { computeIntentId, newNonce, paramsDigest, randomIntentSecret, verifyIntentId } from "./intent/hmac.js";
 import { memoryIntentStore } from "./intent/store.js";
+import { serialQueue } from "./intent/lock.js";
 import { memoryReceiptLog } from "./receipts/log.js";
 import { KIT_USER_AGENT } from "./version.js";
 
@@ -149,6 +159,12 @@ export function createKit(opts: KitOptions): Kit {
 
   const iso = (ms: number) => new Date(ms).toISOString();
 
+  /** Intents this kit has consumed whose outcome receipt is not written yet. */
+  const inFlight = new Set<string>();
+  /** The store's spend lock (shared by every kit on the store), else this kit's own queue. */
+  const ownQueue = serialQueue();
+  const spendLock = <T>(fn: () => Promise<T>): Promise<T> => (store.withLock ? store.withLock(fn) : ownQueue(fn));
+
   function lookup(id: string): AnyAction {
     const a = actions.get(id);
     if (!a) throw new Error(`unknown action "${id}"`);
@@ -194,18 +210,70 @@ export function createKit(opts: KitOptions): Kit {
    * signer and the signer threw without proving nothing was sent, so the send
    * may have gone out (state uncertain). A send the kit or the signer proved
    * never went out is recorded `refused` and does not count.
+   *
+   * A RESERVED intent counts too: one execute has consumed (the reservation,
+   * made under the spend lock) but whose outcome receipt is not written yet. It
+   * is at the signer now, or its process stopped there, so its state is
+   * uncertain. Its day is any day from its `prepared` receipt to its expiry.
+   *
+   * The latest receipt per intent decides. The sidecar is read only when the
+   * stored record still matches the receipt's hash-chained params_digest, and
+   * only a finite USD value >= 0 is used; anything else makes the total null.
    */
   async function usdSpentToday(): Promise<number | null> {
     const day = iso(clock()).slice(0, 10);
+    const latest = new Map<string, Receipt>();
+    for (const r of await receipts.read()) latest.set(r.intent_id, r);
     let total = 0;
-    for (const r of await receipts.read()) {
-      if ((r.status !== "executed" && r.status !== "failed") || r.created_at.slice(0, 10) !== day) continue;
-      const rec = await store.get(r.intent_id);
-      const usd = (rec?.params as { usd_value?: unknown } | undefined)?.usd_value;
-      if (typeof usd !== "number" || !Number.isFinite(usd)) return null;
+    for (const [id, r] of latest) {
+      let counts = false;
+      if (r.status === "executed" || r.status === "failed") {
+        counts = r.created_at.slice(0, 10) === day;
+      } else if (r.status === "prepared" && r.created_at.slice(0, 10) <= day && r.mandate.expires_at.slice(0, 10) >= day) {
+        counts = inFlight.has(id) || (store.consumed ? await store.consumed(id) : false);
+      }
+      if (!counts) continue;
+      const rec = await store.get(id);
+      if (!rec || paramsDigest(rec.params) !== r.params_digest) return null;
+      const usd = (rec.params as { usd_value?: unknown } | null)?.usd_value;
+      if (typeof usd !== "number" || !Number.isFinite(usd) || usd < 0) return null;
       total += usd;
     }
     return total;
+  }
+
+  /**
+   * The pre-flight verdict for one payload kind: the evaluator, then the kit's
+   * constant rules. Used at prepare and again at execute against the CURRENT
+   * policy, the bound facts and simulation, and the total read under the lock.
+   */
+  function judge(
+    kind: UnsignedPayload["kind"],
+    facts: BoundFacts,
+    simulation: SimulationResult | null,
+    simError: string | null,
+    usd_spent_today: number | null,
+    ttl_s: number,
+  ): { ok: boolean; refusals: Refusal[] } {
+    // evm_tx and solana_tx move funds when sent, so both must simulate and succeed.
+    const mustSimulate = kind === "evm_tx" || kind === "solana_tx";
+    const verdict = evaluate(policy, { ...facts, usd_spent_today, simulation, ttl_s });
+    // simulation_required applies to EVM transactions; an x402 payment is a signed
+    // authorization with no transaction to simulate, so those rules do not apply.
+    // typed_data likewise has no on-chain effect until the Safe's owners execute.
+    const refusals = mustSimulate
+      ? [...verdict.refusals]
+      : verdict.refusals.filter((x) => !EVM_ONLY_RULES.has(x.rule));
+    // require_simulation is constant: an EVM or Solana tx never leaves prepare
+    // unsimulated, whatever the evaluator returned.
+    if (mustSimulate) {
+      if (!simulation && !refusals.some((r) => r.rule === "simulation_required")) {
+        refusals.push(refusal("simulation_required", "simulated", "not simulated", `The transaction was not simulated${simError ? `: ${simError}` : ""}.`));
+      } else if (simulation && !simulation.ok && !refusals.some((r) => r.rule === "simulation_failed")) {
+        refusals.push(refusal("simulation_failed", "ok", simulation.error ?? "unknown", `Simulation failed: ${simulation.error ?? "unknown"}.`));
+      }
+    }
+    return { ok: refusals.length === 0, refusals };
   }
 
   function refusalList(refusals: readonly Refusal[]): string {
@@ -280,8 +348,6 @@ export function createKit(opts: KitOptions): Kit {
       let simulation: SimulationResult | null = null;
       let simError: string | null = null;
       const kind = built.unsigned.kind;
-      // evm_tx and solana_tx move funds when sent, so both must simulate and succeed.
-      const mustSimulate = kind === "evm_tx" || kind === "solana_tx";
       if (built.unsigned.kind === "solana_tx") {
         try {
           simulation = await (opts.simulateSolana ?? simulateSolanaTx)(built.unsigned, ctx);
@@ -302,28 +368,30 @@ export function createKit(opts: KitOptions): Kit {
       }
 
       const ttl_s = policy.intent_ttl_s;
-      const usd_spent_today = await usdSpentToday();
-      const verdict = evaluate(policy, { ...built.facts, usd_spent_today, simulation, ttl_s });
-      // simulation_required applies to EVM transactions; an x402 payment is a signed
-      // authorization with no transaction to simulate, so those rules do not apply.
-      // typed_data likewise has no on-chain effect until the Safe's owners execute.
-      const refusals = mustSimulate
-        ? [...verdict.refusals]
-        : verdict.refusals.filter((x) => !EVM_ONLY_RULES.has(x.rule));
-      // require_simulation is constant: an EVM or Solana tx never leaves prepare
-      // unsimulated, whatever the evaluator returned.
-      if (mustSimulate) {
-        if (!simulation && !refusals.some((r) => r.rule === "simulation_required")) {
-          refusals.push(refusal("simulation_required", "simulated", "not simulated", `The transaction was not simulated${simError ? `: ${simError}` : ""}.`));
-        } else if (simulation && !simulation.ok && !refusals.some((r) => r.rule === "simulation_failed")) {
-          refusals.push(refusal("simulation_failed", "ok", simulation.error ?? "unknown", `Simulation failed: ${simulation.error ?? "unknown"}.`));
-        }
-      }
-      const ok = refusals.length === 0;
+      const facts = bindableFacts(built.facts);
+      const verdict = judge(kind, facts, simulation, simError, await usdSpentToday(), ttl_s);
+      const summary = kind === "typed_data" && !built.summary.includes(TYPED_DATA_NO_SIMULATION_REASON)
+        ? `${built.summary} ${TYPED_DATA_NO_SIMULATION_REASON}`
+        : built.summary;
 
-      // Bind the params AND the payload execute will hand the signer.
-      // usd_value rides along as the receipt sidecar read by usdSpentToday().
-      const bound = { params: built.params, unsigned: built.unsigned, usd_value: built.facts.usd_value };
+      // Bind EVERYTHING execute relies on into params_digest, which the intent
+      // id's HMAC covers: the params, the payload the signer gets, the facts and
+      // simulation execute re-judges against the current policy, the TTL, and
+      // what prepare showed (summary, verdict, fee disclosure). usd_value is the
+      // receipt sidecar read by usdSpentToday(). Expiry comes from `expires_at`,
+      // which the HMAC covers directly.
+      const bound: BoundIntent = {
+        binding: INTENT_BINDING_VERSION,
+        params: built.params,
+        unsigned: built.unsigned,
+        usd_value: facts.usd_value,
+        facts,
+        simulation,
+        ttl_s,
+        summary,
+        verdict,
+        fee_disclosure: built.fee_disclosure,
+      };
       const params_digest = paramsDigest(bound);
       const expires_at_ms = clock() + ttl_s * 1000;
       const expires_at = iso(expires_at_ms);
@@ -334,17 +402,16 @@ export function createKit(opts: KitOptions): Kit {
         intent_id,
         action: id,
         expires_at,
-        summary: kind === "typed_data" && !built.summary.includes(TYPED_DATA_NO_SIMULATION_REASON)
-          ? `${built.summary} ${TYPED_DATA_NO_SIMULATION_REASON}`
-          : built.summary,
-        policy: { ok, refusals },
+        summary,
+        policy: { ok: verdict.ok, refusals: [...verdict.refusals] },
         simulation,
         fee_disclosure: built.fee_disclosure,
         unsigned: built.unsigned,
       };
+      // expires_at_ms stays in the record for stores and readers built on 0.1.x; execute does not read it.
       const record: IntentRecord = { intent, params: bound, params_digest, unsigned: built.unsigned, nonce, expires_at_ms };
       await store.put(record);
-      await writeReceipt(record, ok ? "prepared" : "refused", null, "none");
+      await writeReceipt(record, verdict.ok ? "prepared" : "refused", null, "none");
       return intent;
     },
 
@@ -355,25 +422,39 @@ export function createKit(opts: KitOptions): Kit {
 
       const record = await store.get(id);
       if (!record) throw new Error(`unknown intent_id ${id}`);
+      const integrityError = () => new Error(`intent ${id} failed its integrity check (HMAC mismatch); prepare a new intent`);
 
-      // Re-verify the MAC over what is stored: a changed param or payload fails here.
+      // Re-verify the MAC over what is stored. The HMAC covers action,
+      // params_digest, expires_at and nonce; params_digest covers the bound
+      // object, so a changed param, payload, fact, simulation or verdict fails here.
       const digest = paramsDigest(record.params);
-      const sameDigest = digest === record.params_digest;
-      const sameUnsigned = canonicalJson(record.unsigned) === canonicalJson((record.params as { unsigned?: unknown })?.unsigned ?? null)
-        && canonicalJson(record.unsigned) === canonicalJson(record.intent.unsigned);
       const macOk = verifyIntentId(secret, id, { action: record.intent.action, params_digest: digest, expires_at: record.intent.expires_at, nonce: record.nonce });
-      if (!sameDigest || !sameUnsigned || !macOk || record.intent.intent_id !== id) {
-        throw new Error(`intent ${id} failed its integrity check (HMAC mismatch); prepare a new intent`);
+      if (digest !== record.params_digest || !macOk || record.intent.intent_id !== id) throw integrityError();
+      const bound = record.params as Partial<BoundIntent> | null;
+      if (typeof bound !== "object" || bound === null || bound.binding !== INTENT_BINDING_VERSION) {
+        throw new Error(
+          `intent ${id} was prepared by an older kit (0.1.x) that does not bind the facts execute re-checks against the current policy; ` +
+            "nothing was sent; prepare a new intent",
+        );
       }
+      const b = bound as BoundIntent;
+      // Every copy execute or a receipt reads must equal the bound one. An edit to
+      // an unbound copy (say intent.policy.ok) is refused, never used.
+      if (!matchesBinding(record, b)) throw integrityError();
 
-      if (clock() >= record.expires_at_ms) {
+      // Expiry comes from the HMAC-bound expires_at, never the unbound expires_at_ms.
+      const expiresMs = Date.parse(record.intent.expires_at);
+      if (!Number.isFinite(expiresMs)) throw integrityError();
+      if (clock() >= expiresMs) {
         await writeReceipt(record, "expired", null, "none");
         throw new Error(`intent ${id} expired at ${record.intent.expires_at}; prepare a new intent`);
       }
-      if (!record.intent.policy.ok) {
+      // prepare's verdict is advisory: it never lets an intent through on its own
+      // (the current policy is judged again below), but a refusal it recorded stands.
+      if (!b.verdict.ok) {
         // The refusals ride on the error so every door (CLI, MCP, adapters) can name rule, limit and observed.
-        throw Object.assign(new Error(`intent ${id} was refused by the policy pre-flight: ${refusalList(record.intent.policy.refusals)}`), {
-          refusals: [...record.intent.policy.refusals],
+        throw Object.assign(new Error(`intent ${id} was refused by the policy pre-flight: ${refusalList(b.verdict.refusals)}`), {
+          refusals: [...b.verdict.refusals],
         });
       }
       const signer = opts.signer;
@@ -390,37 +471,47 @@ export function createKit(opts: KitOptions): Kit {
         );
       }
 
-      const once = await store.consume(id);
-      if (!once) throw new Error(`intent ${id} already executed`);
-
-      const approval = signer.kind === "human-approve" ? "human" : "policy";
-      const u = once.unsigned;
-      // `dispatched` turns true just before the payload reaches the signer. From
-      // then on a thrown error leaves the send's state uncertain: it may have been
-      // broadcast, so it stays counted (`failed`) unless the signer proves nothing
-      // was sent. A failure before that point provably sent nothing (`refused`).
-      // Nothing here ever resends.
-      let dispatched = false;
-      const dispatch = () => { dispatched = true; };
-      let outcome: { tx_hash: string | null; extra: { safe_tx_hash?: string; signature?: string; typed_data_signature?: string } };
-      try {
-        if (u.kind === "typed_data") {
-          outcome = { tx_hash: null, extra: await executeTypedData(u, signer, dispatch) };
-        } else if (u.kind === "solana_tx") {
-          outcome = { tx_hash: null, extra: { signature: await executeSolana(u, signer, dispatch) } };
-        } else {
-          dispatch();
-          outcome = { tx_hash: (await signer.sendTransaction(u as UnsignedEvmTx)).tx_hash, extra: {} };
+      // A signer that can move real funds needs a total that survives a restart.
+      if (signer.testOnly !== true) {
+        const volatile = [receipts.durable === false ? "receipt log" : null, store.durable === false ? "intent store" : null].filter((x) => x !== null);
+        if (volatile.length > 0) {
+          throw new Error(
+            `execute refused: the ${volatile.join(" and ")} ${volatile.length > 1 ? "are" : "is"} kept in memory, so the daily USD total ` +
+              "would read zero after a restart, and this signer can move real funds. Nothing was sent. Pass durable stores to createKit: " +
+              "`receipts` (e.g. fileReceiptLog(path)) and `intents` (e.g. fileIntentStore(dir)). In-memory stores are allowed only with a " +
+              "fork/testnet signer (`testOnly: true`).",
+          );
         }
-      } catch (e) {
-        if (!dispatched || isProvenNotSent(e)) {
-          await writeReceipt(once, "refused", null, approval);
-          throw e;
-        }
-        const failed = await writeReceipt(once, "failed", null, approval);
-        throw new UncertainSendError(id, e, failed);
       }
-      return writeReceipt(once, "executed", outcome.tx_hash, approval, outcome.extra);
+
+      // RESERVE, atomically: under the spend lock, read the day's total
+      // (reserved and uncertain sends included), judge the CURRENT policy
+      // against the bound facts, and consume the intent. The consumed intent is
+      // the reservation: it counts until its outcome receipt says otherwise.
+      type Reservation =
+        | { kind: "taken" }
+        | { kind: "refused"; refusals: Refusal[] }
+        | { kind: "reserved"; once: IntentRecord };
+      const reserved = await spendLock(async (): Promise<Reservation> => {
+        if (inFlight.has(id) || (store.consumed && (await store.consumed(id)))) return { kind: "taken" };
+        const now = judge(b.unsigned.kind, b.facts, b.simulation, null, await usdSpentToday(), b.ttl_s);
+        if (!now.ok) return { kind: "refused", refusals: now.refusals };
+        const once = await store.consume(id);
+        if (!once) return { kind: "taken" };
+        inFlight.add(id);
+        return { kind: "reserved", once };
+      });
+      if (reserved.kind === "refused") {
+        throw Object.assign(new Error(`intent ${id} was refused by the current policy at execute: ${refusalList(reserved.refusals)}`), {
+          refusals: [...reserved.refusals],
+        });
+      }
+      if (reserved.kind === "taken") throw new Error(`intent ${id} already executed`);
+      try {
+        return await dispatchReserved(record, reserved.once, signer);
+      } finally {
+        inFlight.delete(id);
+      }
     },
 
     describe(id: string): ActionDescriptor {
@@ -435,5 +526,98 @@ export function createKit(opts: KitOptions): Kit {
         .filter((d) => !needle || d.id.toLowerCase().includes(needle) || d.title.toLowerCase().includes(needle));
     },
   };
+
+  /**
+   * Hands a reserved intent to the signer and writes its outcome receipt. Signs
+   * `record`, the copy whose integrity execute checked; the store must have
+   * handed back that same record from consume().
+   */
+  async function dispatchReserved(record: IntentRecord, once: IntentRecord, signer: Signer): Promise<Receipt> {
+    const id = record.intent.intent_id;
+    const approval = signer.kind === "human-approve" ? "human" : "policy";
+    const used = (r: IntentRecord) => canonicalJson({ intent: r.intent, params: r.params, params_digest: r.params_digest, unsigned: r.unsigned, nonce: r.nonce });
+    if (used(once) !== used(record)) {
+      await writeReceipt(record, "refused", null, approval);
+      throw new Error(`intent ${id} failed its integrity check (the store returned a different record at consume); nothing was sent; prepare a new intent`);
+    }
+    const u = record.unsigned;
+    // `dispatched` turns true just before the payload reaches the signer. From
+    // then on a thrown error leaves the send's state uncertain: it may have been
+    // broadcast, so it stays counted (`failed`) unless the signer proves nothing
+    // was sent. A failure before that point provably sent nothing (`refused`).
+    // Nothing here ever resends.
+    let dispatched = false;
+    const dispatch = () => { dispatched = true; };
+    let outcome: { tx_hash: string | null; extra: { safe_tx_hash?: string; signature?: string; typed_data_signature?: string } };
+    try {
+      if (u.kind === "typed_data") {
+        outcome = { tx_hash: null, extra: await executeTypedData(u, signer, dispatch) };
+      } else if (u.kind === "solana_tx") {
+        outcome = { tx_hash: null, extra: { signature: await executeSolana(u, signer, dispatch) } };
+      } else {
+        dispatch();
+        outcome = { tx_hash: (await signer.sendTransaction(u as UnsignedEvmTx)).tx_hash, extra: {} };
+      }
+    } catch (e) {
+      if (!dispatched || isProvenNotSent(e)) {
+        await writeReceipt(record, "refused", null, approval);
+        throw e;
+      }
+      const failed = await writeReceipt(record, "failed", null, approval);
+      throw new UncertainSendError(id, e, failed);
+    }
+    return writeReceipt(record, "executed", outcome.tx_hash, approval, outcome.extra);
+  }
+}
+
+/**
+ * Version of the object bound into params_digest. 0.1.x bound only
+ * { params, unsigned, usd_value } and had no `binding` key; execute refuses
+ * such an intent with "prepare a new intent".
+ */
+const INTENT_BINDING_VERSION = 2;
+
+/** The facts execute re-judges: an action's facts without the day's total, which the kit reads itself. */
+type BoundFacts = Omit<PreflightFacts, "simulation" | "ttl_s" | "usd_spent_today">;
+
+/** What prepare binds into params_digest (and so into the intent id's HMAC). */
+type BoundIntent = {
+  binding: typeof INTENT_BINDING_VERSION;
+  params: unknown;
+  unsigned: UnsignedPayload;
+  /** The receipt sidecar read by usdSpentToday(); equals facts.usd_value. */
+  usd_value: number | null;
+  facts: BoundFacts;
+  simulation: SimulationResult | null;
+  ttl_s: number;
+  summary: string;
+  /** prepare's verdict. Advisory at execute: a refusal stands, an ok is judged again. */
+  verdict: { ok: boolean; refusals: Refusal[] };
+  fee_disclosure: FeeDisclosure | null;
+};
+
+/**
+ * The action's facts as bound: without usd_spent_today (the kit reads it), and
+ * with any non-finite number turned into null, which the pre-flight reads the
+ * same way (unknown) and which canonicalJson can write.
+ */
+function bindableFacts(facts: PrepareBuild["facts"]): BoundFacts {
+  const { usd_spent_today: _kitReadsIt, ...rest } = facts;
+  void _kitReadsIt;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(rest)) out[k] = typeof v === "number" && !Number.isFinite(v) ? null : v;
+  return out as BoundFacts;
+}
+
+/** Every copy in the record that execute or a receipt reads equals its bound counterpart. */
+function matchesBinding(record: IntentRecord, b: BoundIntent): boolean {
+  const same = (x: unknown, y: unknown) => canonicalJson(x ?? null) === canonicalJson(y ?? null);
+  const i = record.intent;
+  return same(record.unsigned, b.unsigned)
+    && same(i.unsigned, b.unsigned)
+    && i.summary === b.summary
+    && same(i.policy, b.verdict)
+    && same(i.simulation, b.simulation)
+    && same(i.fee_disclosure, b.fee_disclosure);
 }
 
