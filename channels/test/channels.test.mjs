@@ -2,7 +2,8 @@
 // and RPC client here is a local fake fed with recorded fixtures.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parsePolicyFile } from "@satohub/kit";
@@ -279,6 +280,59 @@ test("AgentKit example: walletProviderSigner refuses a chain mismatch and passes
   const out = await s.sendTransaction({ ...tx, chain: "base-sepolia", chain_id: 84532 });
   assert.equal(out.tx_hash, "0x" + "ab".repeat(32));
   assert.deepEqual(sent, [{ to: tx.to, data: tx.data, value: 7n }]);
+});
+
+test("AgentKit example: the intent secret comes from SATO_INTENT_SECRET, and an error names it without its value", async () => {
+  const { INTENT_SECRET_ENV, intentSecret } = await import(join(build, "agentkit-example/typescript/examples/langchain-sato-kit-chatbot/sato.js"));
+  assert.equal(INTENT_SECRET_ENV, "SATO_INTENT_SECRET");
+  assert.throws(() => intentSecret({}), /SATO_INTENT_SECRET must be set/);
+  const bad = "ab".repeat(31) + "zz";
+  assert.throws(() => intentSecret({ SATO_INTENT_SECRET: bad }), (e) => /SATO_INTENT_SECRET/.test(e.message) && !e.message.includes(bad));
+  assert.deepEqual(intentSecret({ SATO_INTENT_SECRET: "ab".repeat(32) }), new Uint8Array(32).fill(0xab));
+});
+
+test("AgentKit example: an intent prepared before a restart executes after it, once, from the files", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
+  const satoDir = mkdtempSync(join(tmpdir(), "sato-agentkit-example-"));
+  const before = process.env.SATO_INTENT_SECRET;
+  process.env.SATO_INTENT_SECRET = "11".repeat(32); // test value, no authority
+  t.after(() => {
+    if (before === undefined) delete process.env.SATO_INTENT_SECRET;
+    else process.env.SATO_INTENT_SECRET = before;
+    rmSync(satoDir, { recursive: true, force: true });
+  });
+  // The RPC is a fake behind fetch: every call answers one 32-byte word.
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    const req = JSON.parse(init.body);
+    const answer = (r) => ({ jsonrpc: "2.0", id: r.id, result: r.method === "eth_call" ? "0x" + "1".padStart(64, "0") : "0x5208" });
+    return new Response(JSON.stringify(Array.isArray(req) ? req.map(answer) : answer(req)), { headers: { "content-type": "application/json" } });
+  });
+  const { createSatoKit } = await import(join(build, "agentkit-example/typescript/examples/langchain-sato-kit-chatbot/sato.js"));
+  const owner = "0x000000000000000000000000000000000000dEaD";
+  const sent = [];
+  const start = () => createSatoKit({
+    walletProvider: {
+      getAddress: () => owner,
+      getNetwork: () => ({ protocolFamily: "evm", networkId: "base-sepolia", chainId: "84532" }),
+      sendTransaction: async (tx) => { sent.push(tx); return "0x" + "ab".repeat(32); },
+      signTypedData: async () => "0x",
+    },
+    policy: JSON.parse(readFileSync(join(root, "agentkit-example/typescript/examples/langchain-sato-kit-chatbot/policy.json"), "utf8")),
+    rpcUrl: () => "http://rpc.invalid",
+    approve: async () => true,
+    satoDir,
+  });
+  const intent = await start().prepare("token.approvals.revoke", {
+    chain: "base-sepolia", owner,
+    token: "0x1111111111111111111111111111111111111111",
+    spender: "0x2222222222222222222222222222222222222222",
+  });
+  assert.equal(intent.policy.ok, true, JSON.stringify(intent.policy));
+  const receipt = await start().execute({ intent_id: intent.intent_id });
+  assert.equal(receipt.status, "executed");
+  assert.equal(sent.length, 1);
+  await assert.rejects(() => start().execute({ intent_id: intent.intent_id }), /already/);
+  assert.equal(sent.length, 1);
 });
 
 test("AgentKit example: layout mirrors typescript/examples/langchain-cdp-chatbot", () => {

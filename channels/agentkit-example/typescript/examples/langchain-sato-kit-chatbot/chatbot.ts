@@ -7,11 +7,17 @@ import * as dotenv from "dotenv";
 import { readFileSync } from "fs";
 import { createAgent } from "langchain";
 import * as readline from "readline";
-import { createAgentKitWithSato } from "./sato";
+import { INTENT_SECRET_ENV, createAgentKitWithSato } from "./sato";
 
 dotenv.config();
 
-const REQUIRED = ["OPENAI_API_KEY", "CDP_API_KEY_ID", "CDP_API_KEY_SECRET", "CDP_WALLET_SECRET"];
+const REQUIRED = [
+  "OPENAI_API_KEY",
+  "CDP_API_KEY_ID",
+  "CDP_API_KEY_SECRET",
+  "CDP_WALLET_SECRET",
+  INTENT_SECRET_ENV,
+];
 
 /**
  * Validates that required environment variables are set
