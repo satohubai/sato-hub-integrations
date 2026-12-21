@@ -17,7 +17,8 @@ const SatoSwap: NextPage = () => {
   const [sendError, setSendError] = useState<string | null>(null);
 
   const intent = result?.ok ? result.intent : null;
-  const gate = intent ? walletTxFor(intent) : null;
+  const network = result?.ok ? result.network : null;
+  const gate = intent ? walletTxFor(intent, network) : null;
 
   return (
     <div className="flex flex-col items-center grow pt-10 px-4">
@@ -103,8 +104,13 @@ const SatoSwap: NextPage = () => {
             </p>
             {intent.fee_disclosure && <p>Fee: {intent.fee_disclosure.statement}</p>}
             <p className="text-sm">Expires at {intent.expires_at}</p>
-            {gate && "blocked" in gate ? (
-              <p>Cannot send: {gate.blocked}.</p>
+            {gate && "tx" in gate && (
+              <p className="text-sm">
+                Policy network: {network}. Your wallet must be on chain id {gate.tx.chainId}.
+              </p>
+            )}
+            {!network || !gate || "blocked" in gate ? (
+              <p>Cannot send: {gate && "blocked" in gate ? gate.blocked : "nothing is prepared"}.</p>
             ) : (
               <button
                 className="btn btn-secondary"
@@ -112,7 +118,7 @@ const SatoSwap: NextPage = () => {
                 onClick={async () => {
                   setSendError(null);
                   try {
-                    await send(intent);
+                    await send(intent, network);
                   } catch (e) {
                     setSendError(e instanceof Error ? e.message : String(e));
                   }

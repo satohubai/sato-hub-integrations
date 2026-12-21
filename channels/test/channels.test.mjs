@@ -191,13 +191,58 @@ function preparedIntent(over = {}) {
 
 test("walletTxFor: only a passed, simulated, unexpired EVM intent becomes a wallet request", async () => {
   const { walletTxFor } = await import(join(build, "scaffold-eth-extension/extension/packages/nextjs/utils/sato/walletTx.js"));
-  const ok = walletTxFor(preparedIntent(), NOW);
+  const ok = walletTxFor(preparedIntent(), "mainnet", NOW);
   assert.deepEqual(ok, { tx: { to: "0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae", data: "0xabcdef", value: 0n, chainId: 8453 } });
-  assert.ok("blocked" in walletTxFor(preparedIntent({ policy: { ok: false, refusals: [{ rule: "max_usd_per_trade", limit: "25", observed: "500", message: "" }] } }), NOW));
-  assert.ok("blocked" in walletTxFor(preparedIntent({ simulation: null }), NOW));
-  assert.ok("blocked" in walletTxFor(preparedIntent({ simulation: { ...preparedIntent().simulation, ok: false, error: "revert" } }), NOW));
-  assert.ok("blocked" in walletTxFor(preparedIntent({ expires_at: new Date(NOW - 1).toISOString() }), NOW));
-  assert.ok("blocked" in walletTxFor(preparedIntent({ unsigned: { kind: "x402_payment", network: "base", resource: "x", pay_to: "0x", asset: "0x", amount: "1" } }), NOW));
+  for (const network of ["mainnet", "fork"]) {
+    assert.ok("blocked" in walletTxFor(preparedIntent({ policy: { ok: false, refusals: [{ rule: "max_usd_per_trade", limit: "25", observed: "500", message: "" }] } }), network, NOW));
+    assert.ok("blocked" in walletTxFor(preparedIntent({ simulation: null }), network, NOW));
+    assert.ok("blocked" in walletTxFor(preparedIntent({ simulation: { ...preparedIntent().simulation, ok: false, error: "revert" } }), network, NOW));
+    assert.ok("blocked" in walletTxFor(preparedIntent({ expires_at: new Date(NOW - 1).toISOString() }), network, NOW));
+    assert.ok("blocked" in walletTxFor(preparedIntent({ unsigned: { kind: "x402_payment", network: "base", resource: "x", pay_to: "0x", asset: "0x", amount: "1" } }), network, NOW));
+  }
+});
+
+test("walletTxFor: the policy's network decides the chain id, and no network means no wallet request", async () => {
+  const { walletTxFor } = await import(join(build, "scaffold-eth-extension/extension/packages/nextjs/utils/sato/walletTx.js"));
+  const on = (chain, chain_id) => preparedIntent({ unsigned: { ...preparedIntent().unsigned, chain, chain_id } });
+
+  // fork: the local node's id, never the real chain's, whichever chain was forked.
+  for (const i of [on("base", 8453), on("ethereum", 1), on("base-sepolia", 84532)]) {
+    assert.equal(walletTxFor(i, "fork", NOW).tx?.chainId, 31337);
+  }
+  // testnet: test chains only. The pinned kit does not refuse a mainnet chain here itself.
+  assert.equal(walletTxFor(on("base-sepolia", 84532), "testnet", NOW).tx?.chainId, 84532);
+  for (const i of [on("base", 8453), on("ethereum", 1), on("base-sepolia", 8453), on("somechain", 424242)]) {
+    assert.match(walletTxFor(i, "testnet", NOW).blocked ?? "", /testnet/);
+  }
+  // missing or unknown: blocked.
+  for (const network of [undefined, null, "", "Mainnet", "devnet", "toString"]) {
+    assert.match(walletTxFor(preparedIntent(), network, NOW).blocked ?? "", /network/, String(network));
+  }
+  // wagmi skips its wallet-chain check when the chain id is undefined or 0, so neither may get through.
+  for (const id of [undefined, null, 0, -1, 1.5, "8453", NaN]) {
+    assert.ok("blocked" in walletTxFor(on("base", id), "mainnet", NOW), String(id));
+  }
+});
+
+test("Scaffold-ETH extension: the hook and the page send only what walletTxFor returned for the server's network", () => {
+  const hook = readFileSync(join(ext, "packages/nextjs/hooks/sato/useGuardedSwap.ts"), "utf8");
+  assert.deepEqual(hook.match(/sendTransactionAsync\([^)]*\)/g), ["sendTransactionAsync(w.tx)"]);
+  assert.match(hook, /walletTxFor\(intent, network\)/);
+  const page = readFileSync(join(ext, "packages/nextjs/app/sato-swap/page.tsx"), "utf8");
+  assert.match(page, /walletTxFor\(intent, network\)/);
+  assert.match(page, /send\(intent, network\)/);
+  assert.doesNotMatch(page, /sendTransaction/);
+});
+
+test("Scaffold-ETH extension docs: the local fork runs on chain id 31337", async () => {
+  const { extraContents } = await import(join(ext, "README.md.args.mjs"));
+  assert.match(extraContents, /anvil --fork-url <your Base RPC URL> --chain-id 31337 --port 8545/);
+  const { extraSections } = await import(join(ext, "AGENTS.md.args.mjs"));
+  for (const md of [extraContents, extraSections]) {
+    assert.match(md, /31337/);
+    assert.doesNotMatch(md, /keeping Base's chain id|does not keep (your|the) wallet off mainnet/);
+  }
 });
 
 function fakeClient(impl) {
@@ -223,7 +268,7 @@ const SWAP = {
   venue: "lifi",
 };
 
-test("prepareGuardedSwap (fixtures): a passing swap is sendable; a failed simulation is not", async () => {
+test("prepareGuardedSwap (fixtures): under fork a passing swap goes to chain 31337, not 8453; a failed simulation goes nowhere", async () => {
   const { buildGuardedSwapKit, prepareGuardedSwap, walletTxFor } = await import(join(build, "scaffold-eth-extension/extension/packages/nextjs/utils/sato/guardedSwap.js"));
   const policy = JSON.parse(readFileSync(join(ext, "packages/nextjs/policy.json"), "utf8"));
   const good = fakeClient({ readContract: async () => 10n ** 30n, getBlockNumber: async () => 1n, call: async () => ({ data: "0x" }), estimateGas: async () => 200000n });
@@ -231,7 +276,13 @@ test("prepareGuardedSwap (fixtures): a passing swap is sendable; a failed simula
   const r = await prepareGuardedSwap(kitOk, SWAP);
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.equal(r.intent.policy.ok, true, JSON.stringify(r.intent.policy));
-  assert.ok("tx" in walletTxFor(r.intent, NOW));
+  assert.equal(r.network, "fork");
+  assert.equal(r.intent.unsigned.chain_id, 8453, "the kit's payload keeps the real chain id");
+  assert.equal(walletTxFor(r.intent, r.network, NOW).tx?.chainId, 31337);
+
+  const live = await prepareGuardedSwap(buildGuardedSwapKit({ policy: { ...policy, network: "mainnet" }, rpcUrl: () => "http://rpc.invalid", fetch: lifiFetch, clock, makeClient: () => good }), SWAP);
+  assert.equal(live.network, "mainnet");
+  assert.equal(walletTxFor(live.intent, live.network, NOW).tx?.chainId, 8453);
 
   const reverting = fakeClient({ readContract: async () => 10n ** 30n, getBlockNumber: async () => 1n, call: async () => { throw new Error("execution reverted"); }, estimateGas: async () => 200000n });
   const kitBad = buildGuardedSwapKit({ policy, fetch: lifiFetch, clock, makeClient: () => reverting });
@@ -239,7 +290,7 @@ test("prepareGuardedSwap (fixtures): a passing swap is sendable; a failed simula
   assert.equal(r2.ok, true);
   assert.equal(r2.intent.policy.ok, false);
   assert.ok(r2.intent.policy.refusals.some((x) => x.rule.startsWith("simulation")), JSON.stringify(r2.intent.policy.refusals));
-  assert.ok("blocked" in walletTxFor(r2.intent, NOW));
+  assert.ok("blocked" in walletTxFor(r2.intent, r2.network, NOW));
 });
 
 test("prepareGuardedSwap (fixtures): the per-trade cap refuses and names the rule", async () => {
