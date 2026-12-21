@@ -226,26 +226,39 @@ export function createKit(opts: KitOptions): Kit {
    * The sidecar is read only when the stored record still matches the receipt's
    * params_digest, and only a finite USD value >= 0 is used; anything else makes
    * the total null. The receipt chain itself is not verified here.
+   *
+   * A send can come back WHILE this reads: outcome receipts are written outside
+   * the spend lock. So what is at the signer is copied BEFORE the log is read. A
+   * send this kit made is then in that copy, or its outcome was settled before
+   * the read began and the read (or `unrecorded`) has it. One in the copy counts
+   * even if it comes back proven not sent meanwhile: too much for one call,
+   * never too little.
    */
   async function usdSpentToday(): Promise<number | null> {
+    // An id leaves inFlight only after its outcome receipt is written or it is in `unrecorded`, which only grows.
+    const known = new Map(inFlight);
+    const log = await receipts.read();
+    // The day once the receipts are in: one written after midnight during the read is on the new day.
     const day = iso(clock()).slice(0, 10);
     const dayOf = (at: string) => at.slice(0, 10);
     const byIntent = new Map<string, Receipt[]>();
-    for (const r of await receipts.read()) {
+    for (const r of log) {
       const seen = byIntent.get(r.intent_id);
       if (seen) seen.push(r);
       else byIntent.set(r.intent_id, [r]);
     }
     let total = 0;
-    // What this kit knows first-hand, each id once: at the signer now, or sent today without a receipt.
-    const known = new Map(inFlight);
-    for (const [id, s] of unrecorded) if (s.day === day) known.set(id, s.usd);
+    // What this kit knows first-hand, each id once: at the signer before or after the read, or sent today
+    // without a receipt. Copies, so an id that moves during the awaits below is still judged one way.
+    for (const [id, usd] of inFlight) known.set(id, usd);
+    const lost = new Map(unrecorded);
+    for (const [id, s] of lost) if (s.day === day) known.set(id, s.usd);
     for (const usd of known.values()) {
       if (usd === null) return null;
       total += usd;
     }
     for (const [id, rs] of byIntent) {
-      if (known.has(id) || unrecorded.has(id)) continue; // counted above, or on its own day
+      if (known.has(id) || lost.has(id)) continue; // counted above, or on its own day
       const sends = rs.filter((r) => isSend(r));
       let counted: Receipt | undefined;
       if (sends.length > 0) {
@@ -486,8 +499,9 @@ export function createKit(opts: KitOptions): Kit {
       let reserved = false;
       const { once, signer } = await spendLock(async (): Promise<{ once: IntentRecord; signer: Signer }> => {
         const alreadyExecuted = () => new Error(`intent ${id} already executed`);
+        const atSigner = inFlight.has(id); // before the read: it can come back during it
         const past = (await receipts.read()).filter((r) => r.intent_id === id);
-        if (inFlight.has(id) || unrecorded.has(id) || past.some((r) => isSend(r)) || (store.consumed && (await store.consumed(id)))) throw alreadyExecuted();
+        if (atSigner || unrecorded.has(id) || past.some((r) => isSend(r)) || (store.consumed && (await store.consumed(id)))) throw alreadyExecuted();
         if (clock() >= expiresMs) {
           if (!past.some((r) => r.status === "expired")) {
             // A store without consumed() cannot say whether an execute took this intent and stopped, so ask it to
