@@ -72,6 +72,8 @@ type Case = {
   mainnet: string;
   /** null: the action's own input check admits mainnets only. */
   testnet: string | null;
+  /** true: the payload goes to a real party whatever the policy says, so `fork` is judged like `testnet`. */
+  noForkMode?: true;
 };
 
 const core = () => coreActions();
@@ -97,7 +99,7 @@ const CASES: Case[] = [
     input: (chain) => ({ chain, owner: ME, token: TOKEN, spender: DEST }),
   },
   {
-    caller: "actions/x402_prepare.ts", action: "x402.prepare", actions: core, mainnet: "base", testnet: "base-sepolia",
+    caller: "actions/x402_prepare.ts", action: "x402.prepare", actions: core, mainnet: "base", testnet: "base-sepolia", noForkMode: true,
     input: () => ({ url: "https://api.example.com/paid", max_amount_base_units: "50000" }),
     routes: (chain) => [chain === "base"
       ? { match: () => true, status: 402, body: fixture("x402-v1-body.json") }
@@ -144,26 +146,32 @@ async function setup(c: Case, network: PolicyNetwork, chain: string) {
 const rules = (p: PreparedIntent) => p.policy.refusals.map((r) => r.rule).sort();
 
 for (const c of CASES) {
-  test(`${c.caller}: a testnet policy refuses ${c.mainnet}, naming the network rule, and execute sends nothing`, async () => {
-    const { kit, reached } = await setup(c, "testnet", c.mainnet);
-    const p = await kit.prepare(c.action, c.input(c.mainnet));
-    assert.equal(p.policy.ok, false);
-    const r = p.policy.refusals.find((x) => x.rule === RULE);
-    assert.ok(r, `refusals: ${JSON.stringify(p.policy.refusals)}`);
-    assert.equal(r.limit, "testnet");
-    assert.equal(r.observed, "mainnet");
-    assert.deepEqual(rules(p), [RULE]);
-    await assert.rejects(kit.execute({ intent_id: p.intent_id }));
-    assert.equal(reached.length, 0);
-  });
+  const refusing: PolicyNetwork[] = c.noForkMode ? ["testnet", "fork"] : ["testnet"];
+  for (const network of refusing) {
+    test(`${c.caller}: a ${network} policy refuses ${c.mainnet}, naming the network rule, and execute sends nothing`, async () => {
+      const { kit, reached } = await setup(c, network, c.mainnet);
+      const p = await kit.prepare(c.action, c.input(c.mainnet));
+      assert.equal(p.policy.ok, false);
+      const r = p.policy.refusals.find((x) => x.rule === RULE);
+      assert.ok(r, `refusals: ${JSON.stringify(p.policy.refusals)}`);
+      assert.equal(r.limit, network);
+      assert.equal(r.observed, "mainnet");
+      assert.deepEqual(rules(p), [RULE]);
+      await assert.rejects(kit.execute({ intent_id: p.intent_id }));
+      assert.equal(reached.length, 0);
+    });
+  }
 
   if (c.testnet) {
     const testnet = c.testnet;
-    test(`${c.caller}: a testnet policy does not meet the network rule on ${testnet}`, async () => {
-      const { kit } = await setup(c, "testnet", testnet);
-      const p = await kit.prepare(c.action, c.input(testnet));
-      assert.deepEqual(rules(p), []);
-    });
+    for (const network of refusing) {
+      test(`${c.caller}: a ${network} policy does not meet the network rule on ${testnet}`, async () => {
+        const { kit } = await setup(c, network, testnet);
+        const p = await kit.prepare(c.action, c.input(testnet));
+        assert.deepEqual(rules(p), []);
+        assert.equal(p.policy.ok, true);
+      });
+    }
     test(`${c.caller}: a mainnet policy does not meet the network rule on ${testnet}`, async () => {
       const { kit } = await setup(c, "mainnet", testnet);
       assert.deepEqual(rules(await kit.prepare(c.action, c.input(testnet))), []);
@@ -180,7 +188,7 @@ for (const c of CASES) {
     });
   }
 
-  for (const network of ["mainnet", "fork"] as const) {
+  for (const network of c.noForkMode ? (["mainnet"] as const) : (["mainnet", "fork"] as const)) {
     test(`${c.caller}: a ${network} policy prepares on ${c.mainnet} as before`, async () => {
       const { kit } = await setup(c, network, c.mainnet);
       const p = await kit.prepare(c.action, c.input(c.mainnet));

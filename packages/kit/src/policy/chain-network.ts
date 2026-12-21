@@ -29,7 +29,8 @@ export function chainNetwork(chain: string): "mainnet" | "testnet" {
 }
 
 /**
- * The network fact for an EVM or x402 intent that touches `chains`.
+ * The network fact for an EVM intent that touches `chains`. Solana and x402
+ * intents have no fork mode and record `chainNetwork(chain)` instead.
  *
  * - policy `fork`: `fork`. Fork mode uses mainnet chain names against a local
  *   node, so the chain name does not say where the payload goes.

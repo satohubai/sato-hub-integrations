@@ -286,6 +286,26 @@ test("x402 pre-flight: over the budget or over the USD cap, nothing is approved 
   assert.ok(capped.refusals.some((r) => r.rule === "max_usd_per_trade"), JSON.stringify(capped));
 });
 
+test("x402 pre-flight: a Base payment is refused unless the policy's network is mainnet, even with base allowed", async () => {
+  const { buildX402Kit, preflightPayment } = await import(join(build, "cloudflare-agents-x402/src/guard.js"));
+  const onBase = async () => new Response(JSON.stringify(fixture("x402-v1-body.json")), { status: 402, headers: { "content-type": "application/json" } });
+  const pay = (policy) => preflightPayment(buildX402Kit({ policy, fetch: onBase, clock }), { url: URL402, maxAmountBaseUnits: "50000" });
+  const { network: _shipped, ...noNetwork } = { ...cfPolicy(), allow_chains: ["base"] };
+  for (const policy of [noNetwork, { ...noNetwork, network: "fork" }, { ...noNetwork, network: "testnet" }]) {
+    const pre = await pay(policy);
+    assert.equal(pre.ok, false, JSON.stringify(policy));
+    assert.deepEqual(pre.refusals.map((r) => r.rule), ["network_mainnet_not_enabled"]);
+  }
+  assert.equal((await pay({ ...noNetwork, network: "mainnet" })).ok, true);
+  // No policy at all is an error, not a default.
+  assert.throws(() => buildX402Kit({ policy: undefined }), /schema must be/);
+
+  // The pinned release does not have that rule on this path, and the README has to say so.
+  const readme = readFileSync(join(root, "cloudflare-agents-x402", "README.md"), "utf8").replace(/\s+/g, " ");
+  assert.match(readme, new RegExp(`pinned \`@satohub/kit\` ${kitPkg.version.replace(/\./g, "\\.")}`));
+  assert.match(readme, /network_mainnet_not_enabled/);
+});
+
 // ── AgentKit example ─────────────────────────────────────────────────────────
 
 test("AgentKit example: walletProviderSigner refuses a chain mismatch and passes the exact tx", async () => {

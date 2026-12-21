@@ -27,7 +27,13 @@ It follows the shape of the Agents SDK's own `examples/x402` (Hono Worker, an `A
 - It does not enforce anything once a key is in play. The pre-flight explains refusals before a
   signature; the key (here a test key in `CLIENT_TEST_PK`) and any limits a signer applies are
   what enforce.
-- It does not run on mainnet: the policy says `testnet` and allows `base-sepolia` only.
+- It does not pay on mainnet as shipped: `src/policy.json` allows `base-sepolia` only, so a Base
+  requirement is refused with `chain_allowlist`. That list is what refuses it. On the pinned
+  `@satohub/kit` 0.1.1 the policy's `network` does not: if you add `base` to `allow_chains` or
+  remove the list, a policy whose `network` is `testnet`, `fork` or left out still approves a Base
+  payment, and the agent pays it with the key in `CLIENT_TEST_PK`. Kit versions after 0.1.1 refuse
+  it with `network_mainnet_not_enabled` unless `network` is `mainnet`. In both, a missing or empty
+  policy is an error and nothing is paid.
 - It does not keep a receipt log across requests: the kit here uses in-memory stores, so the
   per-day cap counts only payments made through the same kit instance.
 - It does not choose what to buy. The caller passes the URL and the most it will pay.
