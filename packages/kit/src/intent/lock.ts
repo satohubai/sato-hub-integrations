@@ -6,12 +6,21 @@
 // take turns. It is not a lock across machines: a network filesystem or a
 // second copy of the wallet elsewhere is outside it.
 //
-// A lock is broken automatically only when its holder is provably gone: the
-// file names a pid on this host and that pid no longer exists. A live holder,
-// a holder on another host, or a pid reused by another process is waited for,
+// A lock is broken automatically only when its holder looks gone: the file
+// names a pid on this host and that pid no longer exists. A live holder, a
+// holder on another host, or a pid reused by another process is waited for,
 // then refused with an error naming the file. Breaking goes through a second
-// "break" lock and re-reads the holder first, so two waiters cannot both break
-// it and both proceed.
+// "<path>.break" lock and re-reads the holder first, so two waiters cannot both
+// break it and both proceed. A `.break` file left by a process that died while
+// breaking is never removed automatically (nothing serialises that): callers
+// are refused until a person removes it, and the error names it.
+//
+// NOT COVERED. "Same host" is judged by hostname, "gone" by pid:
+// - containers that share the directory AND a hostname but not a pid namespace
+//   see each other's live holder as gone, and would break its lock;
+// - a process suspended for more than 30 s between creating the lock file and
+//   writing its name into it looks like a dead writer.
+// Give such processes one kit between them, or a directory each.
 import { randomUUID } from "node:crypto";
 import { open, readFile, stat, unlink } from "node:fs/promises";
 import { hostname } from "node:os";
@@ -94,17 +103,18 @@ async function unlinkIfSame(path: string, content: string): Promise<void> {
   if ((await readOrNull(path)) === content) await unlink(path).catch((e) => { if (code(e) !== "ENOENT") throw e; });
 }
 
-/** Removes a lock whose holder is gone, serialised by `<path>.break` and re-checked under it. */
-async function breakIfStale(path: string, seen: string | null, token: string): Promise<void> {
+/**
+ * Removes a lock whose holder is gone, serialised by `<path>.break` and
+ * re-checked under it. False when another process has the break lock: the
+ * caller waits its turn, up to its deadline.
+ */
+async function breakIfStale(path: string, seen: string | null, token: string): Promise<boolean> {
   const brk = `${path}.break`;
-  if (!(await tryCreate(brk, token))) {
-    const other = await readOrNull(brk);
-    if (await holderGone(brk, other)) await unlinkIfSame(brk, other ?? "");
-    return;
-  }
+  if (!(await tryCreate(brk, token))) return false;
   try {
     const now = await readOrNull(path);
     if (now !== null && now === seen && (await holderGone(path, now))) await unlinkIfSame(path, now);
+    return true;
   } finally {
     await unlinkIfSame(brk, token);
   }
@@ -119,14 +129,15 @@ export async function withFileLock<T>(path: string, fn: () => Promise<T>, o: Fil
   const deadline = Date.now() + (o.waitMs ?? 10_000);
   while (!(await tryCreate(path, token))) {
     const seen = await readOrNull(path);
-    if (await holderGone(path, seen)) {
-      await breakIfStale(path, seen, token);
-      continue;
-    }
+    const gone = await holderGone(path, seen);
+    if (gone && (await breakIfStale(path, seen, token))) continue;
     if (Date.now() >= deadline) {
+      const holder = (seen ?? "").split(" ").slice(0, 2).join(" on ") || "unknown holder";
       throw new Error(
-        `another process holds the lock ${path} (${(seen ?? "").split(" ").slice(0, 2).join(" on ") || "unknown holder"}); ` +
-          "if no kit process is running, remove that file",
+        gone
+          ? `the lock ${path} was left by a process that is gone (${holder}), and ${path}.break blocks its removal; ` +
+            "if no kit process is running, remove both files"
+          : `another process holds the lock ${path} (${holder}); if no kit process is running, remove that file`,
       );
     }
     await sleep(10 + Math.floor(Math.random() * 20));
