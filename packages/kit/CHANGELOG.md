@@ -163,15 +163,22 @@
   - `proposeIntent` refuses an intent whose `request.state` is not `prepared` (`refused_intent`), and
     one with a `request_id` when the new option `intents` (the kit's intent store) is not given. With
     `intents`, any intent is marked as used in the store before the call: `execute` and a second
-    proposal refuse it, its `request_id` reads `uncertain` and its USD value counts in the daily total,
-    also when the call fails.
+    proposal refuse it, its `request_id` reads `uncertain` and its USD value counts in the daily total
+    through the UTC day the intent expires, also when the call fails. The hand-off does not check
+    `max_usd_per_day`.
+  - For an intent with a `request_id`, a `refused` receipt stops `execute` for good, as an `expired` one
+    does, also when the intent's "used" mark was lost in a power cut. An intent its request record does
+    not name says that an earlier send cannot be ruled out, also after it expired; it no longer suggests
+    a new `request_id` there.
   - Library only for now: the CLI, the MCP server and the host adapters do not take a `request_id`.
   - New exports: `IdempotencyConflictError` and the types `PrepareOptions`, `PreparedRequest`,
     `RequestState`, `RequestStatus`, `RequestRecord`.
 - **File stores write through to the disk.** `fileIntentStore`, `fileReceiptLog` and
   `loadOrCreateIntentSecret` now `fsync` what they write, and the directory after a create, rename or
-  link, so an intent is marked used on the disk before its payload reaches the signer. If one
-  of those syncs fails, nothing is sent. Where a directory cannot be synced (Windows, some
+  link, so an intent is marked used on the disk before its payload reaches the signer. If a
+  sync before the signer call fails, nothing is sent. The sync of the outcome receipt comes after that
+  call: if it fails, the payload may have gone out, and `execute` throws `SentNotRecordedError` or
+  `UncertainSendError`. Where a directory cannot be synced (Windows, some
   filesystems) the kit carries on without it, and a power cut can lose the last files. `prepare` and
   `execute` take a few milliseconds longer.
 - **A damaged intent file is named.** One that is empty, cut short or not a JSON object gives "the

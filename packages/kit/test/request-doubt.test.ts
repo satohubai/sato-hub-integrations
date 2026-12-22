@@ -3,11 +3,12 @@
 // else it says that an earlier send cannot be ruled out.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { createKit } from "../src/kit.js";
+import { SignerNotSentError } from "../src/signers/shared.js";
 import type { PrepareAction } from "../src/types.js";
 import { T0, okSim, rpc } from "./kit-fixtures.js";
 import { MAINNET, PAY, RID, each, payAction, payKit, prep, requestFiles } from "./request-fixtures.js";
@@ -256,4 +257,65 @@ test("N6: an intent file that is not an intent is refused by name at execute", (
     await assert.rejects(kit.execute({ intent_id: a.intent_id }), says, content);
     await rm(join(dir, "intents", `${a.intent_id}.json`));
   }
+}));
+
+// ── After the second review ──────────────────────────────────────────────────
+
+/** A power cut where the directory could not be synced: the "used" mark (a rename) is gone, the receipt is kept. */
+const loseMark = (dir: string, id: string) => rename(join(dir, "intents", `${id}.consumed.json`), join(dir, "intents", `${id}.json`));
+
+const RELEASED: Record<string, (stores: Stores, id: string) => Promise<unknown>> = {
+  "a person declined it": (stores, id) =>
+    thrown(payKit(stores, { signer: stubSigner([], { async sendTransaction() { throw new SignerNotSentError("declined"); } }) }).execute({ intent_id: id })),
+  "it was retired for another policy network": (stores) => thrown(prep(payKit(stores, { policy: MAINNET }), PAY)),
+};
+for (const [name, release] of Object.entries(RELEASED)) {
+  test(`N3: a request answered as not_sent is never sent later, also when its used mark was lost (${name})`, () => inTemp(async (dir) => {
+    const stores = STORE_KINDS["file store"]!(dir);
+    const sent: string[] = [];
+    const kit = payKit(stores, { signer: stubSigner(sent) });
+    const a = await prep(kit, PAY);
+    await release(stores, a.intent_id);
+    assert.equal((await prep(kit, PAY)).request?.state, "not_sent");
+    await loseMark(dir, a.intent_id);
+    const e = await thrown(kit.execute({ intent_id: a.intent_id }));
+    assert.equal(sent.length, 0);
+    assert.match(e.message, /its receipt says refused: nothing was sent, and it cannot run/);
+    assert.deepEqual(await statuses(stores, a.intent_id), ["prepared", "refused"]);
+    assert.equal((await prep(kit, PAY)).request?.state, "not_sent");
+  }));
+}
+
+each("N3: an intent the policy refused at prepare still names its rules at execute, with a request_id too", async (stores) => {
+  const kit = payKit(stores);
+  const a = await prep(kit, { ...PAY, amount: "101" });
+  const e = await thrown<{ refusals: { rule: string }[] }>(kit.execute({ intent_id: a.intent_id }));
+  assert.deepEqual(e.refusals.map((r) => r.rule), ["max_usd_per_day"]);
+});
+
+test("N4: an intent its request_id does not name is never told to use a new request_id, also after it expired", () => inTemp(async (dir) => {
+  const stores = STORE_KINDS["file store"]!(dir);
+  let now = T0;
+  const kit = payKit(stores, { clock: () => now });
+  const a = await prep(kit, PAY);
+  const [file] = await requestFiles(dir);
+  const record = JSON.parse(await readFile(file!, "utf8")) as Record<string, unknown>;
+  const ORPHANED: [string, () => Promise<void>, RegExp][] = [
+    ["names another intent", () => writeFile(file!, JSON.stringify({ ...record, intent_id: `si_${"A".repeat(43)}` })), /names intent si_A/],
+    ["is missing", () => rm(file!), /is missing/],
+  ];
+  for (const at of [T0, T0 + TTL_MS]) {
+    for (const [what, orphan, says] of ORPHANED) {
+      now = at;
+      await writeFile(file!, JSON.stringify(record));
+      await orphan();
+      const e = await thrown(kit.execute({ intent_id: a.intent_id }));
+      assert.match(e.message, says, what);
+      assert.match(e.message, ASK_FIRST);
+      assert.doesNotMatch(e.message, NEW_ID);
+      assert.deepEqual(await statuses(stores, a.intent_id), ["prepared"]); // refused, not retired
+    }
+  }
+  await writeFile(file!, JSON.stringify(record)); // its own record again: expired, as before
+  assert.match((await thrown(kit.execute({ intent_id: a.intent_id }))).message, /expired[\s\S]*under a new request_id/);
 }));

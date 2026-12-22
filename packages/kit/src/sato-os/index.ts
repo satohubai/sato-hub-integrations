@@ -200,8 +200,9 @@ export type ProposeOptions = {
    * made with a request_id. The intent is marked as handed off there before
    * anything leaves: from then on the kit's execute refuses it, its request_id
    * reads `uncertain`, a second proposal of it is refused, and its USD value
-   * counts in the kit's daily total. That stays so when the call to Sato OS
-   * fails, because the proposal may have arrived.
+   * counts in the kit's daily total through the UTC day the intent expires.
+   * That stays so when the call to Sato OS fails, because the proposal may have
+   * arrived. The hand-off itself does not check max_usd_per_day.
    */
   intents?: IntentStore;
 };
@@ -273,6 +274,10 @@ async function markHandedOff(prepared: KitPreparedIntent, intents: IntentStore):
  * An intent made with a request_id needs `intents`, and is marked there before
  * the call (see ProposeOptions); without `intents` the kit never learns that an
  * intent was proposed, and its execute can still send it.
+ * Pass prepare's result unchanged, or always pass `intents`. The `request`
+ * field is all that says an intent was made with a request_id; when a caller
+ * drops it (a copy, a schema that strips unknown keys) and passes no `intents`,
+ * the kit cannot detect that, and files the intent unmarked.
  * Nothing is signed here: approval and signing happen inside Sato OS.
  */
 export async function proposeIntent(prepared: KitPreparedIntent, opts: ProposeOptions): Promise<ProposeResult> {

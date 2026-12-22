@@ -547,8 +547,10 @@ export function createKit(opts: KitOptions): Kit {
       // RESERVE, atomically. Everything that decides whether this intent may
       // still run happens in ONE section under the spend lock, in this order:
       //   1. already taken (at the signer, or consumed before): say so, write nothing;
-      //   2. expired, or recorded as expired before: write the `expired` receipt if there is none;
-      //   3. made for a request_id whose record does not name it: refuse, write nothing;
+      //   2. made for a request_id: refused, writing nothing, when that id's record does not name it (first,
+      //      because the refusals below offer a new request_id), or when a receipt says it was taken out of
+      //      use unsent. Its "used" mark can be gone where a directory cannot be synced; the receipt is not;
+      //   3. expired, or recorded as expired before: write the `expired` receipt if there is none;
       //   4. what prepare refused, or this signer or store cannot do;
       //   5. the CURRENT policy against the bound facts and the day's total
       //      (reserved and uncertain sends included), and against the network the
@@ -564,6 +566,13 @@ export function createKit(opts: KitOptions): Kit {
         const expired = past.some((r) => r.status === "expired");
         const retired = expired && b.request !== undefined; // consumed by the one that wrote that receipt (see retire)
         if (atSigner || unrecorded.has(id) || past.some((r) => isSend(r)) || (!retired && store.consumed && (await store.consumed(id)))) throw alreadyUsed();
+        if (b.request) {
+          await assertRequestOwns(b.request, id);
+          // The refusal prepare recorded is not this one: assertExecutable names its rules.
+          if (b.verdict.ok && past.some((r) => r.status === "refused")) {
+            throw new Error(`intent ${id} was taken out of use and its receipt says refused: nothing was sent, and it cannot run; prepare a new intent under a new request_id`);
+          }
+        }
         // Recorded as expired once is expired for good, also when the clock has moved back since.
         if (expired || clock() >= expiresMs) {
           if (!expired) {
@@ -578,7 +587,6 @@ export function createKit(opts: KitOptions): Kit {
           }
           throw new Error(`intent ${id} expired at ${record.intent.expires_at}; prepare a new intent${b.request ? " under a new request_id" : ""}`);
         }
-        if (b.request) await assertRequestOwns(b.request, id);
         const signer = assertExecutable(record, b);
         const now = judge(b.unsigned.kind, b.facts, b.simulation, null, await usdSpentToday(), b.ttl_s);
         if (!now.ok) {

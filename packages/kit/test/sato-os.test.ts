@@ -15,7 +15,7 @@ import { createKit } from "../src/kit.js";
 import { memoryIntentStore } from "../src/intent/index.js";
 import type { IntentStore, PrepareAction, Signer } from "../src/types.js";
 import { SECRET, okSim, policy, rpc, sendAction } from "./kit-fixtures.js";
-import { stubSigner } from "./spend-fixtures.js";
+import { STORE_KINDS, TTL_MS, spendKit, spentToday, stubSigner } from "./spend-fixtures.js";
 
 const TOKEN = "sato_os_testtoken_0123456789abcdef";
 type Seen = { path: string; headers: IncomingMessage["headers"]; body: any };
@@ -217,6 +217,30 @@ test("B3: with `intents`, an intent without a request_id is marked too", async (
   const p = await kit.prepare("test.send", {});
   await hand(p, intents);
   await assert.rejects(kit.execute({ intent_id: p.intent_id }), /already used/);
+});
+
+test("a proposed intent counts in the daily total through the UTC day it expires, and the hand-off does not check the cap", async () => {
+  const lateEvening = Date.UTC(2026, 8, 28, 23, 58); // it expires after midnight
+  assert.ok(lateEvening + TTL_MS > Date.UTC(2026, 8, 29));
+  let now = lateEvening;
+  const stores = STORE_KINDS["memory store"]!("");
+  const kit = spendKit(stores, stubSigner([]), { clock: () => now });
+  const total = () => spentToday(spendKit(stores, stubSigner([]), { clock: () => now }));
+  const first = await kit.prepare("test.spend_evm_tx", { n: 1 });
+  const second = await kit.prepare("test.spend_evm_tx", { n: 2 });
+  const third = await kit.prepare("test.spend_evm_tx", { n: 3 });
+  assert.equal(await total(), 0); // prepared only
+  await hand(first, stores.intents, { clock: () => now });
+  assert.equal(await total(), 60);
+  await assert.rejects(kit.execute({ intent_id: second.intent_id }), /max_usd_per_day/); // execute sees it
+  await hand(second, stores.intents, { clock: () => now }); // the hand-off does not
+  assert.equal(await total(), 120);
+  await assert.rejects(hand(third, stores.intents, { clock: () => now, fetch: async () => { throw new Error("socket hang up"); } }), /socket hang up/);
+  assert.equal(await total(), 180); // a call that failed may have arrived
+  now = Date.UTC(2026, 8, 29, 23, 59);
+  assert.equal(await total(), 180);
+  now = Date.UTC(2026, 8, 30);
+  assert.equal(await total(), 0);
 });
 
 test("a refused intent is never proposed (no request leaves)", async () => {
