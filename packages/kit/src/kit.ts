@@ -335,14 +335,15 @@ export function createKit(opts: KitOptions): Kit {
     }
   }
 
-  /** The payment record of an intent; null when it has none. One that cannot be read says nothing, so it counts when the intent is an x402 payment. */
+  /** The payment record of an intent; null when it has none. One that cannot be read says nothing, so it counts unless the intent can be read and is no x402 payment. */
   async function paymentOnRecord(id: string): Promise<StoredPayment | "unreadable" | null> {
     try {
       const p = await storedPayment(id);
       return hasRecord(p) ? p : null;
     } catch {
       const record = await store.get(id).catch(() => null);
-      return record?.unsigned.kind === "x402_payment" ? "unreadable" : null;
+      const kind = record?.unsigned?.kind;
+      return kind === undefined || kind === "x402_payment" ? "unreadable" : null;
     }
   }
 
@@ -1475,8 +1476,9 @@ class UnknownIntentError extends Error {
   }
 }
 
+/** "settled" only with the transaction: an authorization that shows as used can also have been cancelled. */
 const sawOf = (p: PaymentState | undefined): ExecuteCall["saw"] =>
-  [...(p?.settled === "yes" ? ["settled" as const] : []), ...(p?.delivered === "yes" ? ["delivered" as const] : [])];
+  [...(p?.settled === "yes" && p.chain.settled_tx !== null ? ["settled" as const] : []), ...(p?.delivered === "yes" ? ["delivered" as const] : [])];
 
 /** What a verified record's HMAC covers. Its unbound copies are not used, so an edit to one shows nowhere. */
 function intentOf(record: IntentRecord): OutcomeIntent {
@@ -1490,7 +1492,11 @@ function intentOf(record: IntentRecord): OutcomeIntent {
   };
 }
 
-/** This intent's receipts whose own hash holds, and whether the log is broken anywhere from its first one on. */
+/**
+ * This intent's receipts whose own hash holds, and whether the log is broken
+ * anywhere after its first one. A break before that one takes nothing of this
+ * intent away: were its preparation cut, its first receipt would not be one.
+ */
 function receiptsOf(log: Receipt[] | null, id: string, params_digest: string | undefined): Pick<OutcomeParts, "receipts" | "receipts_broken"> {
   if (log === null) return { receipts: null, receipts_broken: true };
   const holds = (r: Receipt | null) => {
@@ -1501,8 +1507,9 @@ function receiptsOf(log: Receipt[] | null, id: string, params_digest: string | u
     }
   };
   const first = log.findIndex((r) => r?.intent_id === id);
-  const broken = log.some((r, i) => i >= Math.max(first, 0) && (
-    !holds(r) || r.seq !== i || (i > 0 && r.prev_hash !== log[i - 1]?.hash)
+  const follows = (r: Receipt, before: Receipt | undefined) => before != null && r.seq === before.seq + 1 && r.prev_hash === before.hash;
+  const broken = first >= 0 && log.some((r, i) => i >= first && (
+    !holds(r) || (i > first && !follows(r, log[i - 1]))
     || (r.intent_id === id && params_digest !== undefined && r.params_digest !== params_digest)));
   return { receipts: log.filter((r) => r?.intent_id === id && holds(r) && (params_digest === undefined || r.params_digest === params_digest)), receipts_broken: broken };
 }

@@ -10,6 +10,9 @@
     `execute`, and when the payload went to the signer and came back. It is written after the send. If it cannot
     be written, the send, its result and the daily total do not change.
   - A cut, edited or missing line reads `unknown`. Receipts keep their format, and those of 0.1.x still read.
+    What it cannot notice is in the README: a mark lost in a power cut on some disks, and a recomputed chain.
+  - `confirmed` says `yes` only with the transaction that settled an x402 payment. `payment.settled` also says
+    `yes` when the authorization only shows as used, which a cancellation can cause too.
   - An intent for a swap or a bridge through Sato Hub keeps the id of the Hub's own receipt, when it gave one
     (`params.hub_receipt_id`).
   - No new tool. A custom store can add `addStep` and `getSteps` to keep the lines.
@@ -27,6 +30,7 @@
     and the USD stays counted. It is freed only when the chain shows that the authorization is unused at a
     finalized block later than its end. An authorization on record keeps the USD counted also when the mark that
     the intent was used is lost, or a receipt says `refused` and the record does not say that nothing was signed.
+    A payment record that cannot be read counts too, unless the intent can be read and is no x402 payment.
   - New: `kit.payment(intent_id, { ask_again })`, `sato-kit payment --intent <id> [--ask-again if-settled|always]`,
     and a tool, `payment`, with `intent_id` and `ask_again`, offered with `x402_prepare` only. They say where a
     payment stands and can ask the seller for the resource again with the same authorization. They sign nothing.

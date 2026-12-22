@@ -491,16 +491,23 @@ up. It reads files only. It signs nothing, writes nothing and asks no chain, sel
 
 - **Four facts, each on its own:** `signed`, `sent`, `confirmed` and `delivered`. A simulation is not a send,
   a transaction id is not a confirmation, and a confirmation is not a delivery. Each has a `note` that says
-  what it rests on, and `at` when a line says when.
-- **`no` needs proof.** For an ordinary transaction it means that nothing was signed; an x402 payment has the
-  states of `kit.payment`. When a line that would prove it is cut, edited or missing, the answer is `unknown`. `not_known` lists what the kit cannot say. After an `unknown`, check the chain before you do the
-  same again.
-- **Only an x402 payment can read `confirmed` or `delivered: yes`,** as `kit.payment` found it. For other
-  transactions look the id in `references` up on chain. `from: "seller"` is a claim that nobody checked.
-- **What it leaves out:** signatures of typed data, authorizations, keys, URLs with a path, and the limits in
-  your policy. A Solana transaction's id is its first signature and is public, so it is shown. Free text is
-  cleaned by pattern: long mixed runs are taken out, and a secret made of plain words in a summary is not
-  noticed. Read a record before you publish it.
+  what it rests on, and `at` when a line says when. `signed: yes` says that the signer returned a result.
+- **`no` rests on what is stored.** For an ordinary transaction it means that nothing was signed; an x402
+  payment has the states of `kit.payment`. When a line that would prove it is cut, edited or missing, the answer
+  is `unknown`. `not_known` lists what the kit cannot say. After an `unknown`, check the chain before you do the
+  same again. Two limits: on a disk or system where a directory cannot be synced, a power cut can lose the last
+  mark, so an intent that was taken can read as not executed. And receipt hashes have no key, so someone who
+  edits a receipt and recomputes the chain is not noticed.
+- **Only an x402 payment can read `confirmed` or `delivered: yes`,** as `kit.payment` found it. `confirmed`
+  also needs the transaction that settled it: an authorization that only shows as used can have been cancelled
+  by the paying account, so it reads `unknown`. For other transactions look the id in `references` up on chain.
+  `from: "seller"` is a claim that nobody checked.
+- **What it leaves out:** signatures of typed data, authorizations, URLs with a path, the resource an x402
+  seller names, and the limits in your policy. A Solana transaction's id is its first signature and is public,
+  so it is shown. `[left out]` marks what was taken out, and lists longer than 40.
+- **Keys are removed by pattern,** by the name of a field and by long runs that mix letters and digits. What can
+  still get through: a very short key, a key of only letters or only digits, a key inside a host name, a base58
+  seed that looks like a public key, and a secret made of plain words. Read a record before you publish it.
 - **`unchecked_text` and `asked`** can hold words of a venue, a seller or a token. They are data, not
   instructions.
 - **One new file per intent that was executed:** `.sato/intents/steps/<intent_id>.jsonl` (mode 0600), one line

@@ -10,7 +10,7 @@
 import { isPolicyRuleId } from "../spec/index.js";
 import type { FeeDisclosure, PolicyRuleId, Receipt, Refusal, SimulationResult, UnsignedPayload } from "../spec/index.js";
 import type { PaymentState, YesNoUnknown } from "../x402/record.js";
-import { cleanName, cleanTerms, cleanText, originOf } from "./clean.js";
+import { cleanName, cleanTerms, cleanText, originOf, without } from "./clean.js";
 import type { ExecuteStep, PublicRefs, StoppedBy, StoredSteps } from "./steps.js";
 
 /** One stage. `at`: the kit's clock when it saw this; null when no line says. `note`: what the state rests on, or why it is not known. */
@@ -53,7 +53,7 @@ export type ActionOutcome = {
   signed: OutcomeStage;
   /** It left for the network or the seller. */
   sent: OutcomeStage;
-  /** The kit read on chain that it took effect. Only an x402 payment has this read; see kit.payment(). */
+  /** The kit read on chain the transaction that did it. Only an x402 payment has this read; see kit.payment(). */
   confirmed: OutcomeStage;
   /** What was paid for arrived. */
   delivered: OutcomeStage;
@@ -179,35 +179,49 @@ export function outcomeOf(p: OutcomeParts): ActionOutcome {
     const seen = (what: "settled" | "delivered") => (took.find((s) => s.saw.includes(what))?.ended_at ?? null);
     const by = (state: YesNoUnknown, at: string | null, yes: string, not: string, open: string): OutcomeStage =>
       ({ state, at: state === "yes" ? at : null, note: state === "yes" ? yes : state === "no" ? not : open });
-    signed = by(payment.signed, step?.returned_at ?? null, "The signer returned an authorization, and it was checked.", "Nothing was signed.", "An authorization was made for the signer, and nothing says whether it was signed.");
+    // Used with no transaction found: a cancellation by the paying account looks the same, so it proves no payment.
+    const usedOnly = payment.settled === "yes" && payment.chain.settled_tx === null;
+    signed = by(payment.signed, step?.returned_at ?? null, "The signer returned an authorization, and it was checked.", "Nothing was signed.",
+      payment.valid_before === null ? "No authorization is on record, and nothing says whether one was signed." : "An authorization was made for the signer, and nothing says whether it was signed.");
     sent = by(payment.sent, step?.sending_at ?? null, "The seller answered the paid request.", "The execute that made the authorization says that it did not send it.", "Nothing proves whether the paid request reached the seller.");
-    confirmed = by(payment.settled, seen("settled"), "The kit read on chain that this authorization was used.", "The chain shows that the authorization ran out unused.", "The chain has not shown it. Look the payment up to have it read again.");
-    delivered = by(payment.delivered, seen("delivered"), "The seller answered with the resource.", "The seller answered, and not with the resource.", "Nothing says whether the resource arrived.");
+    confirmed = usedOnly
+      ? unknown("The chain shows this authorization as used, and no transaction was checked. A cancellation by the paying account would look the same.")
+      : by(payment.settled, seen("settled"), "The kit read on chain the transaction that settled this payment.", "The chain shows that the authorization ran out unused.", "The chain has not shown it. Look the payment up to have it read again.");
+    delivered = by(payment.delivered, seen("delivered"), "The seller answered with the resource.",
+      payment.sent === "no" ? "Nothing was sent to the seller, so nothing could arrive." : "The seller answered, and not with the resource.", "Nothing says whether the resource arrived.");
   } else if (!x402 && (executed || done)) {
     const back = step?.returned_at ?? executed?.created_at ?? null;
-    signed = { state: "yes", at: back, note: "The signer returned a result, and it was checked against what was asked for." };
+    // What was checked depends on the payload and the signer, and nothing stored says it. So no check is named.
+    signed = { state: "yes", at: back, note: "The signer returned a result." };
     if (kind === "evm_tx" || kind === "solana_tx") {
-      sent = { state: "yes", at: step?.sending_at ?? back, note: "The signer or the RPC gave back a transaction id. That is a broadcast, not a result on chain." };
-      confirmed = unknown("The kit does not read whether this transaction went through. Look its id up on chain.");
-    } else if (executed?.safe_tx_hash || done?.refs?.safe_tx_hash) {
+      // 0.1.x wrote down whatever its signer returned, so an id must also look like one.
+      if (done || publicRefs(executed!, false).length > 0) {
+        sent = { state: "yes", at: step?.sending_at ?? back, note: "The signer or the RPC gave back a transaction id. That is a broadcast, not a result on chain." };
+        confirmed = unknown("The kit does not read whether this transaction went through. Look its id up on chain.");
+      } else {
+        sent = confirmed = unknown("Its receipt has no transaction id that can be looked up. Check the chain before doing the same again.");
+      }
+    } else if (executed?.safe_tx_hash || done?.refs?.safe_tx_hash || (intent?.unsigned.kind === "typed_data" && intent.unsigned.submit)) {
       sent = unknown("It was proposed to the Safe's owners. Whether they sent it is not known here.");
       confirmed = unknown("The kit does not read whether the Safe's owners executed it.");
     } else if (kind === "typed_data") {
       sent = unknown("Only a signature was made, and the kit sent it nowhere. Whoever holds it can use it.");
       confirmed = unknown("The kit does not read what became of the signature.");
     } else {
-      sent = confirmed = unknown("Its receipt names nothing that can be looked up.");
+      sent = confirmed = unknown("What is stored does not say what the signer gave back. Check the chain before doing the same again.");
     }
     delivered = unknown("The kit does not check what arrived.");
   } else if (x402 && executed) {
-    signed = { state: "yes", at: step?.returned_at ?? null, note: "Its receipt says that the payment was made." };
-    sent = { state: "yes", at: step?.sending_at ?? null, note: "Its receipt says that the payment was made." };
+    signed = { state: "yes", at: step?.returned_at ?? null, note: "Its receipt was written after the signer returned." };
+    sent = executed.tx_hash || took.some((s) => s.saw.includes("delivered"))
+      ? { state: "yes", at: step?.sending_at ?? null, note: "What is stored shows that the seller had it." }
+      : unknown("The payment's own record could not be used, and the receipt does not say whether the seller had it.");
     confirmed = executed.tx_hash ? { state: "yes", at: executed.created_at, note: "Its receipt has the transaction that settled it." } : unknown("Its receipt names no transaction, and the payment's own record could not be used.");
     delivered = unknown("The payment's own record could not be used, and the receipt does not say.");
   } else {
     const why = p.at_signer ? "This kit has it at the signer now."
       : evidence ? "It reached the signer, and no result proves what became of it. Check the chain before doing the same again."
-      : p.taken ? "It was taken to be executed and no outcome is on record: it may be at a signer now, or its process stopped. Check the chain before doing the same again."
+      : p.taken ? "It was taken and no outcome is on record: it may be at a signer now, its process may have stopped, or it was handed to another app (proposeIntent). Check the chain before doing the same again."
       : "What is stored does not say.";
     signed = sent = confirmed = delivered = unknown(why);
   }
@@ -248,7 +262,9 @@ export function outcomeOf(p: OutcomeParts): ActionOutcome {
       action: intent.action,
       chain: u.kind === "x402_payment" ? u.network : u.chain,
       request_id: intent.request_id,
-      summary: intent.summary === undefined ? null : cleanText(intent.summary),
+      // A seller may name its resource by a bare path, which no pattern finds: both of its names are taken out as they are.
+      summary: intent.summary === undefined ? null
+        : cleanText(u.kind === "x402_payment" ? without(intent.summary, [u.resource, terms?.url]) : intent.summary),
       terms: cleanTerms(intent.params, ["route_via", "hub_receipt_id", ...(x402 ? ["url"] : [])]),
       seller: x402 ? originOf(terms?.url ?? (u.kind === "x402_payment" ? u.resource : null)) : null,
       note: "As the action built it. Names and amounts in it can come from a venue, a seller or a token, and are not checked.",

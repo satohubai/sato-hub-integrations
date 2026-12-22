@@ -11,11 +11,12 @@ const LEFT_OUT = "[left out]";
 const RUN_RE = /[A-Za-z0-9+/=_-]{16,}/g;
 const EVM_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
 /** A field with such a name is left out whole, whatever it holds. `token` alone is an asset here, so it stays. */
-const PRIVATE_NAME_RE = /secret|private|mnemonic|seed|phrase|passw|signature|signed|auth|bearer|cookie|session|recovery|claim|code|pin$|key|rpc|policy|header|calldata|^data$/i;
+const PRIVATE_NAME_RE = /secret|private|mnemonic|seed|phrase|pass(?!port)|cred(?!it)|jwt|otp(?!r)|signature|signed|auth|bearer|cookie|session|recovery|claim|code|pin$|key|rpc|policy|header|calldata|^data$/i;
 const MAX_TEXT = 600;
 const MAX_ITEMS = 40;
 const MAX_DEPTH = 4;
 
+const escaped = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const cut = (s: string): string => (s.length > MAX_TEXT ? `${s.slice(0, MAX_TEXT)}...` : s);
 
 /** Text without URLs, long hex, signed data or anything else that mixes letters and digits like a key does. Addresses and plain numbers stay. */
@@ -23,6 +24,12 @@ export function cleanText(text: string): string {
   const runs = redactText(text).replace(RUN_RE, (run) =>
     EVM_ADDRESS_RE.test(run) || isPubkey(run) || !(/[0-9]/.test(run) && /[A-Za-z]/.test(run)) ? run : LEFT_OUT);
   return cut(runs.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]+/g, " "));
+}
+
+/** Text with each of `parts` taken out wherever it stands, the longest first. For what no pattern can tell from a word. */
+export function without(text: string, parts: readonly unknown[]): string {
+  const found = parts.filter((x): x is string => typeof x === "string" && x !== "").sort((a, b) => b.length - a.length);
+  return found.length === 0 ? text : text.replace(new RegExp(found.map(escaped).join("|"), "g"), LEFT_OUT);
 }
 
 /** A short name (a venue, a chain) as it is, or null when it is anything else. */
@@ -44,12 +51,13 @@ export function cleanTerms(v: unknown, skip: readonly string[] = [], depth = 0):
   if (typeof v === "number") return Number.isFinite(v) ? v : null;
   if (typeof v === "string") return cleanText(v);
   if (typeof v !== "object" || depth >= MAX_DEPTH) return LEFT_OUT;
-  if (Array.isArray(v)) return v.slice(0, MAX_ITEMS).map((x) => cleanTerms(x, skip, depth + 1));
+  if (Array.isArray(v)) return [...v.slice(0, MAX_ITEMS).map((x) => cleanTerms(x, skip, depth + 1)), ...(v.length > MAX_ITEMS ? [LEFT_OUT] : [])];
   const out: Record<string, unknown> = {};
   for (const [name, x] of Object.entries(v).slice(0, MAX_ITEMS)) {
     if (skip.includes(name)) continue;
     const shown = cleanText(name);
     out[shown] = PRIVATE_NAME_RE.test(name) || shown !== name ? LEFT_OUT : cleanTerms(x, skip, depth + 1);
   }
+  if (Object.keys(v).length > MAX_ITEMS) out[LEFT_OUT] = LEFT_OUT;
   return out;
 }

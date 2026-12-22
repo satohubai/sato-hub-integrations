@@ -8,7 +8,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sealEvent } from "../src/x402/record.js";
 import type { PaymentEvent } from "../src/x402/record.js";
+import { fileIntentStore } from "../src/intent/index.js";
 import { SECRET, T0 } from "./kit-fixtures.js";
+import { STORE_KINDS, inTemp, spendKit, spentToday, stubSigner } from "./spend-fixtures.js";
 import { AMOUNT, Chain, countedUsd, countingSigner, kitOn, newKey, paidInput, startSeller } from "./x402-harness.js";
 import type { World } from "./x402-harness.js";
 
@@ -81,6 +83,37 @@ for (const request_id of [undefined, "x402-counted-0001"]) {
     }
   });
 }
+
+test("x402: a payment record that cannot be read counts, unless the intent is read and is no x402 payment", async (t) => {
+  const w = await world(t);
+  const c = await claimed(w);
+  const store = fileIntentStore(join(w.dir, "intents"));
+  const getPayment = async () => { throw new Error("EIO"); };
+  const gets: Record<string, (id: string) => Promise<any>> = {
+    "is gone": async () => undefined,
+    "cannot be read": async () => { throw new Error("EIO"); },
+    "has no payload": async () => ({}),
+  };
+  for (const receipt of ["prepared", "refused", "expired"] as const) {
+    const reset = () => c.put({ taken: true, receipt, lines: [c.claim] }); // each prepare below leaves a receipt
+    // Not known what it was worth, so the total is not known and a further payment is refused.
+    for (const [what, get] of Object.entries(gets)) {
+      reset();
+      const p = await kitOn(w, { intents: { ...store, getPayment, get } }).prepare("x402.prepare", paidInput(w)).catch((e: Error) => e);
+      if (p instanceof Error) assert.match(p.message, /EIO/, `${what}, ${receipt}`);
+      else assert.deepEqual(p.policy.refusals.map((r) => r.rule), ["unknown_verdict"], `${what}, ${receipt}`);
+    }
+    reset();
+    const p = await kitOn(w, { intents: { ...store, getPayment } }).prepare("x402.prepare", paidInput(w));
+    assert.deepEqual(p.policy.refusals.map((r) => [r.rule, r.observed]), [["max_usd_per_day", "120"]], `readable, ${receipt}`);
+  }
+  // An intent that was read and is something else has no payment to count.
+  await inTemp(async (dir) => {
+    const s = STORE_KINDS["file store"]!(dir);
+    await spendKit(s, stubSigner([])).prepare("test.spend_evm_tx", { n: 1 });
+    assert.equal(await spentToday(spendKit({ ...s, intents: { ...s.intents, getPayment } }, stubSigner([]))), 0);
+  });
+});
 
 test("x402: a payment on record is never `not_sent`, `expired` or `prepared` to its request_id when the taken mark is lost", async (t) => {
   const w = await world(t);

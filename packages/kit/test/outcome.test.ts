@@ -9,23 +9,24 @@ import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { bridgeQuote } from "../src/actions/index.js";
+import { bridgeQuote, swapPrepareAction } from "../src/actions/index.js";
 import { hubReceipt } from "../src/actions/_venues.js";
 import { runCli } from "../src/cli/run.js";
 import { loadOrCreateIntentSecret, fileIntentStore } from "../src/intent/index.js";
 import { fileStop, setStop } from "../src/intent/stop-file.js";
 import { createKit } from "../src/kit.js";
 import { createReadOnlyKit } from "../src/read-only-kit.js";
-import { fileReceiptLog } from "../src/receipts/index.js";
+import { cleanTerms } from "../src/outcome/clean.js";
+import { fileReceiptLog, sealReceipt } from "../src/receipts/index.js";
 import { ApprovalRefusedError } from "../src/signers/index.js";
 import type { SatoPolicy } from "../src/spec/index.js";
 import type { ActionOutcome } from "../src/outcome/view.js";
 import type { IntentStore, PrepareAction, Signer } from "../src/types.js";
-import { ctxWith, fakeFetch, fixture } from "./fixtures/actions-harness.js";
+import { ctxWith, fakeClient, fakeFetch, fixture } from "./fixtures/actions-harness.js";
 import { SECRET, T0, descriptor, okSim, policy, rpc, sendAction, tx } from "./kit-fixtures.js";
-import { ACTIONS, STORE_KINDS, SOL_SIG, TX_HASH, TYPED_SIG, capped, inTemp, spendKit, spentToday, stubSigner, thrown } from "./spend-fixtures.js";
+import { ACTIONS, ADDR, STORE_KINDS, SOL_SIG, TX_HASH, TYPED_SIG, capped, inTemp, spendKit, spentToday, stubSigner, thrown } from "./spend-fixtures.js";
 import type { Stores } from "./spend-fixtures.js";
-import { Chain, kitOn, newKey, paidInput, settlement, startSeller } from "./x402-harness.js";
+import { Chain, countingSigner, kitOn, newKey, paidInput, settlement, startSeller } from "./x402-harness.js";
 import type { World } from "./x402-harness.js";
 
 const CHILD = join(dirname(fileURLToPath(import.meta.url)), "outcome-child.js");
@@ -240,7 +241,104 @@ test("outcome: taken with no line and no receipt (a process that stopped) reads 
     await s.intents.consume(intent_id);
     const o = await kit.outcome(intent_id);
     assert.deepEqual([stages(o), o.attempts.on_record, o.policy.at_execute!.decision], [OPEN, 0, "unknown"]);
+    assert.match(o.sent.note, /handed to another app \(proposeIntent\).*Check the chain/, "a hand-off takes it the same way");
   });
+});
+
+test("outcome: a Safe proposal reads as proposed, also when its last receipt was cut from the log", async () => {
+  await inTemp(async (dir) => {
+    const s = files(dir);
+    let posts = 0;
+    const kit = spendKit(s, stubSigner([]), { fetch: (async () => { posts++; return new Response("{}", { status: 201 }); }) as typeof fetch });
+    const { intent_id } = await kit.prepare("test.spend_safe", { n: 1 });
+    const { safe_tx_hash } = await kit.execute({ intent_id });
+    const proposed = (o: ActionOutcome) => {
+      assert.deepEqual(stages(o), ["yes", "unknown", "unknown", "unknown"]);
+      assert.match(o.sent.note, /proposed to the Safe's owners/);
+      assert.match(o.confirmed.note, /Safe's owners executed it/);
+      assert.ok(!JSON.stringify(o).includes("sent it nowhere"));
+    };
+    const whole = await kit.outcome(intent_id);
+    proposed(whole);
+    assert.deepEqual(whole.references, [{ kind: "safe_proposal", id: safe_tx_hash, from: "safe_service" }]);
+
+    const log = join(dir, "receipts.jsonl");
+    const lines = readFileSync(log, "utf8").trimEnd().split("\n");
+    assert.equal(lines.length, 2);
+    writeFileSync(log, `${lines[0]}\n`);
+    const cut = await kit.outcome(intent_id);
+    proposed(cut);
+    assert.deepEqual([cut.references, cut.attempts.last[0]!.result, posts], [[], "done", 1]);
+  });
+});
+
+test("outcome: no sentence says that a signer's result was checked, and a 0.1.1 receipt without a real id proves no send", async () => {
+  await inTemp(async (dir) => {
+    const kit = kitWith(files(dir), stubSigner([]), policy);
+    for (const kind of ["evm_tx", "solana_tx", "typed_data"]) {
+      const { intent_id } = await kit.prepare(`test.spend_${kind}`, { n: 1 });
+      await kit.execute({ intent_id });
+      const o = await kit.outcome(intent_id);
+      assert.deepEqual([o.signed.state, o.signed.note], ["yes", "The signer returned a result."], kind);
+      assert.doesNotMatch(JSON.stringify(o), /was checked/, kind);
+    }
+  });
+  await inTemp(async (dir) => {
+    cpSync(resolve("test/fixtures/store-0.1.1"), dir, { recursive: true });
+    const s = files(dir);
+    const [prepared, executed] = await s.receipts.read();
+    const kit = createKit({ policy, rpc, secret: SECRET, clock: () => T0 + 5_000, actions: [sendAction], signer: stubSigner([]), ...s, simulate: async () => okSim });
+    const real = await kit.outcome(executed!.intent_id);
+    assert.deepEqual([real.signed.note, real.sent.state], ["The signer returned a result.", "yes"]);
+    assert.match(real.sent.note, /gave back a transaction id/);
+    // 0.1.1 wrote down whatever its signer returned, as it was.
+    const { hash: _h, seq: _s, prev_hash: _p, schema: _k, ...draft } = executed!;
+    for (const tx_hash of ["queued", null]) {
+      writeFileSync(join(dir, "receipts.jsonl"), `${[prepared, sealReceipt({ ...draft, tx_hash }, prepared!)].map((r) => JSON.stringify(r)).join("\n")}\n`);
+      const o = await kit.outcome(executed!.intent_id);
+      assert.deepEqual([stages(o), o.references], [["yes", "unknown", "unknown", "unknown"], []], String(tx_hash));
+      assert.match(o.sent.note, /no transaction id/);
+    }
+  });
+});
+
+test("outcome: a line lost earlier in the log leaves later intents readable; one lost among an intent's own does not", async () => {
+  await inTemp(async (dir) => {
+    const s = files(dir);
+    const kit = kitWith(s, stubSigner([]), policy);
+    const ids: string[] = [];
+    for (const n of [1, 2, 3]) ids.push((await kit.prepare("test.spend_evm_tx", { n })).intent_id);
+    await kit.execute({ intent_id: ids[1]! });
+    const log = join(dir, "receipts.jsonl");
+    const lines = readFileSync(log, "utf8").trimEnd().split("\n");
+    const keep = (...at: number[]) => writeFileSync(log, `${at.map((i) => lines[i]).join("\n")}\n`);
+    const broken = async (id: string) => (await kit.outcome(id)).not_known.some((x) => /log is broken after this intent was prepared/.test(x));
+
+    keep(1, 2, 3); // the first intent's only receipt is gone
+    assert.deepEqual([await broken(ids[1]!), await broken(ids[2]!), stages(await kit.outcome(ids[2]!))], [false, false, NONE]);
+    const { intent_id: later } = await kit.prepare("test.spend_evm_tx", { n: 4 });
+    assert.deepEqual([await broken(later), stages(await kit.outcome(later))], [false, NONE]);
+
+    keep(0, 1, 3); // a line between the second intent's two
+    assert.deepEqual([await broken(ids[0]!), await broken(ids[1]!)], [true, true]);
+    assert.deepEqual(stages(await kit.outcome(ids[0]!)), OPEN);
+    const swapped = lines.slice(0, 3).map((l) => JSON.parse(l));
+    writeFileSync(log, `${JSON.stringify(swapped[0])}\n${JSON.stringify({ ...swapped[1], prev_hash: `sha256:${"0".repeat(64)}` })}\n`);
+    assert.equal(await broken(ids[0]!), true, "a line that does not follow the one before it");
+  });
+});
+
+test("outcome: what is over a limit or has a private name is marked, never dropped in silence", () => {
+  const many = Array.from({ length: 41 }, (_, i) => i);
+  assert.deepEqual((cleanTerms(many) as unknown[]).slice(-2), [39, "[left out]"]);
+  assert.deepEqual(cleanTerms(many.slice(1)), many.slice(1));
+  const wide = Object.fromEntries(many.map((i) => [`f${i}`, i]));
+  assert.deepEqual(Object.entries(cleanTerms(wide) as object).slice(-2), [["f39", 39], ["[left out]", "[left out]"]]);
+  assert.ok(!("[left out]" in (cleanTerms({ f0: 0 }) as object)));
+  for (const name of ["pass", "db_pass", "userPassword", "cred", "aws_creds", "jwt", "otp", "otp_value"]) {
+    assert.deepEqual(cleanTerms({ [name]: "abc" }), { [name]: "[left out]" }, name);
+  }
+  for (const name of ["passport_id", "credit", "hotPrice", "token", "amount"]) assert.deepEqual(cleanTerms({ [name]: "abc" }), { [name]: "abc" }, name);
 });
 
 test("outcome: an intent file edited after it was made is not shown", async () => {
@@ -398,12 +496,82 @@ test("outcome: an x402 payment keeps its four facts, and nothing of the authoriz
   assert.ok(!elsewhere.includes(text), "a seller's words are only under unchecked_text");
 });
 
+test("outcome: an x402 payment that was never sent says so, and not that the seller answered", async (t) => {
+  const never = async (o: ActionOutcome, want: string[]) => {
+    assert.deepEqual(stages(o), want);
+    assert.equal(o.delivered.note, "Nothing was sent to the seller, so nothing could arrive.");
+    assert.doesNotMatch(JSON.stringify(o), /seller answered/);
+  };
+  const a = await world(t);
+  const failing = kitOn(a, { signer: countingSigner(a.key, a.asked, async () => { throw new Error("the signer went away"); }) });
+  const { intent_id: first } = await failing.prepare("x402.prepare", paidInput(a));
+  await thrown(failing.execute({ intent_id: first }));
+  await never(await failing.outcome(first), ["unknown", "no", "unknown", "no"]);
+
+  const b = await world(t);
+  let on = false;
+  const stop = async () => (on ? { stopped: true as const, reason: "owner" as const } : { stopped: false as const });
+  const held = kitOn(b, { stop, signer: countingSigner(b.key, b.asked, async (sign) => { const x = await sign(); on = true; return x; }) });
+  const { intent_id: second } = await held.prepare("x402.prepare", paidInput(b));
+  await thrown(held.execute({ intent_id: second }));
+  assert.equal(b.asked.length, 1);
+  await never(await held.outcome(second), ["yes", "no", "unknown", "no"]);
+  assert.deepEqual([a.seller.paid.length, b.seller.paid.length], [0, 0]);
+});
+
+test("outcome: an authorization that only shows as used is not confirmed: a cancellation looks the same", async (t) => {
+  for (const delivers of [true, false]) {
+    const w = await world(t);
+    w.seller.answer = (call, res) => {
+      w.chain.used.add(call.auth.nonce.toLowerCase());
+      if (delivers) w.seller.deliver(res, null);
+      else { res.writeHead(500); res.end(); }
+    };
+    const kit = kitOn(w);
+    const { intent_id } = await kit.prepare("x402.prepare", paidInput(w));
+    await kit.execute({ intent_id });
+    const paid = await kit.payment(intent_id);
+    assert.deepEqual([paid.settled, paid.chain.settled_tx], ["yes", null]);
+    const o = await kit.outcome(intent_id);
+    const arrived = delivers ? "yes" : "no";
+    assert.deepEqual([stages(o), o.confirmed.at, o.references], [["yes", "yes", "unknown", arrived], null, []]);
+    assert.match(o.confirmed.note, /no transaction was checked. A cancellation by the paying account would look the same/);
+    assert.ok(o.not_known.some((x) => x.startsWith("confirmed: ") && /cancellation/.test(x)));
+    const line = readFileSync(stepsFile(w.dir, intent_id), "utf8");
+    assert.equal(line.includes('"settled"'), false, "the line does not say that it settled");
+
+    // Without the intent only the receipt and the line are left, and the receipt names no transaction.
+    rmSync(join(w.dir, "intents", `${intent_id}.consumed.json`));
+    const bare = await kit.outcome(intent_id);
+    assert.deepEqual(stages(bare), ["yes", delivers ? "yes" : "unknown", "unknown", "unknown"]);
+    assert.doesNotMatch(JSON.stringify(bare), /payment was made/);
+  }
+});
+
+test("outcome: a paid path does not come out through a seller's bare name for its resource", async (t) => {
+  const w = await world(t);
+  const kit = kitOn(w);
+  // Words only, so no pattern would notice them.
+  for (const [i, resource] of ["/v1/report/abc", "api.host/paid/x", "/v1/a.c+(b", "p"].entries()) {
+    w.seller.doc = { resource: { url: resource, description: "d", mimeType: "application/json" } };
+    const path = `/private/room/${"ab".repeat(i + 1)}`;
+    const { intent_id } = await kit.prepare("x402.prepare", paidInput(w, path));
+    const out = await kit.outcome(intent_id);
+    assert.match(out.asked!.summary!, /\[left out\]/);
+    for (const v of [path, "/private", ...(resource.length > 1 ? [resource] : [])]) assert.ok(!JSON.stringify(out).includes(v), v);
+    assert.equal(out.asked!.seller, w.seller.url);
+    if (resource.length > 1) assert.match(out.asked!.summary!, /^Pay 60000000 base units of 0x\w{40} on eip155:84532 to 0x\w{40} for \[left out\] \(x402 v2/);
+  }
+});
+
 test("outcome: research mode, modules without a grant and unknown ids are refused", async () => {
   await inTemp(async (dir) => {
     const s = files(dir);
     const kit = kitWith(s, stubSigner([]));
     const { intent_id } = await kit.prepare("test.spend_evm_tx", { n: 1 });
     await assert.rejects(createReadOnlyKit({ policy, rpc, actions: [] }).outcome(intent_id), /only reads/);
+    const noGrant = createKit({ policy: capped, rpc, secret: SECRET, clock: () => T0, actions: [], modules: ["research"], ...s });
+    await assert.rejects(noGrant.outcome(intent_id), /modules prepare and send nothing/);
     await assert.rejects(kit.outcome(`si_${"A".repeat(43)}`), /unknown intent_id/);
     await assert.rejects(kit.outcome("../receipts"), /not an intent_id/);
   });
@@ -443,4 +611,27 @@ test("outcome: Sato Hub's receipt id is kept from its own link only, and only fo
   const quoted = { ...fixture("sato-bridge-recommend.base-arbitrum.json"), receipt_url: body.receipt_url };
   const f = fakeFetch([{ match: (u) => u.startsWith("https://satohub.ai/"), body: quoted }, { match: (u) => u.startsWith("https://li.quest/"), body: fixture("lifi-quote.bridge.base-arbitrum.json") }]);
   assert.ok(!JSON.stringify(await bridgeQuote(input, ctxWith({ fetch: f.fetch }))).includes("hub_receipt_id"), "a quote has none");
+});
+
+test("outcome: a swap built by Sato Hub shows the Hub's receipt id beside the transaction, and an approval shows none", async () => {
+  const body = fixture("sato-swap-build-tx.base.json");
+  const id = String(body.route_id);
+  const f = fakeFetch([
+    { match: (u) => u.startsWith("https://satohub.ai/"), body: { ...body, receipt_url: `https://satohub.ai/swap/receipts/${id}` } },
+    { match: (u) => u.startsWith("https://li.quest/"), body: fixture("lifi-quote.base.json") },
+  ]);
+  for (const [allowance, want] of [[10n ** 30n, [["evm_transaction", TX_HASH, "signer"], ["hub_receipt", id, "hub"]]], [0n, [["evm_transaction", TX_HASH, "signer"]]]] as const) {
+    await inTemp(async (dir) => {
+      const { client } = fakeClient({ readContract: async () => allowance });
+      const kit = createKit({
+        policy, rpc: () => client, secret: SECRET, clock: () => T0, actions: [swapPrepareAction()], signer: stubSigner([]),
+        ...files(dir), fetch: f.fetch, simulate: async () => okSim,
+      });
+      const { intent_id } = await kit.prepare("swap.prepare", { chain: "base", sell_token: body.token_in, buy_token: body.token_out, sell_amount: "10000000", slippage_bps: 50, taker: ADDR });
+      await kit.execute({ intent_id });
+      const o = await kit.outcome(intent_id);
+      assert.deepEqual(o.references.map((r) => [r.kind, r.id, r.from]), want);
+      assert.equal("hub_receipt_id" in (o.asked!.terms as object), false, "it is shown once, under references");
+    });
+  }
 });
