@@ -190,6 +190,8 @@ What the total counts, and what it does not:
   such an intent only from the UTC day it was prepared to the UTC day it expires. So a send that
   another process has held at the signer past midnight after its expiry is missing from the total here
   until its receipt is written.
+- **A custom store without `consumed` can overspend.** Two kits on it do not count what the other has
+  at the signer, so together they can pass the cap.
 - **A missing or edited intent file makes the total unknown,** and a set `max_usd_per_day` then
   refuses (`unknown_verdict`). Do not prune `.sato/intents` for the current UTC day.
 - **The total does not verify the receipt chain.** It reads the receipts as they stand. Someone who

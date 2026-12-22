@@ -184,8 +184,8 @@ export interface IntentStore {
    * OPTIONAL (additive). True once consume() has taken this intent. The kit
    * counts a consumed intent with no outcome receipt yet (at the signer, or its
    * process stopped there) toward the daily USD total, from the UTC day it was
-   * prepared to the UTC day it expires. Without it, only intents in flight in
-   * this process are counted that way.
+   * prepared to the UTC day it expires. Without it, only intents
+   * this kit object has in flight are counted that way.
    */
   consumed?(intent_id: string): Promise<boolean>;
   /**

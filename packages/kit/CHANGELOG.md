@@ -23,11 +23,13 @@
     signer asks the RPC first: `viemLocalSigner` (`eth_chainId`) and `solanaLocalSigner`
     (`getGenesisHash`). `owsSigner` and `cdpSigner` ask nothing first, so there an unreachable RPC
     stays counted, as does any RPC failure after `viemLocalSigner`'s first check. Signer authors may
-    throw it only when nothing was signed or sent;
+    throw it only when nothing was signed or sent. `cdpSigner`, and `owsSigner` for typed data, hand
+    on the error of the account object the host gave them: if that account claims `notSent: true`,
+    the kit takes it as proof and stops counting the send;
   - the message of any error thrown before or by the signer call, and of a simulation that throws, is
-    redacted the same way. An error whose message hides nothing is passed on unchanged; otherwise it
-    is a `SignerNotSentError` with the original as `cause`. The kit's own lock errors keep the lock
-    file's path;
+    redacted the same way. Only a proven non-send becomes a `SignerNotSentError` (the original is its
+    `cause`), or is passed on unchanged when its message hides nothing. An uncertain send is always an
+    `UncertainSendError`. The kit's own lock errors keep the lock file's path;
   - new exports: `UncertainSendError`, `SentNotRecordedError`, `sendErrorDetails`,
     `SignerNotSentError`, `isProvenNotSent`.
 - **A sent payload whose receipt cannot be written says so.** `execute` throws
