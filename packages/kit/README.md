@@ -34,7 +34,7 @@ npm install @satohub/kit viem
 npx -y @satohub/kit@0.1 --help
 ```
 
-Node 20 or later. `viem` is a peer; every framework SDK below is an optional peer, installed only
+Node 20 or later. `viem` 2.40.0 or later is a peer; every framework SDK below is an optional peer, installed only
 if you use its subpath.
 
 ## Honest limits
@@ -68,6 +68,15 @@ if you use its subpath.
   - An answer whose `refusals` is not an array, such as a promise, makes the call throw. That call signs
     nothing. If it was asking again for a payment made earlier, that payment may already be out: the error
     says where it stands.
+  - The kit keeps a refusal's `rule`, `limit`, `observed` and `message`, takes URLs and keys out of the last
+    three, and drops every other field, because the model reads them.
+- **The policy is the live object you gave `createKit`, not a copy.** Every check reads it anew, so a change
+  made to it counts from the next check on. Your `evaluate` gets that same object and must not change it:
+  the change would stay, and every later check would go by it. The `policy_digest` on receipts stays that of
+  the policy as it was at `createKit`.
+- **A policy you build yourself needs every field.** `null` is how a cap says "none". The kit's own check
+  refuses a cap, list or lifetime it reads that is missing or malformed, and names the field.
+  `parsePolicyFile` fills in the defaults.
 - **What the mainnet refusal at `execute` reads.** Unless the policy's `network` is `mainnet`,
   `execute` refuses a payload for a mainnet (`network_mainnet_not_enabled`), signs nothing and leaves
   the intent unused. It reads the payload: the chain name and chain id of a transaction, and for typed

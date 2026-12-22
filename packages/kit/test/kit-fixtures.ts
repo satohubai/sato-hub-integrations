@@ -49,6 +49,22 @@ export function fakeEvaluator(calls: string[], extra: { refuseAll?: boolean } = 
   };
 }
 
+/** What reaches the process as an unhandled rejection while `run` runs and shortly after it. Node ends a process on one. */
+export async function unhandled(run: () => Promise<unknown>): Promise<unknown[]> {
+  const seen: unknown[] = [];
+  const note = (e: unknown) => { seen.push(e); };
+  const others = process.listeners("unhandledRejection"); // the test runner's own would report it outside the test
+  process.removeAllListeners("unhandledRejection").on("unhandledRejection", note);
+  try {
+    await run();
+    for (let i = 0; i < 5; i++) await new Promise((done) => setImmediate(done));
+  } finally {
+    process.removeListener("unhandledRejection", note);
+    for (const l of others) process.on("unhandledRejection", l);
+  }
+  return seen;
+}
+
 export function fakeSigner(sent: UnsignedEvmTx[], fail = false): Signer {
   return {
     kind: "viem-local",

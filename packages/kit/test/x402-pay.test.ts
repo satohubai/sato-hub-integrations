@@ -30,7 +30,7 @@ import type { StopState } from "../src/stop.js";
 import type { IntentStore, Kit } from "../src/types.js";
 import { paymentState, provesUnused } from "../src/x402/record.js";
 import type { PaymentState, StoredPayment } from "../src/x402/record.js";
-import { T0 } from "./kit-fixtures.js";
+import { T0, unhandled } from "./kit-fixtures.js";
 import { builder } from "./outside-fixtures.js";
 import { thrown } from "./spend-fixtures.js";
 import { AMOUNT, Chain, DOMAIN, PAYEE, TYPES, USDC, addressOf, countedUsd, countingSigner, kitOn, newKey, paidInput, pays, settlement, startSeller } from "./x402-harness.js";
@@ -969,6 +969,7 @@ const NO_LIST = "the policy check (`evaluate`) did not return { ok, refusals } w
 const outage = new Error("rules service down at https://rules.example/v1?key=abc");
 const NO_ANSWER: Array<[string, () => unknown, string]> = [
   ["is async", async () => ({ ok: true, refusals: [] }), NO_LIST],
+  ["is async and rejects", async () => { throw outage; }, NO_LIST],
   ["returns nothing", () => undefined, NO_LIST],
   ["throws", () => { throw outage; }, "rules service down at [url removed]"],
 ];
@@ -983,7 +984,8 @@ for (const [what, answer, says] of NO_ANSWER) {
         ({ intent_id: id } = await prep(kitOn(w), w));
         assert.equal((await thrown<PayError>(kitOn(w).execute({ intent_id: id })) as PayError).send_state, "uncertain");
       }
-      const e = await thrown(kitOn(w, { evaluate: answer as never }).payment(id, { ask_again: true }));
+      let e = new Error("not run");
+      assert.deepEqual(await unhandled(async () => { e = await thrown(kitOn(w, { evaluate: answer as never }).payment(id, { ask_again: true })); }), []);
       assert.equal(e.message, notAsked(id, `the policy check gave no answer (${says})`, `Until the policy check gives an answer, the kit does not ask again. ${next}`));
       assert.match(e.message, /Do not pay again/);
       if (what === "throws") assert.equal(e.cause, outage);
@@ -1540,6 +1542,19 @@ const PAYMENT_DOORS: Record<string, (kit: Kit) => Promise<{ payment: (args: obje
 };
 
 for (const [door, open] of Object.entries(PAYMENT_DOORS)) {
+  test(`x402: the refusals the payment tool (${door}) gives the model hold no address or key of the policy check`, async (t) => {
+    const w = await world(t);
+    const id = await settledOnly(w, kitOn(w));
+    const key = "ab".repeat(32);
+    const evaluate = () => ({ ok: false, refusals: [{ ...OVER, message: `rules at https://rules.example/v1?key=abc said no to ${key}`, asked: `https://rules.example/${key}` }] });
+    const d = await open(kitOn(w, { evaluate: evaluate as never }));
+    t.after(() => d.close());
+    const r = await d.payment({ intent_id: id, ask_again: true });
+    assert.equal(r.ok, false);
+    assert.deepEqual((r.error as { refusals?: unknown }).refusals, [{ ...OVER, message: "rules at [url removed] said no to [hex removed]" }]);
+    assert.ok(!JSON.stringify(r).includes("rules.example") && !JSON.stringify(r).includes(key));
+  });
+
   test(`x402: the payment tool (${door}) says where a payment stands, and asks again only for a settled one`, async (t) => {
     const w = await world(t);
     w.seller.answer = (_c, res) => { res.writeHead(503); res.end(); };

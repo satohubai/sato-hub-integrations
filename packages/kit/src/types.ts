@@ -221,6 +221,12 @@ export type PreflightResult = { ok: boolean; refusals: Refusal[] };
  * names no rule. For an x402 payment and typed data the kit sets
  * `simulation_required` and `simulation_failed` aside, so there `ok: false` with
  * only those is allowed. To refuse one, list a refusal under another rule.
+ *
+ * `policy` is the live object given to `createKit`, not a copy: do not change
+ * it. A change stays, and every later check goes by it. `facts` is a copy.
+ *
+ * The kit keeps `rule`, `limit`, `observed` and `message` of a refusal and no
+ * other field. URLs and keys are taken out of the last three.
  */
 export type EvaluatePreflight = (policy: SatoPolicy, facts: PreflightFacts) => PreflightResult;
 
@@ -455,6 +461,12 @@ export type PrepareAction<I = unknown> = {
 export type AnyAction = ReadAction<any, any> | PrepareAction<any>;
 
 export type CreateKitOptions = {
+  /**
+   * Kept as the live object, not copied: each check reads it anew, so a change
+   * made later counts from the next check. Every field must be there. The kit's
+   * own check refuses one it reads that is missing or malformed; null is how a cap
+   * says "none". `parsePolicyFile` fills in the defaults.
+   */
   policy: SatoPolicy;
   /** HMAC secret binding intent ids. */
   secret: Uint8Array;

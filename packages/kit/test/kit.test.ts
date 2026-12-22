@@ -6,7 +6,7 @@ import { memoryReceiptLog } from "../src/receipts/index.js";
 import { evaluatePreflight } from "../src/policy/index.js";
 import type { EvaluatePreflight, IntentRecord, IntentStore, PrepareAction } from "../src/types.js";
 import type { SatoPolicy, UnsignedEvmTx, UnsignedPayload } from "../src/spec/index.js";
-import { SECRET, T0, fakeEvaluator, fakeSigner, okSim, policy, readAction, rpc, sendAction } from "./kit-fixtures.js";
+import { SECRET, T0, fakeEvaluator, fakeSigner, okSim, policy, readAction, rpc, sendAction, unhandled } from "./kit-fixtures.js";
 
 function setup(o: { refuseAll?: boolean; noSim?: boolean; store?: IntentStore } = {}) {
   const calls: string[] = [];
@@ -171,6 +171,106 @@ for (const [what, answer] of NO_VERDICT) {
     assert.equal((await kit.execute({ intent_id: p.intent_id })).status, "executed");
   });
 }
+
+const OUTAGE = new Error("rules service down at https://rules.example/v1?key=abc");
+const later = async () => { await new Promise((done) => setImmediate(done)); throw OUTAGE; };
+const REJECTS: Array<[string, () => unknown]> = [
+  ["is async and rejects at once", async () => { throw OUTAGE; }],
+  ["is async and rejects later", later],
+  ["gives its list as a promise that rejects", () => ({ ok: true, refusals: later() })],
+  ["lists a promise that rejects", () => ({ ok: true, refusals: [later()] })],
+  ["gives ok as a promise that rejects", () => ({ ok: later(), refusals: [] })],
+];
+for (const [what, answer] of REJECTS) {
+  test(`an evaluator that ${what} allows nothing and leaves no unhandled rejection, at prepare and at execute`, async () => {
+    const { kit, now, sent } = answering(YES);
+    const p = await kit.prepare("test.send", { amount: "5" });
+    now.answer = undefined;
+    const seen = await unhandled(async () => {
+      now.answer = answer();
+      const second = await kit.prepare("test.send", { amount: "5" }).then((i) => i.policy.ok, () => false);
+      assert.equal(second, false);
+      now.answer = answer();
+      await assert.rejects(kit.execute({ intent_id: p.intent_id }));
+    });
+    assert.deepEqual([seen, sent.length], [[], 0]);
+    now.answer = YES;
+    assert.equal((await kit.execute({ intent_id: p.intent_id })).status, "executed");
+  });
+}
+
+test("an evaluator that throws allows nothing, at prepare and at execute", async () => {
+  let down = false;
+  const sent: UnsignedEvmTx[] = [];
+  const receipts = memoryReceiptLog();
+  const kit = createKit({ policy, rpc, secret: SECRET, clock: () => T0, actions: [sendAction], signer: fakeSigner(sent), receipts,
+    evaluate: () => { if (down) throw OUTAGE; return { ok: true, refusals: [] }; }, simulate: async () => okSim });
+  const p = await kit.prepare("test.send", { amount: "5" });
+  down = true;
+  const same = (e: unknown) => e === OUTAGE;
+  await assert.rejects(kit.prepare("test.send", { amount: "5" }), same);
+  await assert.rejects(kit.execute({ intent_id: p.intent_id }), same);
+  assert.deepEqual([sent.length, (await receipts.read()).map((r) => r.status)], [0, ["prepared"]]);
+  down = false;
+  assert.equal((await kit.execute({ intent_id: p.intent_id })).status, "executed");
+});
+
+test("the texts of an evaluator's refusal are cleaned; its rule, addresses and amounts are not changed", async () => {
+  const KEY = `0x${"ab".repeat(32)}`;
+  const HUGE = (2n ** 256n - 1n).toString(); // 78 digits, the longest amount the kit reads
+  const MORE = "9".repeat(78);
+  const TOKEN = "base-sepolia:0x000000000000000000000000000000000000dEaD";
+  const RULE = "my_rule https://rules.example/v1?key=abc";
+  const { kit, now } = answering(YES);
+  const allowed = await kit.prepare("test.send", { amount: "5" });
+  now.answer = { ok: false, refusals: [
+    { rule: RULE, limit: "https://rules.example/v1?key=abc", observed: KEY, message: `asked https://rules.example/v1?key=abc with ${KEY}`, cause: OUTAGE, note: KEY },
+    { rule: "max_per_trade", limit: HUGE, observed: MORE, message: `${MORE} of ${TOKEN} is over ${HUGE}` },
+    { rule: "token_allowlist", limit: `${TOKEN},${TOKEN}`, observed: TOKEN, message: `Token ${TOKEN} is not in allow_tokens.` },
+  ] };
+  const refusals = [
+    { rule: RULE, limit: "[url removed]", observed: "[hex removed]", message: "asked [url removed] with [hex removed]" },
+    { rule: "max_per_trade", limit: HUGE, observed: MORE, message: `${MORE} of ${TOKEN} is over ${HUGE}` },
+    { rule: "token_allowlist", limit: `${TOKEN},${TOKEN}`, observed: TOKEN, message: `Token ${TOKEN} is not in allow_tokens.` },
+  ];
+  assert.deepEqual((await kit.prepare("test.send", { amount: "5" })).policy, { ok: false, refusals });
+  await assert.rejects(kit.execute({ intent_id: allowed.intent_id }), (e: Error & { refusals?: unknown }) => {
+    assert.deepEqual(e.refusals, refusals);
+    return true;
+  });
+});
+
+test("the kit's own simulation refusal is cleaned too, for a simulator that quotes its RPC", async () => {
+  const kit = createKit({ policy, rpc, secret: SECRET, clock: () => T0, actions: [sendAction], evaluate: () => ({ ok: true, refusals: [] }),
+    simulate: async () => ({ ...okSim, ok: false, error: "no answer from https://rpc.example/v2/madeUpKey" }) });
+  assert.deepEqual((await kit.prepare("test.send", { amount: "5" })).policy.refusals,
+    [{ rule: "simulation_failed", limit: "ok", observed: "no answer from [url removed]", message: "Simulation failed: no answer from [url removed]." }]);
+});
+
+test("a policy with a field missing is refused at prepare by its name, and at execute when it goes missing later", async () => {
+  for (const field of ["max_usd_per_trade", "max_usd_per_day", "max_slippage_bps", "intent_ttl_s", "allow_chains", "allow_tokens"] as const) {
+    const live = { ...policy } as Record<string, unknown>;
+    const sent: UnsignedEvmTx[] = [];
+    const kit = createKit({ policy: live as unknown as SatoPolicy, rpc, secret: SECRET, clock: () => T0, actions: [sending({ usd_value: 60 })], signer: fakeSigner(sent), simulate: async () => okSim });
+    const p = await kit.prepare("test.send", { amount: "5" });
+    assert.equal(p.policy.ok, true);
+    delete live[field];
+    const named = new RegExp(`unknown_verdict \\(limit ${field} must be .*, observed missing\\)`);
+    await assert.rejects(kit.execute({ intent_id: p.intent_id }), named);
+    // Without a lifetime there is no intent to give back, so prepare throws the refusal.
+    if (field === "intent_ttl_s") await assert.rejects(kit.prepare("test.send", { amount: "5" }), named);
+    else await assert.rejects(kit.execute({ intent_id: (await kit.prepare("test.send", { amount: "5" })).intent_id }), named);
+    assert.equal(sent.length, 0);
+  }
+});
+
+test("a payload for BNB Chain under an allow_chains that is no list is refused by name", async () => {
+  const unsigned: UnsignedPayload = { kind: "evm_tx", chain: "bnb", chain_id: 56, from: null, to: "0x000000000000000000000000000000000000dEaD", data: "0x", value: "1" };
+  const kit = createKit({ policy: { ...policy, allow_chains: undefined } as unknown as SatoPolicy, rpc, secret: SECRET, clock: () => T0, actions: [sending({ unsigned })],
+    evaluate: () => ({ ok: true, refusals: [] }), simulate: async () => okSim });
+  const p = await kit.prepare("test.send", { amount: "5" });
+  assert.deepEqual([p.policy.ok, p.policy.refusals.map((r) => [r.rule, r.limit])], [false, [["chain_allowlist", "allow_chains must be a list"]]]);
+});
 
 const UNNAMED = { rule: "unknown_verdict", limit: "allowed", observed: "a refusal that names no rule", message: "The policy check listed a refusal that names no rule. The policy's unknown_verdict setting does not change that." };
 const LIMIT = { rule: "max_usd_per_trade", limit: "0", observed: "1", message: "Trade over the per-trade limit." };

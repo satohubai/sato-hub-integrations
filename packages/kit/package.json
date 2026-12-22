@@ -123,7 +123,7 @@
     "@openai/agents": ">=0.18",
     "@x402/fetch": "*",
     "ai": "^7",
-    "viem": "^2"
+    "viem": "^2.40.0"
   },
   "peerDependenciesMeta": {
     "@x402/fetch": {

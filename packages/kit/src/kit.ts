@@ -28,7 +28,7 @@
 // Chosen modules (`modules`) are held here, where an action runs: at lookup for
 // read, prepare, describe and search, and again at execute for the action the
 // intent names, so an intent prepared by a wider kit is refused too.
-import { canonicalJson, isIntentId, isPolicyRuleId, parseExecuteRequest, receiptHashInput } from "./spec/index.js";
+import { BASE_UNITS_RE, canonicalJson, isIntentId, isPolicyRuleId, parseExecuteRequest, receiptHashInput } from "./spec/index.js";
 import type {
   FeeDisclosure,
   PolicyNetwork,
@@ -78,7 +78,7 @@ import {
   assertEvmAccount, assertReadableTransaction, assertSolanaAccount, assertTypedDataSigner,
   evmHash, lookupFields, rpcSignature, sentSignature, signedTransaction, typedDataSignature,
 } from "./signers/match.js";
-import { SentNotRecordedError, UncertainSendError, publicMessage, readableParts, storeMessage, withReadable } from "./send-errors.js";
+import { SentNotRecordedError, UncertainSendError, publicMessage, readableParts, redactText, storeMessage, withReadable } from "./send-errors.js";
 import type { SendReference } from "./send-errors.js";
 import { computeIntentId, newNonce, paramsDigest, randomIntentSecret, sha256Hex, verifyIntentId } from "./intent/hmac.js";
 import { newCall, readSteps, sealStep, stepOf } from "./outcome/steps.js";
@@ -140,8 +140,12 @@ function refusal(rule: Refusal["rule"], limit: string, observed: string, message
 }
 
 /**
- * One entry of the evaluator's list, read once into a plain copy whose four
- * fields are text. An entry that names no rule still counts as a refusal.
+ * One entry of the evaluator's list, read once into a plain copy of its four
+ * fields. An entry that names no rule still counts as a refusal. The doors hand
+ * a refusal to the model as it is, so its texts are cleaned like an error's, and
+ * any other field, which nothing here cleans, is left out. The rule stays as
+ * given: the kit and its readers go by it. A plain amount stays too: a long one
+ * would pass for hex.
  */
 function readRefusal(entry: unknown): Refusal {
   const { rule, limit, observed, message } = (entry ?? {}) as Record<string, unknown>;
@@ -150,7 +154,10 @@ function readRefusal(entry: unknown): Refusal {
       "The policy check listed a refusal that names no rule. The policy's unknown_verdict setting does not change that.");
   }
   const text = (v: unknown) => (typeof v === "string" ? v : v === undefined || v === null ? "not given" : String(v));
-  return { ...entry, ...refusal(rule as Refusal["rule"], text(limit), text(observed), text(message)) };
+  const [most, seen] = [text(limit), text(observed)];
+  const amounts = [most, seen].filter((v) => BASE_UNITS_RE.test(v));
+  const clean = (v: string) => redactText(v, amounts);
+  return refusal(rule as Refusal["rule"], clean(most), clean(seen), clean(text(message)));
 }
 
 export function createKit(opts: KitOptions): Kit {
@@ -381,10 +388,13 @@ export function createKit(opts: KitOptions): Kit {
     const answer = evaluate(policy, structuredClone({ ...facts, usd_spent_today, simulation, ttl_s }));
     // The answer is read once, here: one that reads differently a second time must not get past the checks below.
     const { ok, refusals: given } = (answer ?? {}) as Partial<ReturnType<EvaluatePreflight>>;
-    // Not a list of refusals (a promise, a Set): no verdict to act on, and a copy of it could come out empty.
-    if (!Array.isArray(given)) throw new TypeError("the policy check (`evaluate`) did not return { ok, refusals } with an array of refusals, and it cannot be async. Without that, nothing is allowed");
     // The spread makes a gap in the list an entry too; a filter would skip it.
-    const listed = [...given].map(readRefusal);
+    const entries: unknown[] | null = Array.isArray(given) ? [...given] : null;
+    // A promise among them is not awaited. Left alone, one that rejects ends the process, and Node prints its raw error.
+    for (const part of [answer, ok, given, ...(entries ?? [])]) Promise.resolve(part).catch(() => {});
+    // Not a list of refusals (a promise, a Set): no verdict to act on, and a copy of it could come out empty.
+    if (!entries) throw new TypeError("the policy check (`evaluate`) did not return { ok, refusals } with an array of refusals, and it cannot be async. Without that, nothing is allowed");
+    const listed = entries.map(readRefusal);
     // Decided before the filter below: a refusal by those rules alone does have a reason.
     const noReason = ok !== true && listed.length === 0;
     // simulation_required applies to EVM transactions; an x402 payment is a signed
@@ -403,7 +413,8 @@ export function createKit(opts: KitOptions): Kit {
       if (!simulation && !refusals.some((r) => r.rule === "simulation_required")) {
         refusals.push(refusal("simulation_required", "simulated", "not simulated", `The transaction was not simulated${simError ? `: ${simError}` : ""}.`));
       } else if (simulation && !simulation.ok && !refusals.some((r) => r.rule === "simulation_failed")) {
-        refusals.push(refusal("simulation_failed", "ok", simulation.error ?? "unknown", `Simulation failed: ${simulation.error ?? "unknown"}.`));
+        const why = redactText(simulation.error ?? "unknown"); // a simulator of the host's own can quote its RPC
+        refusals.push(refusal("simulation_failed", "ok", why, `Simulation failed: ${why}.`));
       }
     }
     // BNB Chain is constant too, and read from the payload: the evaluator only sees the chain the action
@@ -558,6 +569,10 @@ export function createKit(opts: KitOptions): Kit {
       const ttl_s = policy.intent_ttl_s;
       const facts = bindableFacts(built.facts);
       const verdict = judge(unsigned, facts, simulation, simError, await usdSpentToday(), ttl_s);
+      // Without an end there is no intent to store the refusal in: a policy whose intent_ttl_s is missing.
+      if (!verdict.ok && !Number.isFinite(ttl_s * 1000)) {
+        throw Object.assign(new Error(`action "${id}" was refused at prepare: ${refusalList(verdict.refusals)}. Nothing was stored or signed`), { refusals: verdict.refusals });
+      }
       const summary = kind === "typed_data" && !built.summary.includes(TYPED_DATA_NO_SIMULATION_REASON)
         ? `${built.summary} ${TYPED_DATA_NO_SIMULATION_REASON}`
         : built.summary;
@@ -765,9 +780,10 @@ export function createKit(opts: KitOptions): Kit {
 
   /** The refusal of a payload for a mainnet when the policy network is not mainnet, or null. */
   function policyNetworkRefusal(b: BoundIntent): Refusal | null {
-    if (policy.network === "mainnet" || payloadNetwork(b.unsigned) !== "mainnet") return null;
-    return refusal("network_mainnet_not_enabled", policy.network, "mainnet",
-      `The payload is for a mainnet, or does not name a test chain, and the policy network is ${policy.network}.`);
+    const { network } = policy; // read once: it can be a getter
+    if (network === "mainnet" || payloadNetwork(b.unsigned) !== "mainnet") return null;
+    return refusal("network_mainnet_not_enabled", network, "mainnet",
+      `The payload is for a mainnet, or does not name a test chain, and the policy network is ${network}.`);
   }
 
   /** Refuses such a payload at execute, before anything is signed. */

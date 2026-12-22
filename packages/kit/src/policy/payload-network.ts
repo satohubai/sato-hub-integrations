@@ -84,6 +84,7 @@ export function bnbPayloadRefusal(policy: Pick<SatoPolicy, "allow_chains">, repo
   if (!names.some(isBnbName) && !ids.some((id) => chainId(id) === BNB_ID)) return null;
   const list = policy.allow_chains;
   const refuse = (limit: string, observed: string, message: string): Refusal => ({ rule: "chain_allowlist", limit, observed, message });
+  if (!Array.isArray(list)) return refuse("allow_chains must be a list", BNB, `The payload is for ${chainLabel(BNB)}, and the policy's allow_chains is missing or not a list.`);
   if (list.length === 0) return refuse(OPT_IN_LIMIT, BNB, optInMessage(BNB));
   if (!allowlistPermits(list, BNB)) return refuse(list.join(","), BNB, `The payload is for ${chainLabel(BNB)}, which is not in allow_chains.`);
   const others = [...names.filter((n) => !isBnbName(n)), ...ids.filter((id) => chainId(id) !== BNB_ID && chainId(id) !== FORK_ID)].map(String);

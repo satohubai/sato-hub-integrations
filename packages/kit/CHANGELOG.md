@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- **A policy with a missing cap is refused, not read as "no cap" (fix).** This concerns only a policy object you
+  build yourself: one read with `parsePolicyFile` has every field, and nothing changes for it. When
+  `max_usd_per_trade`, `max_usd_per_day` or `max_slippage_bps` was missing, `NaN`, `Infinity` or a text that is no
+  number, the kit's own check compared the trade with it and always found it within the limit. Now a cap that is
+  neither `null` (no cap) nor a number of 0 or more is refused under `unknown_verdict`, whatever the policy's
+  `unknown_verdict` setting is, and the refusal names the field. The same goes for:
+  - `allow_*` lists that are not arrays. An empty text was read as "any", and a `Set` in `allow_tokens` was skipped.
+  - `max_per_trade`: something other than a plain object, a key that is not `<chain>:<token>` and so never matched
+    a trade, or an amount that is not base units as a decimal text.
+  - `intent_ttl_s` that is not a number: an intent prepared earlier never ran out. With it missing, `prepare` now
+    throws the refusal, where it used to throw "Invalid time value".
+  - **Now refused, and worked before:** a cap written as a text (`"50"`), and an amount in `max_per_trade` in hex
+    or with spaces.
+  - **0.1.1 has this fault too.** There, give every field, or read the policy with `parsePolicyFile`.
+- **An `evaluate` that returns a promise no longer ends the process (fix).** The kit refuses a promise, but left it
+  unhandled: when it rejected later, Node ended the process and printed the raw error. The call still throws, and
+  signs nothing.
+- **The texts of your `evaluate`'s refusals are cleaned (fix).** The adapters and the MCP server give refusals to
+  the model as they are. URLs and long hex values are now taken out of `limit`, `observed` and `message`, and out
+  of a failed simulation's reason. `rule`, addresses and plain amounts stay as given. Fields other than these four
+  are dropped.
+- **`viem` 2.40.0 is now the minimum (peer range).** It was `^2`. The kit takes your RPC address out of an error by
+  the `url` that viem puts on its request errors, and viem added that in 2.40.0.
 - **A policy check of your own that says no with an empty list is now a refusal (fix).** This concerns only a kit
   with its own `evaluate` (`createKit({ evaluate })`). When it returned `ok: false` with an empty `refusals`
   list, the kit read only the list and went on as if it had said yes. Now any answer without `ok: true` and with

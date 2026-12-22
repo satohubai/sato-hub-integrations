@@ -59,6 +59,95 @@ test("slippage, ttl, simulation", () => {
   assert.equal(f.refusals[0]!.observed, "execution reverted");
 });
 
+/** The parts of a policy as a host can write them without the types or parsePolicyFile. */
+const loose = (p: Record<string, unknown>): SatoPolicy => ({ ...policy(), ...p }) as unknown as SatoPolicy;
+const without = (field: keyof SatoPolicy): SatoPolicy => { const { [field]: _gone, ...rest } = policy(); return rest as SatoPolicy; };
+/** An action that gives a fact to every rule, so every field of the policy is read. */
+const full = facts({ usd_value: 60, token: "USDC", token_amount_base_units: "60000000", contract: "0xaaa", recipient: "0xbbb", venue: "uniswap", slippage_bps: 900 });
+
+const CAP = "must be null or a number of 0 or more";
+const LIST = "must be a list";
+const TOKEN_CAPS = 'must be an object with "<chain>:<token>" keys';
+const MALFORMED: Array<[keyof SatoPolicy, string, Array<[unknown, string]>]> = [
+  ...(["max_usd_per_trade", "max_usd_per_day", "max_slippage_bps"] as const).map((f): (typeof MALFORMED)[number] =>
+    [f, CAP, [[undefined, "missing"], [NaN, "NaN"], [Infinity, "Infinity"], [-1, "-1"], ["1000", "a text"], ["none", "a text"], [true, "a boolean"], [{}, "an object"], [[], "a list"]]]),
+  ...(["allow_chains", "allow_tokens", "allow_contracts", "allow_recipients", "allow_venues"] as const).map((f): (typeof MALFORMED)[number] =>
+    [f, LIST, [[undefined, "missing"], [null, "null"], ["", "a text"], [new Set(["base"]), "an object"], [{ length: 0 }, "an object"], [0, "0"]]]),
+  ["max_per_trade", TOKEN_CAPS, [[undefined, "missing"], [null, "null"], [new Map([["base-sepolia:USDC", "1"]]), "an object"], [["1"], "a list"], [[], "a list"], [5, "5"], ["1", "a text"], [true, "a boolean"]]],
+  ["intent_ttl_s", "must be a number of seconds", [[undefined, "missing"], [null, "null"], [NaN, "NaN"], [Infinity, "Infinity"], ["60", "a text"]]],
+];
+for (const [field, wants, values] of MALFORMED) {
+  test(`a policy whose ${field} is missing or malformed refuses, and names the field`, () => {
+    for (const [value, observed] of values) {
+      for (const unknown_verdict of ["refuse", "allow"]) {
+        const r = evaluatePreflight(loose({ [field]: value, unknown_verdict }), full);
+        assert.equal(r.ok, false, `${field}: ${observed}`);
+        const named = r.refusals.filter((x) => x.limit === `${field} ${wants}`);
+        assert.deepEqual(named.map((x) => [x.rule, x.observed]), [["unknown_verdict", observed]], `${field}: ${observed}`);
+        assert.match(named[0]!.message, new RegExp(`^The policy's ${field} is `));
+      }
+    }
+    assert.equal(evaluatePreflight(without(field), full).ok, false);
+  });
+}
+
+test("a cap is refused as malformed whatever the action reports; 0 and null keep their meaning", () => {
+  for (const field of ["max_usd_per_trade", "max_usd_per_day", "max_slippage_bps"] as const) {
+    assert.deepEqual(rules(evaluatePreflight(without(field), facts({ usd_value: 0 }))), ["unknown_verdict"]);
+    assert.equal(evaluatePreflight(policy({ [field]: null }), full).ok, true);
+    assert.deepEqual(rules(evaluatePreflight(policy({ [field]: 0 }), full)), [field]);
+  }
+});
+
+test("a list or a token cap is only read when the action gives the fact it is about", () => {
+  for (const field of ["allow_contracts", "allow_recipients", "allow_venues", "max_per_trade"] as const) {
+    assert.equal(evaluatePreflight(without(field), facts()).ok, true, field);
+  }
+  for (const field of ["allow_chains", "allow_tokens"] as const) assert.equal(evaluatePreflight(without(field), facts()).ok, false, field);
+});
+
+test("a token cap that cannot be read, or whose name can never match, refuses", () => {
+  const t = facts({ token: "USDC", token_amount_base_units: "60000000" });
+  for (const cap of [undefined, null, "", "1.5", 1.5, "-5", "none", {}]) {
+    const r = evaluatePreflight(loose({ max_per_trade: { "base-sepolia:USDC": cap } }), t);
+    assert.deepEqual(r.refusals.map((x) => [x.rule, x.limit]), [["unknown_verdict", "max_per_trade for base-sepolia:USDC must be base units as a decimal text"]], String(cap));
+  }
+  for (const name of ["USDC", "base-sepolia/USDC", "base-sepolia:", "eip155:84532:USDC"]) {
+    const r = evaluatePreflight(loose({ max_per_trade: { [name]: "1" } }), t);
+    assert.deepEqual(r.refusals.map((x) => [x.rule, x.limit, x.observed]), [["unknown_verdict", `max_per_trade ${TOKEN_CAPS}`, name]]);
+  }
+  // What was compared before still is.
+  assert.equal(evaluatePreflight(loose({ max_per_trade: { "Base-Sepolia:usdc": 60000000 } }), t).ok, true);
+  assert.deepEqual(rules(evaluatePreflight(loose({ max_per_trade: { "Base-Sepolia:usdc": 59999999 } }), t)), ["max_per_trade"]);
+  assert.equal(evaluatePreflight(loose({ max_per_trade: Object.create(null) }), t).ok, true);
+});
+
+test("network and unknown_verdict open nothing when they are missing or malformed", () => {
+  for (const value of [undefined, null, "", "Mainnet", true, ["mainnet"]]) {
+    assert.deepEqual(rules(evaluatePreflight(loose({ network: value }), facts({ network: "mainnet", chain: "base" }))), ["network_mainnet_not_enabled"]);
+    assert.deepEqual(rules(evaluatePreflight(loose({ unknown_verdict: value, max_usd_per_trade: 5 }), facts({ usd_value: null }))), ["unknown_price"]);
+  }
+});
+
+test("each field of the policy is read once, so one that reads differently later changes nothing", () => {
+  const reads: Record<string, number> = {};
+  const p = new Proxy(policy({ max_usd_per_trade: 5, max_usd_per_day: 5, max_slippage_bps: 5, allow_chains: ["base"], allow_tokens: ["base:X"], allow_contracts: ["base:0x1"],
+    allow_recipients: ["base:0x1"], allow_venues: ["other"], intent_ttl_s: 1, max_per_trade: { "base-sepolia:USDC": "1" } }), {
+    get: (o, k) => { reads[String(k)] = (reads[String(k)] ?? 0) + 1; return Reflect.get(o, k); },
+  });
+  assert.equal(evaluatePreflight(p, { ...full, network: "mainnet" }).refusals.length, 11);
+  assert.deepEqual(Object.entries(reads).filter(([, n]) => n > 1), []);
+});
+
+test("every policy parsePolicyFile accepts is well formed for the check", () => {
+  for (const input of [{}, { max_usd_per_trade: null, max_usd_per_day: null, max_slippage_bps: null }, { max_usd_per_trade: 0.5, max_slippage_bps: 0, intent_ttl_s: 60, max_per_trade: { "base-sepolia:USDC": "60000000" }, allow_tokens: ["base-sepolia:USDC"] }]) {
+    const parsed = parsePolicyFile({ schema: "sato.policy/v1", version: 1, ...input });
+    assert.ok(parsed.ok);
+    const r = evaluatePreflight(parsed.policy, { ...full, usd_spent_today: 0 });
+    assert.deepEqual(r.refusals.filter((x) => x.limit.includes(" must be ")), []);
+  }
+});
+
 // ── properties ───────────────────────────────────────────────────────────────
 const addr = fc.constantFrom("0xaaa", "0xbbb", "0xccc");
 const arbPolicy = fc.record({
