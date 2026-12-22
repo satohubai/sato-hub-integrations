@@ -22,7 +22,7 @@ import { runCli } from "../src/cli/index.js";
 import { fileIntentStore, loadOrCreateIntentSecret, memoryIntentStore } from "../src/intent/index.js";
 import type { KitOptions } from "../src/kit.js";
 import { createKitMcpServer, ERROR_META_KEY } from "../src/mcp/server.js";
-import { outsideCatalog } from "../src/outside/index.js";
+import { OutsideActionError, outsideCatalog } from "../src/outside/index.js";
 import { evaluatePreflight } from "../src/policy/index.js";
 import { fileReceiptLog } from "../src/receipts/index.js";
 import { humanApprove } from "../src/signers/index.js";
@@ -825,12 +825,19 @@ test("x402: a stop set between signing and sending sends nothing, and the USD st
 
 /** What the state of a payment that settled without its resource says next. */
 const PAID_NEXT = "Paid, and the resource has not arrived. Do not pay again. The resource can be asked for again with the same authorization, which signs nothing new.";
-const ENTRY_NEXT = `The owner can take the entry out of the catalog; until then the kit does not ask again. ${PAID_NEXT}`;
-const MODULES_NEXT = `Only the owner can change the modules, when the kit is started; until then the kit does not ask again. ${PAID_NEXT}`;
-const POLICY_NEXT = `The policy is its owner's to change; while it stands, the kit does not ask again. ${PAID_NEXT}`;
+/** The same for one that may be out, and of which it is not known whether it settled. */
+const DOUBT_NEXT = "It is not known whether this was paid. Do not pay again: look again later. The resource can be asked for again with the same authorization, which signs nothing new and can settle this payment if it has not settled.";
+const entryNext = (standing: string) => `The owner can take the entry out of the catalog; until then the kit does not ask again. ${standing}`;
+const modulesNext = (standing: string) => `Only the owner can change the modules, when the kit is started; until then the kit does not ask again. ${standing}`;
+const policyNext = (standing: string) => `The policy is its owner's to change; while it stands, the kit does not ask again. ${standing}`;
+const stopNext = (standing: string) => `${standing} The kit asks again only once the stop has ended.`;
+const ENTRY_NEXT = entryNext(PAID_NEXT);
+const MODULES_NEXT = modulesNext(PAID_NEXT);
+const POLICY_NEXT = policyNext(PAID_NEXT);
 /** The whole text of a refused ask. The payment may be out already, so it never says "nothing was signed". */
 const notAsked = (id: string, why: string, next: string) => `the resource of intent ${id} was not asked for again: ${why}. Nothing was sent to the seller by this call. ${next}`;
-const entryText = (id: string) => notAsked(id, `the owner's catalog of outside actions describes "acme.pool.join"`, ENTRY_NEXT);
+const ENTRY_WHY = `the owner's catalog of outside actions describes "acme.pool.join"`;
+const entryText = (id: string) => notAsked(id, ENTRY_WHY, ENTRY_NEXT);
 
 type Told = Error & { code?: string; next?: string; refusals?: unknown };
 const SETTLED = ["yes", "yes", "yes", "no", true];
@@ -866,21 +873,40 @@ async function settledInFolder(t: TestContext, env: Record<string, string>, pay:
   return { w, id, cli };
 }
 
-const REFUSED_NOW: Array<[string, Partial<KitOptions>, string, string]> = [
-  ["the stop", { stop: async () => ({ stopped: true, reason: "owner" }) }, "the kit is stopped, and ending the stop is its owner's decision", PAID_NEXT],
-  ["the modules", { modules: ["research", "trading"] }, '"x402.prepare" needs the payments module, which is not on', MODULES_NEXT],
-  ["the policy's chains", { policy: { ...pays, allow_chains: ["base"] } }, "the current policy refuses it: chain_allowlist (limit base, observed base-sepolia)", POLICY_NEXT],
-  ["the policy's amounts", { policy: { ...pays, max_usd_per_trade: 10 } }, "the current policy refuses it: max_usd_per_trade (limit 10, observed 60)", POLICY_NEXT],
+const REFUSED_NOW: Array<[string, Partial<KitOptions>, string, (standing: string) => string]> = [
+  ["the stop", { stop: async () => ({ stopped: true, reason: "owner" }) }, "the kit is stopped, and ending the stop is its owner's decision", stopNext],
+  ["the modules", { modules: ["research", "trading"] }, '"x402.prepare" needs the payments module, which is not on', modulesNext],
+  ["the policy's chains", { policy: { ...pays, allow_chains: ["base"] } }, "the current policy refuses it: chain_allowlist (limit base, observed base-sepolia)", policyNext],
+  ["the policy's amounts", { policy: { ...pays, max_usd_per_trade: 10 } }, "the current policy refuses it: max_usd_per_trade (limit 10, observed 60)", policyNext],
 ];
 for (const [what, over, why, next] of REFUSED_NOW) {
   test(`x402: asking again keeps to ${what} of now, and says that the payment is out`, async (t) => {
     const w = await world(t);
     const id = await settledOnly(w, kitOn(w));
     const kit = kitOn(w, over);
-    assert.equal((await thrown(kit.payment(id, { ask_again: true }))).message, notAsked(id, why, next));
+    assert.equal((await thrown(kit.payment(id, { ask_again: true }))).message, notAsked(id, why, next(PAID_NEXT)));
     assert.equal(w.seller.paid.length, 1);
     // Looking stays possible.
     assert.deepEqual(facts(await kit.payment(id)), SETTLED);
+  });
+}
+
+const REFUSED_IN_DOUBT: Array<[...(typeof REFUSED_NOW)[number], string]> = [
+  ...REFUSED_NOW.map((one): [...(typeof REFUSED_NOW)[number], string] => [...one, "x402.prepare"]),
+  ["the catalog", { actions: [], outside: outsideCatalog(builder()) }, ENTRY_WHY, entryNext, "acme.pool.join"],
+];
+for (const [what, over, why, next, action] of REFUSED_IN_DOUBT) {
+  test(`x402: when it is not known whether a payment settled, a refusal by ${what} of now still says not to pay again`, async (t) => {
+    const w = await world(t);
+    w.seller.answer = (_call, res) => { res.writeHead(503); res.end(); };
+    const { intent_id: id } = await kitOn(w, { actions: [x402PrepareAction(), acme()] }).prepare(action, paidInput(w));
+    assert.equal((await thrown<PayError>(kitOn(w, { actions: [x402PrepareAction(), acme()] }).execute({ intent_id: id })) as PayError).send_state, "uncertain");
+    const kit = kitOn(w, over);
+    const { message } = await thrown(kit.payment(id, { ask_again: true }));
+    assert.equal(message, notAsked(id, why, next(DOUBT_NEXT)));
+    assert.match(message, /Do not pay again/);
+    assert.deepEqual([w.asked.length, w.seller.paid.length], [1, 1]);
+    assert.deepEqual(facts(await kit.payment(id)), ["yes", "yes", "unknown", "no", true]);
   });
 }
 
@@ -1019,6 +1045,22 @@ test("x402: with nothing on record to send again, the refusal says `not sent` on
   assert.equal(w.seller.paid.length, 1);
 });
 
+test("x402: when the authorization's own line is lost, nothing says that the resource can be asked for again", async (t) => {
+  const w = await world(t);
+  const id = await settledOnly(w, kitOn(w));
+  // The signature and the request that was sent are still on record.
+  const file = join(w.dir, "intents", "x402", `${id}.jsonl`);
+  writeFileSync(file, readFileSync(file, "utf8").split("\n").filter((l) => l && JSON.parse(l).event.type !== "claim").map((l) => `${l}\n`).join(""));
+  const kit = kitOn(w);
+  const next = "It is not known whether this was paid. Do not pay again: look again later.";
+  assert.equal((await kit.payment(id)).next, next);
+  assert.equal(
+    (await thrown(kit.payment(id, { ask_again: true }))).message,
+    `intent ${id} has no payment on record that the kit can send again, so there is nothing to ask again with. ${next}`,
+  );
+  assert.equal(w.seller.paid.length, 1);
+});
+
 test("x402: a payment whose action is now an outside entry is not asked for again, and can still be looked at", async (t) => {
   const w = await world(t);
   const id = await settledAcme(w);
@@ -1058,6 +1100,19 @@ for (const json of [false, true]) {
     assert.equal(w.seller.paid.length, 1);
   });
 }
+
+test("x402: an outside entry in a catalog from another copy of the package gets the same answer", async (t) => {
+  const w = await world(t);
+  const id = await settledAcme(w);
+  // The same file under another URL is another module, with a class of its own.
+  const other = await import(new URL("../src/outside/errors.js?another-copy", import.meta.url).href) as { OutsideActionError: typeof OutsideActionError };
+  assert.notEqual(other.OutsideActionError, OutsideActionError);
+  const mine = outsideCatalog(builder());
+  const outside = { ...mine, refusal: (name: string) => { const r = mine.refusal(name); return r && new other.OutsideActionError(r.action); } };
+  const e = await thrown<Told>(kitOn(w, { actions: [], outside }).payment(id, { ask_again: true })) as Told;
+  assert.deepEqual([e.name, e.code, e.message, e.next], ["OutsideActionError", "outside_action_not_run", entryText(id), ENTRY_NEXT]);
+  assert.equal(w.seller.paid.length, 1);
+});
 
 test("x402: a broken outside file stops asking again, and not a look at the payment", async (t) => {
   const { w, cli } = await settledInFolder(t, { SATO_OUTSIDE_ACTIONS: "outside.json" }, settledAcme);

@@ -95,7 +95,7 @@ import { hasRecord, paymentState, readPayment, releasesUsd, sealEvent } from "./
 import type { IntentStanding, PaidResource, PaymentEvent, PaymentState, StoredPayment } from "./x402/record.js";
 import { readSide } from "./read-side.js";
 import { ModuleNotEnabledError, hasGrant } from "./modules.js";
-import { OutsideActionError } from "./outside/errors.js";
+import { OutsideActionError, outsideErrorDetails } from "./outside/errors.js";
 import { KIT_USER_AGENT } from "./version.js";
 
 /** simulateTx(unsigned, ctx) as exported by actions/tx_simulate.ts. */
@@ -929,7 +929,8 @@ export function createKit(opts: KitOptions): Kit {
       const next = `The policy is its owner's to change; while it stands, the kit does not ask again. ${state.next}`;
       throw Object.assign(new Error(notAskedText(id, `the current policy refuses it: ${refusalList(refusals)}`, next)), { refusals });
     }
-    const asked = await askSeller(id, p, () => assertNotStopped(opts.stop, (why) => notAskedText(id, why, state.next), false));
+    const onceEnded = `${state.next} The kit asks again only once the stop has ended.`;
+    const asked = await askSeller(id, p, () => assertNotStopped(opts.stop, (why) => notAskedText(id, why, onceEnded), false));
     return factsAfterAsking(record, p, asked, false);
   }
 
@@ -1429,12 +1430,14 @@ export function createKit(opts: KitOptions): Kit {
   function notAskedAgain(id: string, refused: ModuleNotEnabledError | OutsideActionError, standing: string): Error {
     const text = (why: string, next: string) => notAskedText(id, why, next);
     const { action } = refused;
-    if (refused instanceof OutsideActionError) {
+    // By shape: the catalog can come from another copy of this package. The modules are always this kit's own.
+    if (outsideErrorDetails(refused)) {
       const next = `The owner can take the entry out of the catalog; until then the kit does not ask again. ${standing}`;
       return new OutsideActionError(action, { message: text(`the owner's catalog of outside actions describes "${action}"`, next), next });
     }
-    const why = refused.module ? `"${action}" needs the ${refused.module} module, which is not on` : `the modules that are on do not allow "${action}"`;
-    return new ModuleNotEnabledError(text(why, `Only the owner can change the modules, when the kit is started; until then the kit does not ask again. ${standing}`), action, refused.module);
+    const { module } = refused as ModuleNotEnabledError;
+    const why = module ? `"${action}" needs the ${module} module, which is not on` : `the modules that are on do not allow "${action}"`;
+    return new ModuleNotEnabledError(text(why, `Only the owner can change the modules, when the kit is started; until then the kit does not ask again. ${standing}`), action, module);
   }
 
   /** The time for the record of an execute; NaN when the clock cannot say, and then no line is written. */

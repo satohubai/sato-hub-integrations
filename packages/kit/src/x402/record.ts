@@ -255,7 +255,8 @@ function nextStep(s: { never: boolean; at: IntentStanding; p: StoredPayment; sen
       : "Nothing was signed yet: this intent has not been executed.";
   }
   if (s.at.in_flight) return "This is being paid right now. Do not pay again: look again later.";
-  const again = (what: string) => (s.p.signature && s.live
+  // What kit.payment needs to send it again: a record that lost one of these has nothing to ask with.
+  const again = (what: string) => (s.p.claim && s.p.signature && s.live
     ? ` ${what} can be asked for again with the same authorization, which signs nothing new${s.settled === "yes" ? "" : " and can settle this payment if it has not settled"}.` : "");
   if (s.delivered === "yes") {
     const got = s.here ? "Delivered, in this answer only: the kit does not keep the body." : "The seller delivered the resource, and the kit does not keep the body.";
