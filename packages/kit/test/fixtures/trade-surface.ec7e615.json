@@ -1,0 +1,102 @@
+{
+  "taken_from": "ec7e615",
+  "instructions": [
+    "Sato Kit prepares onchain actions and executes only what was prepared.",
+    "Network: fork by default. Prepared transactions still carry the real chain id, so do not submit `unsigned` through another wallet unless policy.json says mainnet. Testnet and mainnet are opt-in in policy.json; call status to see which is in force.",
+    "Flow: read tools (chain_read, swap_quote) change nothing. A prepare tool (swap_prepare, x402_prepare) builds the unsigned transaction, simulates it, runs the policy pre-flight and returns an intent with an intent_id, a one-sentence summary, the simulation and the fee disclosure. Show those to the person. execute takes that intent_id and nothing else; to change an amount, recipient or venue, prepare a new intent.",
+    "Policy: the pre-flight explains refusals before anything is signed; every refusal names its rule, limit and observed value. The signer enforces; a pre-flight pass is not permission to skip the signer's own checks. When a price or a check is unknown the default is to refuse.",
+    "Quotes: swap_quote returns quotes unranked; pick with the person, not for them. Sato Swap is the labelled default venue and its fee is disclosed in every quote and intent. Pass venue \"direct\" to skip Sato Swap and quote other venues directly; those venues may charge their own fees.",
+    "Discovery: actions_search and actions_describe list the actions and their descriptors (effects, custody declaration, chains, schemas, upstream versions). status reports the kit version, network mode, policy summary and when each tool last passed the nightly Sato Status checks.",
+    "Verification data (digests, receipts, simulation details) is in structured content; the text mirror is a summary."
+  ],
+  "order": {
+    "default": ["chain_read","swap_quote","swap_prepare","x402_prepare","execute","status","actions_search","actions_describe"],
+    "all": ["chain_read","swap_quote","swap_prepare","x402_prepare","execute","status","actions_search","actions_describe","erc8004_lookup","tx_simulate","token_approvals_list","token_approvals_revoke","erc8004_register","bridge_quote","bridge_prepare","safe_info","safe_propose","solana_read","solana_transfer","solana_swap_quote","solana_swap_prepare"]
+  },
+  "tools": {
+    "chain_read": {
+      "description": "Reads one value from an EVM chain: a native balance, an ERC-20 balance or allowance, the latest block number, or the result of a view or pure contract function given its ABI fragment and arguments. Read-only: a function that is not view or pure is refused before any call is made. Amounts come back as base-unit decimal strings.",
+      "input": "0aefce2cad9f4269", "output": "119dbdc7ef9fe820", "rest": "2b43f237628a42f4"
+    },
+    "swap_quote": {
+      "description": "Returns swap quotes for selling one token for another on an EVM chain. By default it returns the Sato Swap quote, whose fee is disclosed in the response, together with a quote that carries no Sato fee, side by side and unranked. Set venue to direct or lifi for the no-Sato-fee quote alone (Sato is not contacted), or 0x with an API key. Quotes only: nothing is signed or sent.",
+      "input": "d1cc3b6dcb917dc7", "output": "34b5f5a43fcf7038", "rest": "1b6bcbc2ac04ffd4"
+    },
+    "swap_prepare": {
+      "description": "Builds the unsigned transaction for a swap on the venue you choose: sato (the labelled default, fee disclosed in the response), direct or lifi (no Sato fee; Sato is not contacted), or 0x with an API key. If the taker's token allowance to the venue is short, it prepares the exact-amount approval first and says so; prepare again once it lands. It returns an intent to review and runs the policy pre-flight; nothing moves until execute hands it to your signer, which is where limits are enforced.",
+      "input": "4da6309be76fb0e0", "output": "c0806dde7e336804", "rest": "4d675bb782f1f0ed"
+    },
+    "x402_prepare": {
+      "description": "Fetches a resource that answers with HTTP 402, reads its x402 payment requirements (the PAYMENT-REQUIRED header, or the JSON body used by the earlier version), and prepares an unsigned payment for the first requirement that fits your budget and the policy allowlists. If none fits it refuses and names each rule. It returns an intent to review; no payment happens until execute hands it to your signer, which is where limits are enforced.",
+      "input": "426c9b6fd93d6eff", "output": "364b8c078eb3d1e0", "rest": "1112bfdcd09da6fa"
+    },
+    "execute": {
+      "description": "Signs and broadcasts one intent that a prepare tool returned, identified by its intent_id and nothing else. Use it after a person has read the intent summary, the simulation and the fee disclosure and approved that exact intent. Do not use it to change an amount, a recipient or a venue: prepare a new intent instead. It fails when the intent expired, was refused by the policy pre-flight, was already used, or no signer is configured. Effect: moves funds on the chain named in the intent and appends a receipt to the local receipt log.",
+      "input": "05e9f5d643946767", "output": "a41b0ed18140b82a", "rest": "440c11bdcaf7fc1c"
+    },
+    "status": {
+      "description": "Reports how this kit is configured: its version, the network mode (fork, testnet or mainnet), a summary of the policy pre-flight in force, whether a signer is configured, and for each available tool the date it last passed the nightly Sato Status checks when that record can be reached. Use it before a first prepare, or to explain why a call was refused. It reads local configuration and one public status file; it changes nothing.",
+      "input": "32062bdb9024160d", "output": "c7f639e92764461d", "rest": "1c36f61f527eb58e"
+    },
+    "actions_search": {
+      "description": "Finds the actions this kit can run whose id or title contains the query text, and returns each one's id, tool name, title and effects. Use it to discover which tool fits a task before calling it. An empty query lists every registered action. It changes nothing.",
+      "input": "28138ba1fd173614", "output": "66b9e480b3a676a2", "rest": "311a5b0d1a1bbac6"
+    },
+    "actions_describe": {
+      "description": "Returns the full sato.action/v1 descriptor for one action, given its id (swap.prepare) or its tool name (swap_prepare): effects, what it can do with a key and with money, the chains it supports, its input and output schemas, the pre-flight rules it runs and the exact upstream versions it wraps. Use it before calling an unfamiliar tool. It changes nothing.",
+      "input": "c191c2df7a61b7f1", "output": "811b9c69a8cdca69", "rest": "c9cfecc59db5a464"
+    },
+    "erc8004_lookup": {
+      "description": "Reads the ERC-8004 Identity Registry. Given an owner address it returns how many agent identities that address holds; given an agent id it returns the owner and the registration URI. Read-only. An address or id with no identity returns registered false, which is an answer rather than an error. A registration shows that an identity exists on chain; it says nothing about what the agent does.",
+      "input": "cc52b69b46189945", "output": "e43fc158d11aac14", "rest": "3916f1320969ce3e"
+    },
+    "tx_simulate": {
+      "description": "Runs an unsigned EVM transaction against the latest block with eth_call and eth_estimateGas and reports whether it would succeed, the gas estimate and the block it was run on. Nothing is signed or sent. A revert returns ok false with the reason; an RPC that cannot be reached returns ok false with error rpc_unreachable, never ok true.",
+      "input": "78b1257bd642a043", "output": "5d672634ef9ce5e2", "rest": "d485810fd0264c6f"
+    },
+    "token_approvals_list": {
+      "description": "Reads what an owner has granted on one token to each spender you name: the ERC-20 allowance, or the ERC-721/ERC-1155 operator approval for all. Read-only. It does not scan logs, so it reports only the spenders you pass and says nothing about any others.",
+      "input": "e9257ffccc877c27", "output": "01f3eebb904b945a", "rest": "0ac57c3b7e45a8bd"
+    },
+    "token_approvals_revoke": {
+      "description": "Builds the unsigned transaction that withdraws one approval: ERC-20 approve(spender, 0), or ERC-721/ERC-1155 setApprovalForAll(operator, false). It transfers no tokens. It returns an intent to review and runs the policy pre-flight, naming the token and the spender; nothing is sent until execute hands it to your signer.",
+      "input": "640213efc0efd068", "output": "e03bfdc457c6225f", "rest": "0381d71982459468"
+    },
+    "erc8004_register": {
+      "description": "Builds the unsigned transaction that calls register(agentURI) on the ERC-8004 Identity Registry, minting an agent identity to the signing address. Chains without the registry deployed are refused. It returns an intent to review and runs the policy pre-flight; nothing is sent until execute hands it to your signer. A registration records that an identity exists; it says nothing about what the agent does.",
+      "input": "42f83bca3df08df8", "output": "0dcdc8456c7af907", "rest": "d9f62ea74fda3da5"
+    },
+    "bridge_quote": {
+      "description": "Returns cross-chain quotes for moving a token from one EVM chain to another. By default it returns the Sato Route cross-chain quote, whose fee is disclosed in the response, together with a LI.FI quote that carries no Sato fee, side by side and unranked. Set venue to direct or lifi for the no-Sato-fee quote alone (Sato is not contacted). Quotes only: nothing is signed or sent.",
+      "input": "342ec95691268a88", "output": "ed90ff45f98ce481", "rest": "b95d7f7c0631b42c"
+    },
+    "bridge_prepare": {
+      "description": "Builds the unsigned source-chain transaction for a cross-chain transfer on the venue you choose: sato (the labelled default, fee disclosed in the response) or direct / lifi (no Sato fee; Sato is not contacted). If the sender's token allowance to the venue is short, it prepares the exact-amount approval first and says so; prepare again once it lands. It returns an intent to review and runs the policy pre-flight; nothing moves until execute hands it to your signer, which is where limits are enforced.",
+      "input": "7793d062242b55f3", "output": "3297e2970d9b9320", "rest": "b694d6f0c0c4b019"
+    },
+    "safe_info": {
+      "description": "Reads a multisig smart account (the SafeTx contract family) from its official transaction service: owners, signature threshold, current nonce, contract version, enabled modules and guard. Read-only and keyless.",
+      "input": "2f8cfbdbb295b436", "output": "8d504cae97c1820d", "rest": "d6ef775a971a086f"
+    },
+    "safe_propose": {
+      "description": "Builds the SafeTx typed data for one call from a multisig smart account, using the nonce and owners read from its official transaction service. The policy pre-flight checks the inner call's contract, recipient and value. It refuses when the signer is not an owner. execute has your signer sign it and posts the signature to that service as a proposal; nothing moves until the owners reach the threshold and execute it.",
+      "input": "70f4445624a227fc", "output": "be803a4858097aa4", "rest": "98234dff669eb890"
+    },
+    "solana_read": {
+      "description": "Reads Solana state over JSON-RPC: the SOL balance of an address in lamports, the balance of one SPL token (by mint) across the owner's token accounts, or a token account's parsed contents. Read only: nothing is signed or sent.",
+      "input": "077bc01d374ac80f", "output": "a4129872c543d0b5", "rest": "02f8d63a99808c21"
+    },
+    "solana_transfer": {
+      "description": "Builds an unsigned Solana transaction that sends SOL, or an SPL token by mint, from one address to another, with a recent blockhash. For a token, it also creates the recipient's associated token account when that account does not exist yet, funded by the sender, and says so. It returns an intent to review and runs the policy pre-flight and a simulation; nothing moves until execute hands it to your signer.",
+      "input": "a3f120aed513cc5d", "output": "aa4056170c838282", "rest": "302f07cf832b8d5f"
+    },
+    "solana_swap_quote": {
+      "description": "Returns swap quotes for selling one Solana token for another. By default it returns the Sato Route quote, whose fee is disclosed in the response, together with a Jupiter quote that carries no Sato fee, side by side and unranked. Set venue to direct or jupiter for the Jupiter quote alone (Sato is not contacted). Quotes only: nothing is signed or sent.",
+      "input": "e9bdf09b77944a90", "output": "85fc317c1ebfcba3", "rest": "b6fd1496b06939ae"
+    },
+    "solana_swap_prepare": {
+      "description": "Builds the unsigned Solana swap transaction from Jupiter for the venue you choose: sato (the labelled default; the transaction carries the Sato fee that Sato Route states, and its fee sentence is quoted verbatim) or direct / jupiter (no Sato fee; Sato is not contacted). It returns an intent to review and runs the policy pre-flight and a simulation; nothing moves until execute hands it to your signer.",
+      "input": "55c84e205db077cd", "output": "553c814f6f0fdb8e", "rest": "5e49389fe05fa8d7"
+    }
+  }
+}

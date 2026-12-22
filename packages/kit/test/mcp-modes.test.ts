@@ -4,6 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -91,6 +92,66 @@ test("the trade mode is today's set, and a server built in code without a mode i
     await none.close(); await trade.close();
   }
 });
+
+// ── Trade mode against the version before the modes ──────────────────────────
+// trade-surface.ec7e615.json is what an MCP client got from a server built from commit ec7e615: names and
+// order per toolset, instructions, and per tool its description and the first 16 hex digits of a sha256
+// over the JSON of its input schema, output schema and everything else (title, annotations, _meta).
+// A tool's definition was the same in both toolsets. Do not regenerate it from newer code.
+
+type Listed = { name: string; description?: string; inputSchema: unknown; outputSchema?: any };
+type Pinned = { description: string; input: string; output: string; rest: string };
+const BEFORE = JSON.parse(readFileSync(new URL("../../test/fixtures/trade-surface.ec7e615.json", import.meta.url), "utf8")) as
+  { instructions: string[]; order: Record<"default" | "all", string[]>; tools: Record<string, Pinned> };
+const hash = (v: unknown) => createHash("sha256").update(JSON.stringify(v)).digest("hex").slice(0, 16);
+const pin = ({ name: _n, description, inputSchema, outputSchema, ...rest }: Listed): Pinned =>
+  ({ description: description ?? "", input: hash(inputSchema), output: hash(outputSchema), rest: hash(rest) });
+/** Puts `was` back where `now` stands, and fails unless `now` is there exactly once. */
+const undo = (text: string, now: string, was: string) => {
+  assert.equal(text.split(now).length, 2, `expected once: ${now}`);
+  return text.replace(now, () => was);
+};
+
+/** Every change to the trade surface since ec7e615, all from the preview merge b4133dd. Each one is undone, then nothing may differ. */
+const SINCE = {
+  "instructions: the Quotes line says who a direct quote asks": (text: string) => undo(text,
+    "to skip Sato Hub: the EVM swap tools then ask LI.FI, the Solana ones Jupiter. Either may charge its own fees.",
+    "to skip Sato Swap and quote other venues directly; those venues may charge their own fees."),
+  "swap_quote: the description names the source of the second quote": (t: Listed) => {
+    t.description = undo(t.description ?? "",
+      "That second quote is a direct one: the kit asks LI.FI itself, so it does not come from Sato Hub. Set venue to direct or lifi for it alone (Sato is not contacted), or to 0x with an API key to ask 0x directly. Each quote names its source.",
+      "Set venue to direct or lifi for the no-Sato-fee quote alone (Sato is not contacted), or 0x with an API key.");
+  },
+  "swap_quote: each quote has from_sato_hub and source, and an unknown Sato fee is null": (t: Listed) => {
+    const quote = t.outputSchema.properties.quotes.items;
+    assert.deepEqual(quote.properties.from_sato_hub, { type: "boolean", description: "false: the venue was asked directly, without Sato Hub." });
+    assert.deepEqual(quote.properties.source, { type: "string", description: "Who was asked for this quote, and whether a Sato Hub fee is in it." });
+    delete quote.properties.from_sato_hub;
+    delete quote.properties.source;
+    assert.deepEqual(quote.required.filter((k: string) => k === "from_sato_hub" || k === "source"), ["from_sato_hub", "source"]);
+    quote.required = quote.required.filter((k: string) => k !== "from_sato_hub" && k !== "source");
+    quote.properties.sato_fee_bps.description = undo(quote.properties.sato_fee_bps.description, "; null when Sato's answer did not state it, which means unknown, not zero.", ".");
+  },
+  "swap_preview: new, in `all` only, after safe_propose": (names: string[]) => {
+    assert.equal(names[names.indexOf("swap_preview") - 1], "safe_propose");
+    return names.filter((n) => n !== "swap_preview");
+  },
+};
+
+for (const toolsets of ["default", "all"] as const) {
+  test(`trade (${toolsets}) is what ec7e615 offered, apart from the changes named here`, async () => {
+    const c = await connect({ toolsets, mode: "trade" });
+    const tools = structuredClone((await c.client.listTools()).tools) as Listed[];
+    const names = tools.map((t) => t.name);
+    assert.deepEqual(toolsets === "all" ? SINCE["swap_preview: new, in `all` only, after safe_propose"](names) : names, BEFORE.order[toolsets]);
+    assert.equal(SINCE["instructions: the Quotes line says who a direct quote asks"](c.client.getInstructions() ?? ""), BEFORE.instructions.join("\n"));
+    const quote = tools.find((t) => t.name === "swap_quote")!;
+    SINCE["swap_quote: the description names the source of the second quote"](quote);
+    SINCE["swap_quote: each quote has from_sato_hub and source, and an unknown Sato fee is null"](quote);
+    for (const t of tools.filter((x) => x.name !== "swap_preview")) assert.deepEqual(pin(t), BEFORE.tools[t.name], t.name);
+    await c.close();
+  });
+}
 
 for (const toolsets of ["default", "all"] as const) {
   test(`research (${toolsets}): list, search, describe and call agree on every tool`, async () => {
@@ -244,6 +305,33 @@ test("loadKitFromEnv in research reads no signer setting and no key, never touch
   await assert.rejects(l.kit.execute({ intent_id: `si_${"a".repeat(43)}` }), /unknown intent_id/);
 }));
 
+test("the research instructions say where answers come from, and the kit does that: a node for chain_read, live services for prices", () => inDir(async (cwd) => {
+  assert.match(RESEARCH_INSTRUCTIONS, /chain_read answers only from a node: the RPC configured for that chain or, on the fork network, a local fork that is running\. With neither, it fails\./);
+  assert.match(RESEARCH_INSTRUCTIONS, /quotes and previews do not use the fork\. On every network they ask live services over the internet/);
+  const [asked, nodes]: [string[], string[]] = [[], []];
+  const fetch = (async (url: unknown) => { asked.push(new URL(String(url instanceof Request ? url.url : url)).hostname); throw new Error("offline"); }) as unknown as typeof globalThis.fetch;
+  const makeClient = ((url: string) => { nodes.push(url); return { getBlockNumber: async () => { throw new Error("no node"); } }; }) as never;
+  const block = { chain: "base", kind: "block_number" };
+  const load = (o: object = {}) => loadKitFromEnv({ cwd, env: {}, mode: "research", fetch, makeClient, ...o });
+
+  const fork = await load();
+  assert.equal(fork.network, "fork");
+  await assert.rejects(fork.kit.read("chain.read", block));
+  assert.deepEqual([nodes, asked], [["http://127.0.0.1:8545"], []]);
+  const { taker: _t, ...pair } = SWAP;
+  await fork.kit.read("swap.quote", SWAP).catch(() => undefined);
+  assert.deepEqual([...new Set(asked)].sort(), ["li.quest", "satohub.ai"]);
+  asked.length = 0;
+  await fork.kit.read("swap.preview", pair);
+  assert.deepEqual([[...new Set(asked)], nodes.length], [["satohub.ai"], 1]);
+
+  await assert.rejects((await load({ env: { SATO_RPC_URL_BASE: "http://node.test" } })).kit.read("chain.read", block));
+  assert.equal(nodes.at(-1), "http://node.test");
+  writeFileSync(join(cwd, "policy.json"), JSON.stringify({ schema: "sato.policy/v1", network: "mainnet" }));
+  await assert.rejects((await load()).kit.read("chain.read", block), /no RPC URL for base on mainnet/);
+  assert.equal(nodes.length, 2);
+}));
+
 const MAIN = fileURLToPath(new URL("../src/cli/main.js", import.meta.url));
 /** One session with `sato-kit mcp …`: what it lists, and what execute answers. Offline: neither needs a chain. */
 function session(cwd: string, args: string[], env: Record<string, string> = {}) {
@@ -284,6 +372,17 @@ test("sato-kit mcp with a signer configured, or with --mode trade, is what it wa
     assert.equal(b.code, 1);
     assert.match(b.stderr, /--mode must be research or trade/);
   }
+}));
+
+test("a SATO_SIGNER made only of spaces is an error, not research mode and not a server without a signer", () => inDir(async (cwd) => {
+  for (const blank of [" ", "   ", "\t"]) {
+    const s = session(cwd, [], { SATO_SIGNER: blank });
+    assert.equal(s.code, 1, JSON.stringify(blank));
+    assert.ok(s.stderr.includes(`SATO_SIGNER="${blank}" is not supported`), s.stderr);
+    assert.equal(s.names, undefined);
+    await assert.rejects(loadKitFromEnv({ cwd, env: { SATO_SIGNER: blank } }), KitConfigError);
+  }
+  assert.equal(existsSync(join(cwd, ".sato")), false);
 }));
 
 test("the CLI's own commands are not in a mode: prepare still works without a signer", () => inDir(async (cwd) => {

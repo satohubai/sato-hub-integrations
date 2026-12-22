@@ -436,7 +436,7 @@ function priced(body: Obj, ask: Ask, signature: { kid: string; signed_at: string
     unavailable_venues: venueGaps(body.unavailable_venues),
     venue_outages: down,
     outage_note,
-    not_checked: "No balance, token approval or simulation was checked. To act on a price, prepare a swap (swap.prepare): that asks for its own new quote, and nothing here is carried over.",
+    not_checked: "No balance, token approval or simulation was checked. To act on a price, prepare a swap (in trade mode, swap.prepare): that asks for its own new quote, and nothing here is carried over.",
     hub_signature: signature,
   };
 }

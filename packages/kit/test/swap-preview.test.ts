@@ -430,6 +430,26 @@ test("a taker or a dotted amount is refused by both surfaces before any request"
   await server.close();
 });
 
+test("a preview names swap.prepare only as something trade mode has: research mode shows the same text and does not offer it", async () => {
+  for (const [name, answer, , input] of ENDINGS) {
+    resetHubKeyCache();
+    const h = hub(answer);
+    const { kit, actions } = spiedKit(h);
+    const server = createKitMcpServer(kit, { mode: "research", actions, policy, fetch: h.fetch });
+    const client = new Client({ name: "test", version: "0.0.0" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await server.connect(a);
+    await client.connect(b);
+    const r = await client.callTool({ name: "swap_preview", arguments: (input ?? REQUEST) as Record<string, unknown> });
+    const text = JSON.stringify(r.structuredContent);
+    assert.doesNotMatch(text.replaceAll("in trade mode, swap.prepare", ""), /swap[._]prepare/, name);
+    const out = r.structuredContent as SwapPreviewResult;
+    if (out.status === "preview") assert.match(out.not_checked, /prepare a swap \(in trade mode, swap\.prepare\)/, name);
+    await client.close();
+    await server.close();
+  }
+});
+
 test("no sentence shown says safe, secure, trusted or passed", async () => {
   for (const [name, answer, , input] of ENDINGS) {
     resetHubKeyCache();
