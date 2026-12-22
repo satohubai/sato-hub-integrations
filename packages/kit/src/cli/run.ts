@@ -501,6 +501,8 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       io.stderr(`sato-kit: ${err.message}\n`);
       for (const r of err.refusals ?? []) io.stderr(`  refused: ${r.rule} (limit ${r.limit}, observed ${r.observed}) — ${r.message}\n`);
       if (err.sent) io.stderr(`  ${err.code}: send_state ${err.sent.send_state}, counted in the daily USD total, receipt ${err.sent.receipt?.status ?? "not written"}\n`);
+      // As a payment that went well prints it: this can be the only copy of what the seller delivered.
+      if (err.sent?.payment) io.stdout(`${JSON.stringify({ payment: err.sent.payment }, null, 2)}\n`);
     }
     return err.exit;
   }

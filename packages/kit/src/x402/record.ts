@@ -197,6 +197,7 @@ export function paymentState(
   p: StoredPayment,
   at: IntentStanding,
   chainNote?: string,
+  resource?: PaidResource | null,
 ): PaymentState {
   const open = p.damaged || at.in_flight; // something is not known yet, or not any more
   // Nothing was signed: no authorization was ever made, or the execute that made one says that nothing signed it.
@@ -240,25 +241,29 @@ export function paymentState(
           ? `block ${p.unused.block} is finalized and later than the authorization's end, and shows it unused`
           : chainNote ?? "not read in this call",
     },
-    next: nextStep({ never, at, p, sent, settled, delivered, counted, live: live.length > 0 }),
+    next: nextStep({ never, at, p, sent, settled, delivered, counted, live: live.length > 0, here: Boolean(resource) }),
+    ...(resource ? { resource } : {}),
   };
 }
 
-/** `live`: a request may have left, so there is something to ask again with. */
-function nextStep(s: { never: boolean; at: IntentStanding; p: StoredPayment; sent: YesNoUnknown; settled: YesNoUnknown; delivered: YesNoUnknown; counted: boolean; live: boolean }): string {
+/** `live`: a request may have left, so there is something to ask again with. `here`: this answer carries the resource. */
+function nextStep(s: { never: boolean; at: IntentStanding; p: StoredPayment; sent: YesNoUnknown; settled: YesNoUnknown; delivered: YesNoUnknown; counted: boolean; live: boolean; here: boolean }): string {
   if (s.never) {
     return s.at.consumed || s.at.refused || s.at.expired ? "Nothing was signed or sent. Prepare a new payment if it is still wanted."
       : "Nothing was signed yet: this intent has not been executed.";
   }
   if (s.at.in_flight) return "This is being paid right now. Do not pay again: look again later.";
+  const again = (what: string) => (s.p.signature && s.live
+    ? ` ${what} can be asked for again with the same authorization, which signs nothing new${s.settled === "yes" ? "" : " and can settle this payment if it has not settled"}.` : "");
   if (s.delivered === "yes") {
-    return s.settled === "yes" ? "Paid and delivered: nothing is left to do."
-      : "Delivered. The payment is not confirmed on chain; look again later, and do not pay again.";
+    const got = s.here ? "Delivered, in this answer only: the kit does not keep the body." : "The seller delivered the resource, and the kit does not keep the body.";
+    if (s.settled === "no") return `${got} The authorization ran out unused, so nothing was paid with it, and it cannot be used to ask again.`;
+    const paid = s.settled === "yes" ? "It is paid: do not pay again." : "The payment is not confirmed on chain; look again later, and do not pay again.";
+    return `${got} ${paid}${s.here ? "" : again("If the resource was lost, it")}`;
   }
   if (s.settled === "no") return "The authorization ran out unused, so nothing was paid with it. Prepare a new payment if it is still wanted.";
-  const again = s.p.signature && s.live ? " The resource can be asked for again with the same authorization, which signs nothing new" : "";
-  if (s.settled === "yes") return `Paid, and the resource has not arrived. Do not pay again.${again && `${again}.`}`;
+  if (s.settled === "yes") return `Paid, and the resource has not arrived. Do not pay again.${again("The resource")}`;
   if (s.sent === "no") return `The kit did not send what may have been signed, and does not send it later.${s.counted ? " Its USD stays counted until the chain shows that it ran out unused: look again after valid_before." : ""}`;
   if (!s.live) return "This may still be being paid by another process, or the one that was paying it stopped. Do not pay again: look again later.";
-  return `It is not known whether this was paid. Do not pay again: look again later.${again && `${again}, and can settle this payment if it has not settled.`}`;
+  return `It is not known whether this was paid. Do not pay again: look again later.${again("The resource")}`;
 }

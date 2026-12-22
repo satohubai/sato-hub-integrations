@@ -88,7 +88,7 @@ import { memoryReceiptLog } from "./receipts/log.js";
 import { readAuthorization, tokenReads } from "./x402/chain.js";
 import { MAX_WINDOW_S, newClaim, payableTerms, payerSignature, sameTerms, sendPaid, signBefore, typedData } from "./x402/pay.js";
 import { paymentState, readPayment, sealEvent } from "./x402/record.js";
-import type { PaymentEvent, PaymentState, StoredPayment } from "./x402/record.js";
+import type { IntentStanding, PaidResource, PaymentEvent, PaymentState, StoredPayment } from "./x402/record.js";
 import { readSide } from "./read-side.js";
 import { hasGrant } from "./modules.js";
 import { KIT_USER_AGENT } from "./version.js";
@@ -705,11 +705,9 @@ export function createKit(opts: KitOptions): Kit {
    * What is known of a verified x402 intent's payment, from what is stored.
    * `over`: asked by the execute that pays it, once it sends nothing more.
    */
-  async function paymentFacts(record: IntentRecord, p?: StoredPayment, note?: string, over = false): Promise<PaymentState> {
+  async function paymentFacts(record: IntentRecord, p?: StoredPayment, note?: string, over = false, resource?: PaidResource | null): Promise<PaymentState> {
     const id = record.intent.intent_id;
-    const { params, request } = record.params as BoundIntent;
-    const terms = params as { url?: unknown; payer?: unknown };
-    const u = record.unsigned as UnsignedX402Payment;
+    const { request } = record.params as BoundIntent;
     // "Taken" is read first: an execute that takes the intent during these reads then shows in the later ones.
     const paying = inFlight.has(id); // read before the awaits: one that comes back during them may not be in `p`
     const taken = paying || (store.consumed ? await store.consumed(id) : false);
@@ -723,14 +721,34 @@ export function createKit(opts: KitOptions): Kit {
       expired: !send && (request !== undefined || !taken) && past.some((r) => r.status === "expired"),
       in_flight: !over && (paying || inFlight.has(id)),
     };
+    return stateOf(record, stored, at, note, resource);
+  }
+
+  function stateOf(record: IntentRecord, p: StoredPayment, at: IntentStanding, note?: string, resource?: PaidResource | null): PaymentState {
+    const id = record.intent.intent_id;
+    const terms = (record.params as BoundIntent).params as { url?: unknown; payer?: unknown };
+    const u = record.unsigned as UnsignedX402Payment;
     const state = paymentState(
       {
         intent_id: id, network: u.network, asset: u.asset, amount: u.amount, pay_to: u.pay_to,
         url: typeof terms.url === "string" ? terms.url : u.resource, payer: typeof terms.payer === "string" ? terms.payer : null,
       },
-      stored, at, note,
+      p, at, note, resource,
     );
     return unrecorded.has(id) ? { ...state, counted: true } : state;
+  }
+
+  /**
+   * The state right after a paid request, with what came back. The seller may
+   * have been paid for it and the kit keeps no copy, so this never throws: when
+   * the store or the receipts cannot be read, `p` in memory says enough.
+   */
+  async function factsAfterAsking(record: IntentRecord, p: StoredPayment, asked: { note?: string; resource: PaidResource | null }, over: boolean): Promise<PaymentState> {
+    try {
+      return await paymentFacts(record, p, asked.note, over, asked.resource);
+    } catch {
+      return stateOf(record, p, { consumed: true, refused: false, expired: false, in_flight: false }, asked.note, asked.resource);
+    }
   }
 
   /**
@@ -755,7 +773,7 @@ export function createKit(opts: KitOptions): Kit {
 
   /** Sends the stored authorization once, keeps the answer, and reads the chain after it. Signs nothing. */
   async function askSeller(id: string, p: StoredPayment, beforeSending: () => Promise<void>) {
-    const save = (e: PaymentEvent) => store.addPayment!(id, sealEvent(secret, id, e));
+    const save = async (e: PaymentEvent) => store.addPayment!(id, sealEvent(secret, id, e));
     const out = await sendPaid(p.claim!, p.signature!, p.sends.length + 1, { fetch: ctx.fetch, userAgent: ctx.userAgent }, save, beforeSending);
     // Not kept = "sent: unknown" later, which is still true. What came back must reach the caller.
     if (out.answer) await save(out.answer).catch(() => undefined);
@@ -798,9 +816,8 @@ export function createKit(opts: KitOptions): Kit {
     await store.addPayment!(id, sealEvent(secret, id, { type: "signature", signature }));
     if (clock() >= Number(claim.valid_before) * 1000) throw new Error("the signature came after the authorization's time was over, so it was not sent to the seller");
     const p: StoredPayment = { claim, signature, sends: [], unsent: null, paid: null, unused: null, damaged: false };
-    const { what, resource, note } = await askSeller(id, p, go.beforeSending);
-    const state = await paymentFacts(record, p, note, true);
-    return { payment: resource ? { ...state, resource } : state, what };
+    const asked = await askSeller(id, p, go.beforeSending);
+    return { payment: await factsAfterAsking(record, p, asked, true), what: asked.what };
   }
 
   /**
@@ -846,8 +863,7 @@ export function createKit(opts: KitOptions): Kit {
       throw Object.assign(new Error(`the resource of intent ${id} was not asked for again: the current policy refuses it: ${refusalList(now.refusals)}`), { refusals: [...now.refusals] });
     }
     const asked = await askSeller(id, p, () => assertNotStopped(opts.stop, (why) => `the resource of intent ${id} was not asked for again: ${why}. Nothing was sent`, false));
-    const after = await paymentFacts(record, p, asked.note);
-    return asked.resource ? { ...after, resource: asked.resource } : after;
+    return factsAfterAsking(record, p, asked, false);
   }
 
   /**

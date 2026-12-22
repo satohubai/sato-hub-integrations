@@ -5,18 +5,23 @@ import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync,readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { x402PrepareAction } from "../src/actions/index.js";
 import { kitSurface } from "../src/adapters/_dispatch.js";
+import { runCli } from "../src/cli/index.js";
 import { fileIntentStore, loadOrCreateIntentSecret, memoryIntentStore } from "../src/intent/index.js";
 import type { KitOptions } from "../src/kit.js";
+import { createKitMcpServer, ERROR_META_KEY } from "../src/mcp/server.js";
+import { fileReceiptLog } from "../src/receipts/index.js";
 import { humanApprove } from "../src/signers/index.js";
 import type { StopState } from "../src/stop.js";
 import type { IntentStore, Kit } from "../src/types.js";
@@ -128,6 +133,7 @@ for (const version of [1, 2] as const) {
     const later = await kitOn(w).payment(intent_id);
     assert.deepEqual(facts(later), ["yes", "yes", "yes", "yes", true]);
     assert.equal(later.resource, undefined, "the resource is not kept");
+    assert.match(later.next, LOST);
     assertNoAuthorization(w, r, later);
     const [file] = records(w);
     assert.equal(statSync(join(w.dir, "intents", "x402")).mode & 0o777, 0o700);
@@ -333,6 +339,133 @@ for (const [when, o, want] of CRASHES) {
     assert.equal(await countedUsd(w), 0);
   });
 }
+
+// ── a resource that came is not lost ─────────────────────────────────────────
+
+const PREMIUM = '{"data":"premium"}';
+const LOST = /^The seller delivered the resource, and the kit does not keep the body\. It is paid: do not pay again\. If the resource was lost, it can be asked for again with the same authorization, which signs nothing new\.$/;
+
+/** Everything of the store and the receipt log that can break, once the seller has answered. */
+const BREAKS: Array<[string, (w: World, broken: () => boolean) => Partial<KitOptions>, "executed" | "sent_not_recorded"]> = (() => {
+  const log = (w: World) => fileReceiptLog(join(w.dir, "receipts.jsonl"));
+  const store = (w: World) => fileIntentStore(join(w.dir, "intents"));
+  const boom = (): never => { throw new Error("ENOSPC: no space left on device"); };
+  return [
+    ["a receipt log that cannot be read", (w, broken) => ({ receipts: { ...log(w), read: async () => (broken() ? boom() : log(w).read()) } }), "executed"],
+    ["a receipt log that cannot be written", (w, broken) => ({ receipts: { ...log(w), append: async (d) => (broken() ? boom() : log(w).append(d)) } }), "sent_not_recorded"],
+    ["a receipt log that cannot be read or written", (w, broken) => ({ receipts: { ...log(w), read: async () => (broken() ? boom() : log(w).read()), append: async (d) => (broken() ? boom() : log(w).append(d)) } }), "sent_not_recorded"],
+    ["a store that rejects", (w, broken) => ({ intents: { ...store(w), addPayment: async (i, e) => (broken() ? boom() : store(w).addPayment!(i, e)), consumed: async (i) => (broken() ? boom() : store(w).consumed!(i)), getPayment: async (i) => (broken() ? boom() : store(w).getPayment!(i)) } }), "executed"],
+    ["a store that throws at once", (w, broken) => ({ intents: { ...store(w), addPayment: (i, e) => (broken() ? boom() : store(w).addPayment!(i, e)), consumed: (i) => (broken() ? boom() : store(w).consumed!(i)), getPayment: (i) => (broken() ? boom() : store(w).getPayment!(i)) } }), "executed"],
+  ];
+})();
+for (const [what, over, want] of BREAKS) {
+  test(`x402: ${what} after the seller delivered does not lose the resource`, async (t) => {
+    const w = await world(t);
+    let broken = false;
+    w.seller.answer = (call, res) => { broken = true; w.seller.deliver(res, w.chain.settle(call.auth)); };
+    const kit = kitOn(w, over(w, () => broken));
+    const { intent_id } = await prep(kit, w);
+    const got = await kit.execute({ intent_id }).then((r) => ({ code: r.status as string, payment: r.payment! }), (e: PayError) => ({ code: e.name, payment: e.payment! }));
+    assert.equal(got.code, want === "executed" ? "executed" : "SentNotRecordedError");
+    assert.equal(got.payment.resource!.body, PREMIUM);
+    assert.deepEqual(facts(got.payment), ["yes", "yes", "yes", "yes", true]);
+    assert.equal(got.payment.next, "Delivered, in this answer only: the kit does not keep the body. It is paid: do not pay again.");
+
+    // The same when it is asked for again.
+    broken = false;
+    const again = await kit.payment(intent_id, { ask_again: true });
+    assert.equal(again.resource!.body, PREMIUM);
+    assert.equal(again.delivered, "yes");
+    assert.deepEqual([w.asked.length, w.seller.paid.length], [1, 2]);
+    assert.equal(w.seller.paid[1]!.header, w.seller.paid[0]!.header);
+  });
+}
+
+test("x402: when the receipt cannot be written, every door still hands over the resource", async (t) => {
+  type Body = { code: string; payment?: PaymentState };
+  const broken = (w: World): Partial<KitOptions> => {
+    const log = fileReceiptLog(join(w.dir, "receipts.jsonl"));
+    return { receipts: { ...log, append: async (d) => (w.seller.paid.length > 0 ? Promise.reject(new Error("ENOSPC: no space left on device")) : log.append(d)) } };
+  };
+  const check = (e: Body, door: string) => {
+    assert.equal(e.code, "sent_not_recorded", door);
+    assert.equal(e.payment!.resource!.body, PREMIUM, door);
+  };
+  const a = await world(t);
+  const kitA = kitOn(a, broken(a));
+  const env = await kitSurface(kitA, { actions: [x402PrepareAction()], policy: pays }).call("execute", { intent_id: (await prep(kitA, a)).intent_id });
+  check((env as { error: Body }).error, "adapter");
+
+  const m = await world(t);
+  const kitM = kitOn(m, broken(m));
+  const { intent_id } = await prep(kitM, m);
+  const server = createKitMcpServer(kitM, { actions: [x402PrepareAction()], policy: pays });
+  const client = new Client({ name: "test", version: "0.0.0" });
+  const [x, y] = InMemoryTransport.createLinkedPair();
+  await server.connect(x);
+  await client.connect(y);
+  const r = await client.callTool({ name: "execute", arguments: { intent_id } });
+  await client.close();
+  await server.close();
+  check(r._meta?.[ERROR_META_KEY] as Body, "MCP");
+  assert.match((r.content as Array<{ text: string }>)[0]!.text, /premium/);
+
+  // The CLI, in both forms. Only the seller on this machine is reached: any other address is refused here.
+  const real = globalThis.fetch;
+  t.after(() => { globalThis.fetch = real; });
+  for (const json of [true, false]) {
+    const c = await world(t);
+    globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
+      if (!String(url).startsWith(c.seller.url)) throw new Error("no network in this test");
+      return real(url, init);
+    }) as typeof fetch;
+    const sato = join(c.dir, ".sato");
+    const fork = { ...pays, network: "fork" as const }; // the CLI's one signer from the environment works there only
+    writeFileSync(join(c.dir, "policy.json"), JSON.stringify(fork));
+    c.now = Date.now();
+    const kitC = kitOn(c, { policy: fork, intents: fileIntentStore(join(sato, "intents")), secret: await loadOrCreateIntentSecret(sato), receipts: fileReceiptLog(join(sato, "receipts.jsonl")) });
+    const made = await prep(kitC, c);
+    c.seller.answer = (_call, res) => {
+      rmSync(join(sato, "receipts.jsonl"));
+      mkdirSync(join(sato, "receipts.jsonl")); // no receipt can be read or written any more
+      c.seller.deliver(res, null);
+    };
+    let stdout = "";
+    let stderr = "";
+    const exit = await runCli(["execute", "--intent", made.intent_id, ...(json ? ["--json"] : [])], {
+      cwd: c.dir, env: { SATO_SIGNER: "viem-local-fork", SATO_FORK_PRIVATE_KEY: c.key }, isTTY: false, stdout: (s) => { stdout += s; }, stderr: (s) => { stderr += s; },
+    });
+    assert.equal(exit, 1, stdout + stderr);
+    const out = JSON.parse(stdout) as { error?: Body; payment?: PaymentState };
+    if (json) check(out.error!, "CLI --json");
+    else {
+      assert.equal(out.payment!.resource!.body, PREMIUM, "CLI");
+      assert.match(stderr, /sent_not_recorded: send_state sent/);
+    }
+  }
+});
+
+test("x402: a process killed after the answer was kept leaves `delivered`, and says how to get the resource again", async (t) => {
+  const w = await world(t);
+  const { said, signal, raw } = await child(w, { die: "answer" }).done;
+  assert.equal(signal, "SIGKILL", raw);
+  const id = said[0]!.intent_id as string;
+  const kit = kitOn(w);
+  const again = await prep(kit, w, RID);
+  assert.deepEqual([again.intent_id, again.request!.state], [id, "executed"]);
+  assert.match(again.request!.payment!.next, /^The seller delivered the resource, and the kit does not keep the body\. The payment is not confirmed on chain; look again later, and do not pay again\. If the resource was lost, it can be asked for again with the same authorization, which signs nothing new and can settle this payment if it has not settled\.$/);
+  w.chain.used.add(w.seller.paid[0]!.auth.nonce.toLowerCase()); // the child had a chain of its own
+  const looked = await kit.payment(id);
+  assert.deepEqual(facts(looked), ["yes", "yes", "yes", "yes", true]);
+  assert.match(looked.next, LOST);
+  assert.equal(looked.resource, undefined);
+  const got = await kit.payment(id, { ask_again: "if_settled" });
+  assert.equal(got.resource!.body, PREMIUM);
+  assert.deepEqual([signerCalls(w), w.asked.length, w.seller.paid.length], [1, 0, 2], "nothing new was signed");
+  assert.equal(w.seller.paid[1]!.header, w.seller.paid[0]!.header);
+  assert.equal(await countedUsd(w), 60);
+  assertNoAuthorization(w, looked, got);
+});
 
 // ── looking while it is being paid ───────────────────────────────────────────
 
