@@ -129,7 +129,7 @@ export function plan(policy: SatoPolicy, signer: string, network?: string): Plan
     for (const id of scopeIds) groups.push({ chain_id: id, addresses: null, nativeCap: nativeCaps.get(id) ?? null });
   } else {
     groups.push({ chain_id: null, addresses: null, nativeCap: minCap });
-    not.push({ field: "allow_chains", reason: "allow_chains is empty, so this document has no chain condition and does not limit which chain, BNB Chain (chain id 56) included. The kit's pre-flight refuses BNB Chain until allow_chains names it." });
+    not.push({ field: "allow_chains", reason: "allow_chains is empty, so this document has no chain condition and does not limit which chain a transaction is on, BNB Chain (chain id 56) included. The kit's pre-flight refuses BNB Chain until allow_chains names it." });
     if (nativeCaps.size > 1) not.push({ field: "max_per_trade", reason: `With no chain allowlist the native caps collapse to the smallest one on every chain: ${unscopedCaps.join(", ")}.` });
   }
   return { groups, tokenCaps, not };
