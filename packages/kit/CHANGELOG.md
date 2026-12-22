@@ -22,7 +22,8 @@
   cannot check it. `SATO_SIGNER=viem-local-fork` works as before. "Upgrading" in the README lists the
   setups this stops.
 - **Prepared intents record their policy network (additive).** `prepare` returns `policy_network`,
-  covered by the intent id's HMAC; type `KitPreparedIntent`. Intents saved without it still execute.
+  covered by the intent id's HMAC; type `KitPreparedIntent`. Intents saved without it by an
+  unreleased build still execute; 0.1.x intents must be prepared again.
 - **`proposeIntent` refuses a mainnet payload unless `policy_network` is `mainnet` (stricter).** An
   intent prepared under the default `fork` policy could reach Sato OS with a real mainnet chain name.
   The error is `SatoOsError` with code `refused_intent`; no request is made.

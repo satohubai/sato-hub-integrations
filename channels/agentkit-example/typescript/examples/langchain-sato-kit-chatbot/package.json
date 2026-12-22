@@ -1,6 +1,6 @@
 {
   "name": "@coinbase/langchain-sato-kit-chatbot-example",
-  "description": "AgentKit LangChain chatbot with the Sato Kit: prepare, policy pre-flight and simulation before a person approves each signature",
+  "description": "AgentKit LangChain chatbot with the Sato Kit: prepare, policy pre-flight and simulation before a person approves each Sato Kit signature",
   "version": "1.0.0",
   "private": true,
   "author": "Coinbase Inc.",

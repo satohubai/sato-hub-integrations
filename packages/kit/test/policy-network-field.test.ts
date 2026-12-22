@@ -27,19 +27,21 @@ for (const network of ["fork", "testnet", "mainnet"] as const) {
   }));
 }
 
-test("an intent saved without the field still passes its integrity check and executes", () => inTemp(async (dir) => {
-  // The file the kit wrote at 90ed01b, before the field existed (SECRET and clock from kit-fixtures).
-  const saved = await readFile(new URL("../../test/fixtures/saved-intent.binding2.no-policy-network.json", import.meta.url), "utf8");
-  const rec = JSON.parse(saved) as IntentRecord;
-  assert.equal("policy_network" in rec.intent, false);
-  assert.equal("policy_network" in (rec.params as object), false);
-  await mkdir(join(dir, "intents"), { recursive: true });
-  await writeFile(join(dir, "intents", `${rec.intent.intent_id}.json`), saved);
-  const log: string[] = [];
-  const r = await kitFor(dir, "testnet", log).execute({ intent_id: rec.intent.intent_id });
-  assert.equal(r.status, "executed");
-  assert.deepEqual(log, ["evm_tx"]);
-}));
+for (const network of ["testnet", "mainnet"] as const) {
+  test(`an intent saved without the field still passes its integrity check and executes: ${network} policy`, () => inTemp(async (dir) => {
+    // The file the kit wrote at 90ed01b, before the field existed (SECRET and clock from kit-fixtures).
+    const saved = await readFile(new URL("../../test/fixtures/saved-intent.binding2.no-policy-network.json", import.meta.url), "utf8");
+    const rec = JSON.parse(saved) as IntentRecord;
+    assert.equal("policy_network" in rec.intent, false);
+    assert.equal("policy_network" in (rec.params as object), false);
+    await mkdir(join(dir, "intents"), { recursive: true });
+    await writeFile(join(dir, "intents", `${rec.intent.intent_id}.json`), saved);
+    const log: string[] = [];
+    const r = await kitFor(dir, network, log).execute({ intent_id: rec.intent.intent_id });
+    assert.equal(r.status, "executed");
+    assert.deepEqual(log, ["evm_tx"]);
+  }));
+}
 
 type Edit = (rec: { intent: Record<string, unknown>; params: Record<string, unknown> }) => void;
 const EDITS: Record<string, Edit> = {
