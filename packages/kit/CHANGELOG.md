@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- **A testnet policy refuses mainnet chains at prepare (stricter).** `network_mainnet_not_enabled`
+  never fired for swap, bridge, ERC-8004 registration, approval revokes, x402, AgentKit, GOAT and
+  Safe intents, because the network it checked was copied from the policy. It is now the network of
+  the chain in the request; a bridge counts both ends. If you prepare on a mainnet chain under
+  `"network": "testnet"`, use a testnet chain or set `"network": "mainnet"` in your policy file. A
+  `fork` policy still prepares EVM intents with mainnet chain names.
+- **x402 has no fork mode (stricter).** `x402.prepare` uses the network of the requirement being paid,
+  so a mainnet payment is refused under `fork` as well as `testnet`: the seller is real either way.
+  Solana actions already worked like this and are unchanged.
+- **Under a `fork` or `testnet` policy, `execute` refuses a mainnet payload (stricter).** The rule is
+  `network_mainnet_not_enabled`, reported like any other refusal at execute; nothing is signed and the
+  intent stays unused. The network is read from the payload, not from what prepare recorded, so an
+  intent prepared before this change is covered. A chain name and a chain id must both name a test
+  chain (`TEST_CHAIN_IDS`, 31337 included); missing, unknown or disagreeing values count as mainnet.
+  Typed data must also have a test `chainId` in its signed domain, so a proposal for a Safe below
+  1.3.0 is refused on a testnet too: a signature with no chain id is not tied to a testnet. The
+  refusal is skipped for a signer with `testOnly: true`, which is the signer's own claim; the kit
+  cannot check it. `SATO_SIGNER=viem-local-fork` works as before. "Upgrading" in the README lists the
+  setups this stops.
+- **Prepared intents record their policy network (additive).** `prepare` returns `policy_network`,
+  covered by the intent id's HMAC; type `KitPreparedIntent`. Intents saved without it still execute.
+- **`proposeIntent` refuses a mainnet payload unless `policy_network` is `mainnet` (stricter).** An
+  intent prepared under the default `fork` policy could reach Sato OS with a real mainnet chain name.
+  The error is `SatoOsError` with code `refused_intent`; no request is made.
 - **An uncertain send stays counted (stricter).** When `execute` has handed the payload to the
   signer and the signer throws, the send may already have been broadcast. Until now its receipt was
   `failed` and its USD left the daily total, so the same budget could be spent twice. Now:

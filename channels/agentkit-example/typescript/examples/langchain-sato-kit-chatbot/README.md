@@ -23,8 +23,9 @@ wallet provider (here CDP) holds the key and applies its own policies.
 
 - It does not sign without a person: `execute` and the signer both ask at the terminal, and only an
   explicit `y` approves. There is no autonomous mode.
-- It does not run on mainnet: `policy.json` says `"network": "testnet"`. Mainnet needs the person to
-  change that file.
+- It does not prepare or send mainnet transactions: `policy.json` allows `base-sepolia` only
+  (`allow_chains`), and its `network` is `testnet`. Mainnet needs the person to change both. Reads and
+  quotes can still ask about mainnet chains.
 - It does not treat the pre-flight as enforcement. What enforces is the wallet provider and its
   policies.
 - It does not estimate an unknown USD value: with `unknown_verdict: "refuse"` such a trade is refused.

@@ -11,6 +11,10 @@ What it is not: not a wallet, not a custodian, not an agent framework, and not a
 It never holds funds and ships no keys.
 
 - **Fork by default.** A policy's `network` defaults to `fork`; mainnet needs an explicit opt-in.
+  `testnet` refuses mainnet chains at prepare. `fork` accepts EVM mainnet chain names, because a
+  local fork uses them, so an intent prepared under `fork` can carry a real mainnet chain id: do not
+  submit one through another wallet. `execute` refuses a mainnet payload under either, unless the
+  signer declares `testOnly` (see "Honest limits").
 - **Pre-flight vs enforcement.** The kit's policy check runs before an intent is returned and says
   which rule refused and why. It does not enforce anything once a key is in play. Enforcement lives
   in the signer (e.g. a CDP policy compiled from the same file).
@@ -40,6 +44,15 @@ if you use its subpath.
   nothing: enforcement is the signer's (a CDP, Privy or Turnkey policy compiled from the same
   `policy.json`, OWS's policy engine, or a Safe's owners). `viemLocalSigner` enforces only its
   mainnet refusal.
+- **What the mainnet refusal at `execute` reads.** Unless the policy's `network` is `mainnet`,
+  `execute` refuses a payload for a mainnet (`network_mainnet_not_enabled`), signs nothing and leaves
+  the intent unused. It reads the payload: the chain name and chain id of a transaction, and for typed
+  data also the `chainId` in its signed domain. A value that is missing, unknown or disagrees with
+  another counts as mainnet. Two things it cannot check:
+  - `testOnly: true` on a signer is the signer's own claim that it refuses mainnets. The refusal is
+    skipped for such a signer, so set it on your own signer only if that is true.
+  - A Solana transaction does not say which cluster it is for. The kit goes by the payload's
+    `solana` or `solana-devnet` label, so point `solanaRpc` for `solana-devnet` at devnet.
 - **x402 execution scope.** `x402.prepare` reads what an x402 resource asks to be paid and returns a
   priced, policy-checked intent. `execute` does not send x402 payments: it sends EVM transactions,
   EIP-712 typed data (Safe proposals) and Solana transactions only. Pay through your x402 client.
@@ -235,6 +248,22 @@ Also expect:
   with `anvil --chain-id 31337` and pass `fork: true`.
 - **`solanaLocalSigner` sends only to the devnet genesis.** A local validator or testnet RPC is
   refused, where 0.1.x refused only mainnet-beta.
+- **A `testnet` policy refuses mainnet chains at `prepare`.** 0.1.x let them through. Use a testnet
+  chain, or set `"network": "mainnet"`. `x402.prepare` refuses a mainnet payment under `fork` too:
+  the seller is real, so there is no fork mode for it.
+- **Under `fork` or `testnet`, `execute` refuses a mainnet payload** unless the signer is `testOnly`,
+  whenever the intent was prepared. That stops these setups, which 0.1.x ran:
+  - a CDP, OWS, `allowMainnet: true` or custom signer on a mainnet chain, including through
+    `humanApprove`, AgentKit or GOAT. If you mean mainnet, set `"network": "mainnet"`;
+  - a hosted or local fork that uses such a signer with a mainnet chain name. Use
+    `viemLocalSigner` with `fork: true`, or set `testOnly: true` on a signer of your own that
+    refuses mainnets;
+  - a proposal for a mainnet Safe, and typed data with no `chainId` in its signed domain, which
+    includes every Safe below 1.3.0, on a testnet as well. A signature with no chain id is not tied to
+    a testnet.
+- **`proposeIntent` refuses a mainnet payload unless the intent was prepared under a `mainnet`
+  policy.** An intent prepared before this version does not record its policy network, so prepare it
+  again.
 - **`execute` has new errors and codes.** See "Spending limits in the library" above and "Host
   adapters: envelope and error codes" below.
 
@@ -352,8 +381,10 @@ curl -fsSL -o .claude/skills/base-mcp/plugins/sato-kit.md \
   https://raw.githubusercontent.com/satohubai/sato-hub-integrations/main/channels/base-mcp/sato-kit.md
 ```
 
-Then write your own `policy.json` (the plugin file has a starting point; without one the default
-policy refuses every mainnet request), set `SATO_RPC_URL_BASE`, and ask for the plugin by name:
+Then write your own `policy.json` before submitting anything (the plugin file has a starting point).
+Without one the network is `fork`: `prepare` still returns a transaction with the real Base chain id,
+with no spend limits set, and Base's wallet, not `execute`, is what submits it. Set
+`SATO_RPC_URL_BASE`, and ask for the plugin by name:
 "Use the Sato Kit plugin to swap 5 USDC for WETH on Base." Base routes to a plugin only when you
 name it. Chat-only surfaces (Claude.ai, ChatGPT) cannot run the kit, and the plugin says so and stops.
 
@@ -363,4 +394,4 @@ name it. Chat-only surfaces (Claude.ai, ChatGPT) cannot run the kit, and the plu
 
 ## Sato OS hand-off (`@satohub/kit/sato-os`)
 
-In live mode an agent can send prepared intents to a self-hosted Sato OS for a person's approval and signing there, instead of signing locally. `attachToSatoOs({ baseUrl, name, goal, walletAddresses, chains })` attaches the agent and stores its scoped token in `.sato/sato-os.json` (mode 0600, gitignored; never returned or printed). `proposeIntent(prepared, { baseUrl, token })` files the intent (unsigned payload, summary, policy verdict, simulation, fee disclosure) through Sato OS's `sato_os_create_action_proposal` tool and returns `{ proposal_id, status }`. A refused or expired intent is never sent. Nothing in this path signs or broadcasts.
+In live mode an agent can send prepared intents to a self-hosted Sato OS for a person's approval and signing there, instead of signing locally. `attachToSatoOs({ baseUrl, name, goal, walletAddresses, chains })` attaches the agent and stores its scoped token in `.sato/sato-os.json` (mode 0600, gitignored; never returned or printed). `proposeIntent(prepared, { baseUrl, token })` files the intent (unsigned payload, summary, policy verdict, simulation, fee disclosure) through Sato OS's `sato_os_create_action_proposal` tool and returns `{ proposal_id, status }`. A refused or expired intent is never sent. Neither is a mainnet payload unless the intent's `policy_network` is `mainnet`, that is, it was prepared under a policy with `"network": "mainnet"`: under the default `fork` policy an intent can carry a real mainnet chain name, and Sato OS would act on it. An intent with no `policy_network` counts as not mainnet. `proposeIntent` reads the object it is given; it cannot check that nobody edited it. Nothing in this path signs or broadcasts.
