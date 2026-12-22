@@ -93,7 +93,7 @@ export function parseBridgeInput(input: unknown, action: string, requireFrom: bo
   const from_chain = evmChain(o.from_chain, SWAP_CHAINS, action);
   const to_chain = evmChain(o.to_chain, SWAP_CHAINS, action);
   if (from_chain === to_chain) {
-    throw new ActionInputError(`${action}: from_chain and to_chain are the same; a same-chain trade is swap.quote / swap.prepare`);
+    throw new ActionInputError(`${action}: from_chain and to_chain are the same; a same-chain trade is swap.quote (or, in trade mode, swap.prepare)`);
   }
   for (const f of ["from_token", "to_token"] as const) {
     if (typeof o[f] !== "string" || !TOKEN_RE.test(o[f] as string)) throw new ActionInputError(`${action}: ${f} must be a 0x address or a token symbol`);

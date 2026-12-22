@@ -24,7 +24,10 @@
   results, the text of consumed AgentKit and GOAT tools, and `solanaJsonRpc`'s errors. Match on
   `error.code`, not on the text. Not covered: `kit.read()` called in your own code still throws viem's
   error as it is, an error's `cause` is the original, and a provider that builds its own RPC client is
-  not known to the kit.
+  not known to the kit. When a server repeats part of the address on its own, these are not taken out
+  either: a path or query key under 16 characters, a user name or password under 8, a key in a
+  subdomain without the rest of the host, and a user name or password of any length when the server
+  answered with an HTTP error, because viem drops it from the address that error holds.
 
 - **A testnet policy refuses mainnet chains at prepare (stricter).** `network_mainnet_not_enabled`
   never fired for swap, bridge, ERC-8004 registration, approval revokes, x402, AgentKit, GOAT and
@@ -191,8 +194,9 @@
     through the UTC day the intent expires, also when the call fails. The hand-off does not check
     `max_usd_per_day`. With the new option `receipts` (`kit.receipts`), it also refuses an intent whose
     receipt says `refused`, `expired`, `executed` or `failed`, one that has no receipt there, and any
-    intent when the log cannot be read. That covers a "used" mark lost in a power cut; without
-    `receipts` it is not covered.
+    intent when the log cannot be read. That covers a "used" mark lost in a power cut only when the
+    receipt that ended the intent was kept. It does not when that receipt was lost too, when the use
+    left none (an earlier proposal writes no receipt), or without `receipts`.
   - For an intent with a `request_id`, a `refused` receipt stops `execute` for good, as an `expired` one
     does, also when the intent's "used" mark was lost in a power cut. An intent its request record does
     not name says that an earlier send cannot be ruled out, also after it expired; it no longer suggests

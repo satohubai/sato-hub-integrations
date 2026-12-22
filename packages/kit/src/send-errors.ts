@@ -16,7 +16,9 @@ export type SendReference = {
   typed_data_signature?: string;
 };
 
-const URL_RE = /[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi;
+// These run on text a stranger can choose (a contract's revert reason), so their cost must stay linear in its length.
+// Here the lookbehind does that: one try per run of scheme characters, not one per character. $1 is what stood before the URL.
+const URL_RE = /(?<![a-z0-9+.-])([0-9+.-]*)([a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+)/gi;
 const HEX_RUN_RE = /(?:0x)?[0-9a-f]{32,}/gi;
 const ADDRESS_RE = /^0x[0-9a-f]{40}$/i;
 const LONG_RUN_RE = /[A-Za-z0-9+/=_-]{100,}/g;
@@ -26,23 +28,43 @@ const redactRuns = (text: string): string =>
 
 const escaped = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+/** What `clean` returns, or a fixed sentence when it throws: that error could quote the very text being cleaned. */
+function cleaned(clean: () => string): string {
+  try {
+    return clean();
+  } catch {
+    return "the error's text could not be cleaned, so it is not shown";
+  }
+}
+
 /** Text with whole URLs, long hex and long base64/base58 runs taken out (see publicMessage). `keep` lists exact strings that stay. */
 export function redactText(text: string, keep: readonly string[] = []): string {
-  const noUrls = text.replace(URL_RE, (url) => (keep.includes(url) ? url : "[url removed]"));
+  return cleaned(() => redacted(text, keep));
+}
+
+function redacted(text: string, keep: readonly string[]): string {
+  const noUrls = text.replace(URL_RE, (_all, before: string, url: string) => before + (keep.includes(url) ? url : "[url removed]"));
   if (keep.length === 0) return redactRuns(noUrls);
   // Only where it stands alone: a kept string inside a longer run would cut that run into pieces too short to be seen as one.
   const any = [...keep].sort((a, b) => b.length - a.length).map(escaped).join("|");
   return noUrls.split(new RegExp(`(?<![A-Za-z0-9+/=_-])(${any})(?![A-Za-z0-9+/=_-])`)).map((part, i) => (i % 2 ? part : redactRuns(part))).join("");
 }
 
-/** The RPC addresses viem's errors name, on an error or on what caused it: in `url`, and in a "URL: ..." line of the full message. */
+/**
+ * The RPC addresses an error, or what caused it, holds in `url`: viem sets that
+ * field on every error that names the RPC. Never read from the text, where a
+ * contract or a server could name the words to remove. For the same reason the
+ * direct cause of an OffchainLookupError is passed over: that request went to a
+ * gateway the contract chose.
+ */
 function rpcAddresses(e: unknown): string[] {
   const urls: string[] = [];
   let cur = e;
+  let gateway = false;
   for (let i = 0; cur instanceof Error && i < 10; i++) {
     const url = (cur as { url?: unknown }).url;
-    if (typeof url === "string") urls.push(url);
-    for (const m of cur.message.matchAll(/^URL: (\S+)$/gm)) urls.push(m[1]!);
+    if (typeof url === "string" && !gateway) urls.push(url);
+    gateway = cur.name === "OffchainLookupError";
     cur = cur.cause;
   }
   return urls;
@@ -54,7 +76,7 @@ function rpcAddresses(e: unknown): string[] {
  * so the parts of any address the error names go too.
  */
 export function redactFrom(e: unknown, text: string, keep: readonly string[] = []): string {
-  return redactText(withoutAddresses(text, rpcAddresses(e)), keep);
+  return cleaned(() => redactText(withoutAddresses(text, rpcAddresses(e)), keep));
 }
 
 function ownText(e: unknown): string {
@@ -70,7 +92,7 @@ function ownText(e: unknown): string {
  * full message repeats the RPC URL and the request body.
  */
 export function publicMessage(e: unknown): string {
-  return redactFrom(e, ownText(e));
+  return cleaned(() => redactFrom(e, ownText(e)));
 }
 
 const READABLE = Symbol.for("@satohub/kit:readable");
@@ -111,7 +133,7 @@ export function readableParts(e: unknown): string[] {
  * signer's error carries no such mark, so it is redacted in full.
  */
 export function storeMessage(e: unknown): string {
-  return redactFrom(e, ownText(e), readableParts(e));
+  return cleaned(() => redactFrom(e, ownText(e), readableParts(e)));
 }
 
 /**
@@ -136,9 +158,25 @@ export function doorMessage(e: unknown): string {
  * Text that passed through something holding `urls` (an endpoint's own words, a
  * provider's output), without those addresses, their host, and the parts of them
  * that can be a key: a user name or password of 8 characters or more, and a path
- * or query part of 16 or more. Other addresses in the text stay.
+ * or query part of 16 or more. Each goes as written and percent-decoded. Other
+ * addresses in the text stay.
  */
 export function withoutAddresses(text: string, urls: Iterable<string>): string {
+  // Plain search, longest first, and no pattern: an error about a pattern quotes it, address included.
+  return cleaned(() => addressParts(urls).reduce((left, part) => left.split(part).join("[rpc address removed]"), text));
+}
+
+/** `s` with its percent codes decoded; the malformed ones stay as they are. */
+const decoded = (s: string): string =>
+  s.replace(/(?:%[0-9a-f]{2})+/gi, (codes) => {
+    try {
+      return decodeURIComponent(codes);
+    } catch {
+      return codes;
+    }
+  });
+
+function addressParts(urls: Iterable<string>): string[] {
   const found = new Set<string>();
   for (const url of urls) {
     const [, user = "", host = "", rest = ""] = /^(?:[a-z][a-z0-9+.-]*:\/\/)?(?:([^/?#@]*)@)?([^/?#]*)(.*)$/is.exec(url) ?? [];
@@ -147,10 +185,9 @@ export function withoutAddresses(text: string, urls: Iterable<string>): string {
     for (const part of user.split(":")) if (part.length >= 8) found.add(part);
     for (const part of [rest, ...rest.split(/[/?&=#]/)]) if (part.length >= 16) found.add(part);
   }
+  for (const part of [...found]) found.add(decoded(part));
   found.delete("");
-  if (found.size === 0) return text;
-  const any = [...found].sort((a, b) => b.length - a.length).map(escaped).join("|");
-  return text.replace(new RegExp(any, "g"), "[rpc address removed]");
+  return [...found].sort((a, b) => b.length - a.length);
 }
 
 /**
