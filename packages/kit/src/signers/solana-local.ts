@@ -13,15 +13,16 @@
  *   chain label. A Solana signature names a recent blockhash, not a cluster, so
  *   do not fund this key on mainnet-beta.
  * - `generate: true` makes a throwaway key held only in memory.
- * - Its EVM methods throw: it signs Solana transactions only.
+ * - It has no EVM methods and no `address`: use `publicKey()`.
  *
  * The kit's policy is a pre-flight that explains refusals; this signer does
  * not enforce policy beyond the devnet-only rule above.
  */
-import type { OdaChain, UnsignedSolanaTx } from "../spec/index.js";
-import type { SignedSolanaTx, Signer, SolanaRpcProvider } from "../types.js";
+import type { UnsignedSolanaTx } from "../spec/index.js";
+import type { SignedSolanaTx, SolanaRpcProvider, SolanaSigner } from "../types.js";
 import { SOLANA_DEVNET_GENESIS_HASH, SOLANA_MAINNET_GENESIS_HASH, sendSignedSolanaTx } from "../solana/index.js";
-import { SignerNotSentError, afterSigning, beforeSigning } from "./shared.js";
+import { described } from "./family.js";
+import { afterSigning, beforeSigning } from "./shared.js";
 
 export type SolanaLocalSignerOptions = (
   | { secretKey: Uint8Array; generate?: false }
@@ -45,8 +46,8 @@ async function loadSolanaKit(): Promise<SolanaKitModule> {
   }
 }
 
-/** A devnet-only Solana signer. `address` resolves to the base58 public key. */
-export type SolanaLocalSigner = Signer & {
+/** A devnet-only Solana signer. Its account is `publicKey()`. */
+export type SolanaLocalSigner = SolanaSigner & {
   kind: "solana-local";
   /** The base58 public key (fee payer). */
   publicKey(): Promise<string>;
@@ -87,27 +88,14 @@ export function solanaLocalSigner(opts: SolanaLocalSignerOptions): SolanaLocalSi
     return { transaction_base64: k.getBase64EncodedWireTransaction(signed), signature: k.getSignatureFromTransaction(signed) };
   }
 
-  const refuseEvm = (): never => {
-    throw new SignerNotSentError("solanaLocalSigner signs Solana transactions only");
-  };
+  const publicKey = async (): Promise<string> => (await keyPair()).address;
 
-  return {
+  const signer: SolanaLocalSigner = {
     kind: "solana-local",
     // It sends only to the devnet genesis and signs only payloads labelled devnet,
     // with no mainnet switch. The label is not proof of a cluster (see above).
     testOnly: true,
-    async address(_chain: OdaChain) {
-      return (await keyPair()).address as unknown as `0x${string}`;
-    },
-    async publicKey() {
-      return (await keyPair()).address;
-    },
-    async sendTransaction() {
-      return refuseEvm();
-    },
-    async signTypedData() {
-      return refuseEvm();
-    },
+    publicKey,
     async signSolanaTransaction(tx: UnsignedSolanaTx) {
       return sign(await beforeSigning(() => readyToSign(tx)));
     },
@@ -127,4 +115,20 @@ export function solanaLocalSigner(opts: SolanaLocalSignerOptions): SolanaLocalSi
       return { signature: await afterSigning(() => sendSignedSolanaTx(rpc, signed)) };
     },
   };
+  return described(signer, {
+    families: {
+      solana: {
+        account: publicKey,
+        // Signing alone asks no RPC, so the devnet genesis check happens only when this signer sends.
+        // The kit therefore never sends what signSolanaTransaction returns: that is the caller's to submit.
+        operations: { ...(opts.rpc ? { send_transaction: "signer" as const } : {}), sign_transaction: "elsewhere" },
+      },
+    },
+    enforces: [], // the key is in this process: whatever runs here can use it
+    checks: [
+      "the transaction is labelled solana-devnet and its fee payer is this key",
+      ...(opts.rpc ? ["before sending, the RPC reports the devnet genesis hash"] : []),
+    ],
+    approval: "none",
+  });
 }

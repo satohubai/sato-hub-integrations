@@ -22,7 +22,7 @@ import { humanApprove, solanaLocalSigner, viemLocalSigner } from "../src/signers
 import { SOLANA_MAINNET_GENESIS_HASH, solanaJsonRpc } from "../src/solana/index.js";
 import { SOLANA_SIGNATURE_RE, validateReceipt, validateUnsignedPayload } from "../src/spec/index.js";
 import type { UnsignedSolanaTx, UnsignedTypedData } from "../src/spec/index.js";
-import type { PrepareAction, Signer, SolanaRpc } from "../src/types.js";
+import type { AnySigner, PrepareAction, SolanaRpc } from "../src/types.js";
 import { SECRET, T0, descriptor, fakeEvaluator, fakeSigner, okSim, policy, rpc } from "./kit-fixtures.js";
 
 const DEVNET_GENESIS = "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG";
@@ -185,14 +185,14 @@ function solanaAction(u: UnsignedSolanaTx): PrepareAction {
     async build() {
       return {
         params: { memo: "sato-kit test" }, unsigned: u,
-        facts: { action: "test.sol_send", chain: "base-sepolia", network: "testnet", usd_value: 0, usd_spent_today: 0 },
+        facts: { action: "test.sol_send", chain: "solana-devnet", network: "testnet", usd_value: 0, usd_spent_today: 0 },
         summary: "Send a memo on Solana devnet.", fee_disclosure: null,
       };
     },
   };
 }
 
-async function solSetup(o: { simErr?: unknown; noRpc?: boolean; signer?: Signer } = {}) {
+async function solSetup(o: { simErr?: unknown; noRpc?: boolean; signer?: AnySigner } = {}) {
   const fake = fakeSolanaRpc(o);
   const local = solanaLocalSigner({ generate: true, rpc: () => fake.rpc });
   const u = await unsignedSolana(await local.publicKey());
@@ -261,7 +261,7 @@ test("solanaLocalSigner refuses mainnet: by chain label and by the RPC's genesis
   await assert.rejects(s.sendSolanaTransaction(await unsignedSolana(pk, "solana")), /devnet-only/);
   await assert.rejects(s.sendSolanaTransaction(await unsignedSolana(pk)), /mainnet-beta genesis/);
   assert.equal(fake.calls.some((c) => c.method === "sendTransaction"), false);
-  await assert.rejects(s.sendTransaction({} as never), /Solana transactions only/);
+  for (const m of ["address", "sendTransaction", "signTypedData"]) assert.equal(m in s, false, `${m}: it has no EVM side`);
   assert.throws(() => solanaLocalSigner({ secretKey: new Uint8Array(32) }), /64-byte/);
 });
 

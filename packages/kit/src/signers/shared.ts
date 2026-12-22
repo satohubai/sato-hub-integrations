@@ -1,6 +1,8 @@
 // SIGNER builder. Helpers shared by the signer adapters. No runtime dependencies.
 import type { UnsignedEvmTx } from "../spec/index.js";
 import { publicMessage } from "../send-errors.js";
+import { EVM_CHAIN_IDS } from "../actions/_util.js";
+import type { EvmChain } from "../actions/_util.js";
 
 /**
  * Chain ids of the mainnets the kit knows. A signer built for fork/testnet use
@@ -101,6 +103,19 @@ export function assertUnsignedEvmTx(tx: UnsignedEvmTx): void {
   if (!ADDR_RE.test(tx.to)) throw new Error("signer: `to` is not a 20-byte hex address");
   if (!HEX_RE.test(tx.data) || tx.data.length % 2 !== 0) throw new Error("signer: `data` is not 0x-prefixed hex");
   if (!/^\d+$/.test(tx.value)) throw new Error("signer: `value` must be wei as a decimal string");
+}
+
+/**
+ * Refuses a transaction whose chain name and chain_id are for different chains.
+ * Every EVM signer calls it, because some go by the name (CDP) and some by the
+ * id (OWS, viem). A name the kit does not know has no id to compare. 31337 is a
+ * local fork, which keeps the forked chain's name.
+ */
+export function assertChainNameMatchesId(tx: Pick<UnsignedEvmTx, "chain" | "chain_id">): void {
+  const known = Object.hasOwn(EVM_CHAIN_IDS, tx.chain) ? EVM_CHAIN_IDS[tx.chain as EvmChain] : null;
+  if (known !== null && tx.chain_id !== known && tx.chain_id !== 31337) {
+    throw new Error(`signer: the transaction names ${tx.chain}, whose chain id is ${known}, and has chain_id ${tx.chain_id}`);
+  }
 }
 
 /** Refuses when the tx names a `from` other than the signer's own address. */

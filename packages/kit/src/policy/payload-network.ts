@@ -6,7 +6,8 @@ import { allowlistPermits } from "../spec/index.js";
 import type { Refusal, SatoPolicy, UnsignedPayload } from "../spec/index.js";
 import { BNB_NETWORKS, x402Chain } from "../actions/x402_prepare.js";
 import { TEST_CHAIN_IDS, boundTypedDataChainId } from "../signers/shared.js";
-import { OPT_IN_LIMIT, chainLabel, chainNetwork, optInMessage } from "./chain-network.js";
+import { EVM_CHAIN_IDS } from "../actions/_util.js";
+import { OPT_IN_LIMIT, chainLabel, chainNetwork, isChainName, optInMessage } from "./chain-network.js";
 
 /**
  * The network a payload is for. execute asks this just before it hands a
@@ -93,4 +94,53 @@ export function bnbPayloadRefusal(policy: Pick<SatoPolicy, "allow_chains">, repo
     return refuse(BNB, String(reported), `The payload is for ${chainLabel(BNB)}, and the action reports the chain ${reported}. The policy's token, contract, recipient and amount limits would be read for the wrong chain.`);
   }
   return null;
+}
+
+const CHAIN_BY_ID: ReadonlyMap<bigint, string> = new Map(Object.entries(EVM_CHAIN_IDS).map(([chain, id]) => [BigInt(id), chain]));
+
+/** The kit's own name for a chain written as a name, an x402 network id or a chain id; null when the kit does not know it. */
+function knownChain(v: unknown): string | null {
+  const written = String(v);
+  const name = written.toLowerCase();
+  if (isChainName(name)) return name;
+  if (isBnbName(v)) return BNB;
+  const id = chainId(/^eip155:(\d+)$/.exec(name)?.[1] ?? v);
+  return (id === null ? undefined : CHAIN_BY_ID.get(id)) ?? x402Chain(written) ?? x402Chain(name);
+}
+
+/**
+ * The refusal for a payload that names a chain other than the one the action
+ * reports, or that names two, or null. `bnbPayloadRefusal` for every chain the
+ * kit knows, without the allow_chains part: the evaluator reads that list
+ * against the reported chain, which this holds to the payload's own.
+ *
+ * Two spellings of one chain agree. 31337 names no chain: a local fork keeps
+ * the forked chain's name. A chain the kit does not know, on either side, is
+ * not compared.
+ */
+export function chainMismatchRefusal(reported: string, u: UnsignedPayload): Refusal | null {
+  const { names, ids } = chainsNamed(u);
+  const named = [...new Set([...names, ...ids.filter((id) => chainId(id) !== FORK_ID)].map(knownChain).filter((c) => c !== null))];
+  const refuse = (observed: string, message: string): Refusal => ({ rule: "chain_allowlist", limit: named[0]!, observed, message });
+  if (named.length > 1) {
+    return refuse(named.slice(1).join(","), `The payload names more than one chain: ${named.map(chainLabel).join(", ")}. The kit cannot tell which one it is for.`);
+  }
+  const facts = knownChain(reported);
+  if (named.length === 0 || facts === null || facts === named[0]) return null;
+  return refuse(facts, `The payload is for ${chainLabel(named[0]!)}, and the action reports the chain ${chainLabel(facts)}. The policy's token, contract, recipient and amount limits would be read for the wrong chain.`);
+}
+
+/** The payload kinds the kit has rules for. The type below fails tsc when the contract gains one. */
+const KINDS = { evm_tx: true, solana_tx: true, typed_data: true, x402_payment: true } as const satisfies Record<UnsignedPayload["kind"], true>;
+
+/**
+ * Why a payload cannot be judged, or null. No rule of the kit reads another
+ * kind, so it would reach the signer without a simulation and without a chain
+ * check. An action written in JavaScript, or cast past the type, can return one.
+ */
+export function unknownKindReason(u: unknown): string | null {
+  const kind = typeof u === "object" && u !== null ? (u as { kind?: unknown }).kind : undefined;
+  if (typeof kind === "string" && Object.hasOwn(KINDS, kind)) return null;
+  const what = typeof kind === "string" ? `the payload kind "${kind.slice(0, 40)}"` : "a payload with no kind";
+  return `the kit has no rules for ${what}. Kinds it knows: ${Object.keys(KINDS).join(", ")}`;
 }

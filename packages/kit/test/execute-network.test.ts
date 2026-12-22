@@ -52,8 +52,10 @@ const safe = (chain: string, chain_id: number, domain: Record<string, unknown>):
 /**
  * An action whose facts carry `factNetwork`, whatever the payload is for. The
  * default (the policy's own network) is what the kit recorded before the fix.
+ * The chain is the payload's own: another one is refused at prepare (payload-chain.test.ts).
  */
-function action(unsigned: UnsignedPayload, factNetwork: PolicyNetwork, chain: "base-sepolia" | "bnb" = "base-sepolia"): PrepareAction<object> {
+function action(unsigned: UnsignedPayload, factNetwork: PolicyNetwork): PrepareAction<object> {
+  const chain = (unsigned as { chain: string }).chain as never;
   return {
     descriptor: descriptor("test.act", ["sign", "broadcast"], "Act"),
     async build() {
@@ -69,7 +71,7 @@ function action(unsigned: UnsignedPayload, factNetwork: PolicyNetwork, chain: "b
 function kitFor(dir: string, network: PolicyNetwork, unsigned: UnsignedPayload, signer: Signer, o: { factNetwork?: PolicyNetwork; fetch?: typeof fetch; onBnb?: boolean } = {}) {
   return createKit({
     policy: { ...policy, network, ...(o.onBnb ? { allow_chains: ["bnb"] } : {}) }, rpc, secret: SECRET, clock: () => T0, signer,
-    actions: [action(unsigned, o.factNetwork ?? network, o.onBnb ? "bnb" : undefined)],
+    actions: [action(unsigned, o.factNetwork ?? network)],
     intents: fileIntentStore(join(dir, "intents")), receipts: fileReceiptLog(join(dir, "receipts.jsonl")),
     simulate: async () => okSim, simulateSolana: async () => okSim,
     fetch: o.fetch ?? ((async () => { throw new Error("no network in tests"); }) as typeof fetch),
@@ -96,20 +98,24 @@ const MAINNET: Record<string, UnsignedPayload> = {
   "EVM: base / 8453": evm("base", 8453),
   [BNB_LISTED]: evm("bnb", 56), // under a policy that lists bnb; without that it stops at prepare (bnb-chain.test.ts)
   "EVM: a chain id the kit does not know": evm("gnosis", 100),
-  "EVM: testnet name, mainnet id": evm("base-sepolia", 8453),
-  "EVM: mainnet name, testnet id": evm("base", 84532),
   "EVM: mainnet name, local id": evm("base", 31337),
   "Solana: mainnet cluster": sol("solana"),
   "typed data: mainnet domain": typed("base", 8453, { chainId: 8453 }),
   "typed data: no domain.chainId": typed("base-sepolia", 84532, {}),
-  "typed data: mainnet domain, testnet label": typed("base-sepolia", 84532, { chainId: 8453 }),
-  "typed data: testnet domain, mainnet label": typed("base", 8453, { chainId: 84532 }),
   "typed data: string chainId left out of the signed domain": typed("base-sepolia", 84532, { chainId: "84532" }),
   "typed data: EIP712Domain type without chainId": typed("base-sepolia", 84532, { name: "x", chainId: 84532 }, {
     types: { EIP712Domain: [{ name: "name", type: "string" }], Note: [{ name: "n", type: "uint256" }] },
   }),
   "Safe: mainnet": safe("base", 8453, { chainId: 8453 }),
   "Safe: older than 1.3.0, on a testnet": safe("base-sepolia", 84532, {}),
+};
+
+/** Each names two chains, so prepare refuses it and it never reaches the check above. */
+const TWO_CHAINS: Record<string, UnsignedPayload> = {
+  "EVM: testnet name, mainnet id": evm("base-sepolia", 8453),
+  "EVM: mainnet name, testnet id": evm("base", 84532),
+  "typed data: mainnet domain, testnet label": typed("base-sepolia", 84532, { chainId: 8453 }),
+  "typed data: testnet domain, mainnet label": typed("base", 8453, { chainId: 84532 }),
 };
 
 const TEST_CHAINS: Record<string, UnsignedPayload> = {
@@ -142,6 +148,17 @@ for (const network of ["fork", "testnet"] as const) {
     }));
   }
 
+  for (const [name, unsigned] of Object.entries(TWO_CHAINS)) {
+    test(`${network} policy: ${name} names two chains and is refused from prepare on`, () => inTemp(async (dir) => {
+      const log: string[] = [];
+      const kit = kitFor(dir, network, unsigned, realSigner(log), { fetch: safeService });
+      const p = await kit.prepare("test.act", {});
+      assert.deepEqual(p.policy.refusals.map((r) => r.rule), ["chain_allowlist"]);
+      assert.match((await thrown(kit.execute({ intent_id: p.intent_id }))).message, /refused by the policy pre-flight: chain_allowlist/);
+      assert.deepEqual(log, []);
+    }));
+  }
+
   for (const [name, unsigned] of Object.entries(TEST_CHAINS)) {
     test(`${network} policy: ${name} executes with a signer that does not declare testOnly`, () => inTemp(async (dir) => {
       const log: string[] = [];
@@ -157,10 +174,9 @@ for (const network of ["fork", "testnet"] as const) {
   test(`${network} policy: a network_mainnet_not_enabled refusal at execute leaves the daily total unchanged`, () => inTemp(async (dir) => {
     // Each intent is worth 1 USD and the day's cap is 2.5, so a prepare is refused with the total it read.
     let next: UnsignedPayload = evm("base-sepolia", 84532);
-    const act = action(next, network);
     const start = (log: string[]) => createKit({
       policy: { ...policy, network, max_usd_per_day: 2.5 }, rpc, secret: SECRET, clock: () => T0, signer: realSigner(log),
-      actions: [{ ...act, async build(i, ctx) { return { ...(await act.build(i, ctx)), unsigned: next }; } } as PrepareAction<object>],
+      actions: [{ ...action(next, network), async build(i, ctx) { return action(next, network).build(i, ctx); } } as PrepareAction<object>],
       intents: fileIntentStore(join(dir, "intents")), receipts: fileReceiptLog(join(dir, "receipts.jsonl")), simulate: async () => okSim,
     });
     const log: string[] = [];
@@ -254,7 +270,7 @@ test("SATO_SIGNER=viem-local-fork still executes a fork intent that carries a ma
 }));
 
 test("payloadNetwork: anything missing, unknown or in disagreement is a mainnet", () => {
-  for (const [name, u] of Object.entries(MAINNET)) assert.equal(payloadNetwork(u), "mainnet", name);
+  for (const [name, u] of Object.entries({ ...MAINNET, ...TWO_CHAINS })) assert.equal(payloadNetwork(u), "mainnet", name);
   for (const [name, u] of Object.entries(TEST_CHAINS)) assert.equal(payloadNetwork(u), "testnet", name);
   assert.equal(payloadNetwork({ kind: "something_new", chain: "base-sepolia", chain_id: 84532 } as never), "mainnet");
   assert.equal(payloadNetwork({ ...evm("base-sepolia", 84532), chain_id: "84532" } as never), "mainnet");

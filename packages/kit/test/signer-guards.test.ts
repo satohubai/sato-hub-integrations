@@ -75,9 +75,9 @@ test("finding 3: without allowMainnet, only listed test chain ids can be sent to
     assert.match(e.message, /refusing chain id/);
     assert.deepEqual(sent, []);
   }
-  for (const id of [31337, 11155111, 84532, 421614, 11155420]) {
+  for (const [id, chain] of [[31337, "base-sepolia"], [11155111, "sepolia"], [84532, "base-sepolia"], [421614, "arbitrum-sepolia"], [11155420, "optimism-sepolia"]] as const) {
     const { rpc, sent } = mockRpc(id);
-    await viemLocalSigner({ privateKey: TEST_KEY, rpc }).sendTransaction(evm(id));
+    await viemLocalSigner({ privateKey: TEST_KEY, rpc }).sendTransaction(evm(id, { chain }));
     assert.equal(sent.length, 1, String(id));
   }
 });
@@ -170,7 +170,7 @@ test("finding 4: every shipped signer proves 'not sent' for a check that fails b
   await notSent("solana-local: chain", sol.signSolanaTransaction({ ...mine, chain: "solana" }), /devnet-only/);
   await notSent("solana-local: fee payer", sol.signSolanaTransaction({ ...mine, fee_payer: "11111111111111111111111111111111" }), /not this signer's key/);
   await notSent("solana-local: bytes", sol.signSolanaTransaction({ ...mine, transaction_base64: "AA==" }), /./);
-  await notSent("solana-local: evm", sol.sendTransaction(evm(84532)), /Solana transactions only/);
+  assert.equal("sendTransaction" in sol, false, "solana-local has no EVM method to refuse with");
 });
 
 test("finding 4: at or after the signing call no shipped signer claims 'not sent'", async () => {

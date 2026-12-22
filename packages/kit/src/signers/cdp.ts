@@ -12,7 +12,8 @@
  */
 import type { OdaChain, UnsignedEvmTx } from "../spec/index.js";
 import type { Signer, TypedDataInput } from "../types.js";
-import { assertFromMatches, assertUnsignedEvmTx, beforeSigning } from "./shared.js";
+import { described } from "./family.js";
+import { assertChainNameMatchesId, assertFromMatches, assertUnsignedEvmTx, beforeSigning } from "./shared.js";
 
 /** The members of a CDP EvmServerAccount this adapter calls. */
 export interface CdpEvmAccountLike {
@@ -63,6 +64,9 @@ export function cdpSigner(opts: CdpSignerOptions): Signer {
         assertFromMatches(tx, account.address);
         const name = CDP_NETWORKS[tx.chain as OdaChain];
         if (!name) throw new Error(`cdpSigner: a Coinbase server wallet cannot send on ${chainLabel(tx.chain)} through this kit. Chains that work: ${Object.keys(CDP_NETWORKS).join(", ")}`);
+        // CDP gets the network by name and never sees chain_id, so the two have to agree here.
+        assertChainNameMatchesId(tx);
+        if (tx.chain_id === 31337) throw new Error(`cdpSigner: chain_id 31337 is a local fork, and Coinbase would send on the live network ${name}`);
         return name;
       });
       const r = await account.sendTransaction({
@@ -76,5 +80,16 @@ export function cdpSigner(opts: CdpSignerOptions): Signer {
     },
   };
   if (opts.nativePolicy !== undefined) signer.nativePolicy = { format: "cdp", document: opts.nativePolicy };
-  return signer;
+  return described(signer, {
+    families: {
+      evm: {
+        account: async () => account.address,
+        account_is_key: true,
+        operations: { send_transaction: "signer", sign_typed_data: "kit" },
+      },
+    },
+    enforces: [{ control: "the policies registered with Coinbase for this account or project (this adapter registers none)", by: "Coinbase CDP", applies: "if_configured" }],
+    checks: ["the transaction's chain name is one Coinbase sends on and matches its chain_id"],
+    approval: "none",
+  });
 }

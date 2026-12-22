@@ -14,6 +14,7 @@
 // Only operation 0 (CALL) is built: a DELEGATECALL runs foreign code as the
 // Safe itself, which no allowlist here can describe.
 import { getAddress } from "viem";
+import { noEvmAccount } from "../signers/family.js";
 import { SAFE_TX_SERVICE_BASE, serviceBaseFor, safeAuthHeaders, type ResolvedSafeTxService } from "./service.js";
 import { ACTION_SCHEMA_ID, odaIdToToolName } from "../spec/index.js";
 import type { ActionDescriptor, UnsignedEvmTx, UnsignedTypedData } from "../spec/index.js";
@@ -297,7 +298,7 @@ export async function buildSafePropose(input: unknown, ctx: ActionContext): Prom
   let signer: `0x${string}`;
   if (o.signer !== undefined && o.signer !== null) signer = getAddress(address(o.signer, "signer", PROPOSE_ID));
   else if (ctx.signer) signer = getAddress(await ctx.signer.address(chain));
-  else throw new ActionInputError(`${PROPOSE_ID}: no signer configured; pass signer (an owner's address)`);
+  else throw new ActionInputError(`${PROPOSE_ID}: no signer configured; pass signer (an owner's address)${noEvmAccount(ctx)}`);
 
   const info = await readSafe(ctx, chain, safe, PROPOSE_ID);
   if (!info.owners.includes(signer)) {

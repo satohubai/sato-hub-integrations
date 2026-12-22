@@ -52,6 +52,7 @@ import type { ActionContext, AnyAction, PrepareAction, PrepareBuild, ReadAction 
 import { ActionInputError, EVM_CHAIN_IDS } from "../actions/_util.js";
 import type { EvmChain } from "../actions/_util.js";
 import { chainLabel, networkFact } from "../policy/chain-network.js";
+import { noEvmAccount } from "../signers/family.js";
 
 /** The exact @coinbase/agentkit version this adapter is tested against (the devDependency). */
 export const AGENTKIT_PIN = { "@coinbase/agentkit": "0.10.4" } as const;
@@ -228,7 +229,7 @@ async function runCaptured(src: Source, input: unknown, ctx: ActionContext, chai
   if (parsed && !parsed.success) throw new ActionInputError(`${src.fullName}: ${parsed.error?.message ?? "invalid input"}`);
   const args = parsed ? parsed.data : input;
   const address = from ?? (ctx.signer ? await ctx.signer.address(chain) : undefined);
-  if (!address) throw new ActionInputError(`${src.fullName}: no sender; configure a signer or pass { from }`);
+  if (!address) throw new ActionInputError(`${src.fullName}: no sender; configure a signer or pass { from }${noEvmAccount(ctx)}`);
   const rpc = clientFor(ctx, chain);
   const wallet = new CapturingWalletProvider(address, network, rpc.client);
   const action = src.provider.getActions(wallet).find((a: Action) => a.name === src.fullName);

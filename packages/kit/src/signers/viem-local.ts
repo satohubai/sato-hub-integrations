@@ -25,7 +25,8 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import type { OdaChain, UnsignedEvmTx } from "../spec/index.js";
 import type { RpcProvider, Signer, TypedDataInput } from "../types.js";
 import { nativeCurrency } from "../actions/_util.js";
-import { TEST_CHAIN_IDS, assertFromMatches, assertUnsignedEvmTx, beforeSigning, boundTypedDataChainId, isMainnetChainId } from "./shared.js";
+import { described } from "./family.js";
+import { TEST_CHAIN_IDS, assertChainNameMatchesId, assertFromMatches, assertUnsignedEvmTx, beforeSigning, boundTypedDataChainId, isMainnetChainId } from "./shared.js";
 
 export type ViemLocalSignerOptions = (
   | { privateKey: `0x${string}`; generate?: false; rpc: RpcProvider }
@@ -82,7 +83,7 @@ export function viemLocalSigner(opts: ViemLocalSignerOptions): Signer {
     guardChain(id);
   }
 
-  return {
+  const signer: Signer = {
     kind: "viem-local",
     // Without allowMainnet everything it signs, transaction or typed data, is
     // bound to a chain id in TEST_CHAIN_IDS, so it is not valid on a mainnet.
@@ -103,6 +104,7 @@ export function viemLocalSigner(opts: ViemLocalSignerOptions): Signer {
           throw new Error(`viemLocalSigner: RPC chain id ${rpcChainId} does not match tx chain_id ${tx.chain_id}`);
         }
         guardChain(rpcChainId);
+        assertChainNameMatchesId(tx);
         const chain = defineChain({
           id: rpcChainId,
           name: tx.chain,
@@ -132,4 +134,19 @@ export function viemLocalSigner(opts: ViemLocalSignerOptions): Signer {
       return account.signTypedData(td as any);
     },
   };
+  return described(signer, {
+    families: {
+      evm: {
+        account: async () => account.address,
+        account_is_key: true,
+        operations: { send_transaction: "signer", sign_typed_data: "kit" },
+      },
+    },
+    enforces: [], // the key is in this process: whatever runs here can use it
+    checks: [
+      ...(allowMainnet ? [] : [`signs only for the test chain ids ${allowed}`]),
+      "for a transaction, the RPC's chain id matches the transaction's (or is a 31337 fork, when built with fork: true)",
+    ],
+    approval: "none",
+  });
 }

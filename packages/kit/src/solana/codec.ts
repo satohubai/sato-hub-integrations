@@ -8,7 +8,7 @@
 // Format reference: https://solana.com/docs/core/transactions (message
 // header, account ordering, compact arrays) and the program docs for
 // the System, Token and Associated Token Account programs.
-import { createHash } from "node:crypto";
+import { createHash, createPublicKey, verify } from "node:crypto";
 
 export const SYSTEM_PROGRAM_ID = "11111111111111111111111111111111";
 export const TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
@@ -261,6 +261,42 @@ export function readTransaction(bytes: Uint8Array): TxSummary {
   }
   if (at + 32 > bytes.length || account_keys.length === 0) throw new Error("truncated transaction");
   return { version, fee_payer: account_keys[0]!, recent_blockhash: base58Encode(bytes.subarray(at, at + 32)), signatures: sigs.value, account_keys };
+}
+
+/**
+ * Splits a serialized legacy or v0 transaction into its signature slots, the
+ * message they sign, and the accounts that must sign, in slot order. null when
+ * the bytes are not one: another version, a wrong slot count, or cut short.
+ */
+export function splitTransaction(bytes: Uint8Array): { signatures: Uint8Array[]; message: Uint8Array; signers: string[] } | null {
+  try {
+    const { version, account_keys, signatures: count } = readTransaction(bytes);
+    if (version !== "legacy" && version !== 0) return null;
+    const start = readShortvec(bytes, 0).next;
+    const message = bytes.slice(start + 64 * count);
+    const required = message[version === "legacy" ? 0 : 1];
+    if (count === 0 || count !== required || count > account_keys.length) return null;
+    return {
+      signatures: Array.from({ length: count }, (_, i) => bytes.slice(start + 64 * i, start + 64 * (i + 1))),
+      message,
+      signers: account_keys.slice(0, count),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** DER prefix of an Ed25519 public key (RFC 8410); the 32 raw bytes follow. */
+const ED25519_SPKI = Buffer.from("302a300506032b6570032100", "hex");
+
+/** Whether `signature` is `pubkey`'s Ed25519 signature over `message`. Never throws. */
+export function verifySolanaSignature(pubkey: string, message: Uint8Array, signature: Uint8Array): boolean {
+  try {
+    const key = createPublicKey({ key: Buffer.concat([ED25519_SPKI, pubkeyBytes(pubkey)]), format: "der", type: "spki" });
+    return signature.length === 64 && verify(null, message, key, signature);
+  } catch {
+    return false;
+  }
 }
 
 export const toBase64 = (b: Uint8Array): string => Buffer.from(b).toString("base64");

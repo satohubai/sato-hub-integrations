@@ -15,9 +15,9 @@
 import { createWalletClient, custom, defineChain } from "viem";
 import type { OdaChain, UnsignedEvmTx } from "../spec/index.js";
 import type { RpcProvider, Signer, TypedDataInput } from "../types.js";
-import { EVM_CHAIN_IDS, nativeCurrency } from "../actions/_util.js";
-import type { EvmChain } from "../actions/_util.js";
-import { assertFromMatches, assertUnsignedEvmTx, beforeSigning } from "./shared.js";
+import { nativeCurrency } from "../actions/_util.js";
+import { described } from "./family.js";
+import { assertChainNameMatchesId, assertFromMatches, assertUnsignedEvmTx, beforeSigning } from "./shared.js";
 
 /** The subset of a viem LocalAccount an OWS-backed account provides. */
 export type OwsViemAccount = {
@@ -58,11 +58,7 @@ export function owsSigner(opts: OwsSignerOptions): Signer {
         assertUnsignedEvmTx(tx);
         assertFromMatches(tx, account.address);
         // The transaction is signed for chain_id, and viem does not ask the RPC for its id with a local account.
-        // 31337 is a local fork, which keeps the forked chain's name.
-        const known = Object.hasOwn(EVM_CHAIN_IDS, tx.chain) ? EVM_CHAIN_IDS[tx.chain as EvmChain] : null;
-        if (known !== null && tx.chain_id !== known && tx.chain_id !== 31337) {
-          throw new Error(`owsSigner: the transaction names ${tx.chain}, whose chain id is ${known}, and has chain_id ${tx.chain_id}`);
-        }
+        assertChainNameMatchesId(tx);
         if (!opts.rpc) throw new Error("owsSigner: `rpc` is required to send a transaction");
         const client = opts.rpc(tx.chain as OdaChain);
         const chain = defineChain({
@@ -92,5 +88,16 @@ export function owsSigner(opts: OwsSignerOptions): Signer {
     },
   };
   if (opts.nativePolicy !== undefined) signer.nativePolicy = { format: "ows", document: opts.nativePolicy };
-  return signer;
+  return described(signer, {
+    families: {
+      evm: {
+        account: async () => account.address,
+        account_is_key: true,
+        operations: { ...(opts.rpc ? { send_transaction: "signer" as const } : {}), sign_typed_data: "kit" },
+      },
+    },
+    enforces: [{ control: "the policy attached to the OWS API key in use, checked before the key is decrypted", by: "OWS", applies: "if_configured" }],
+    checks: ["the transaction's chain name matches its chain_id"],
+    approval: "none",
+  });
 }

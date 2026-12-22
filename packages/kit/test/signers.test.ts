@@ -71,7 +71,7 @@ test("viem-local refuses an RPC whose chain id differs from the tx", async () =>
 test("viem-local allowMainnet lets a mainnet id through (not recommended)", async () => {
   const { rpc, sent } = mockRpc(8453);
   const s = viemLocalSigner({ privateKey: TEST_KEY, rpc, allowMainnet: true });
-  await s.sendTransaction(tx(8453));
+  await s.sendTransaction({ ...tx(8453), chain: "base" });
   assert.equal(sent.length, 1);
 });
 

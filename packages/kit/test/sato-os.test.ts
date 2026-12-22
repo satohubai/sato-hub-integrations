@@ -150,12 +150,18 @@ test("propose: long calldata keeps agentReason within Sato OS's 2000 chars; full
   assert.deepEqual(a.satoKitIntent, big);
 });
 
+/** test.send on Base mainnet, in the payload and in the facts. */
+const onBase: PrepareAction<object> = {
+  ...sendAction,
+  async build() {
+    const b = await sendAction.build({ amount: "1" }, {} as never);
+    return { ...b, unsigned: evm("base", 8453), facts: { ...b.facts, chain: "base" } };
+  },
+};
+
 /** A real prepared intent on a mainnet policy, its kit, and the store both read. */
 async function requested(over: { signer?: Signer } = {}) {
-  const act: PrepareAction<object> = {
-    ...sendAction,
-    async build() { return { ...(await sendAction.build({ amount: "1" }, {} as never)), unsigned: evm("base", 8453) }; },
-  };
+  const act = onBase;
   const intents = memoryIntentStore();
   const kit = createKit({ policy: { ...policy, network: "mainnet" }, rpc, secret: SECRET, clock: () => NOW, actions: [act], simulate: async () => okSim, intents, signer: over.signer ?? stubSigner([]) });
   const ask = () => kit.prepare("test.send", {}, { request_id: "order-1" });
@@ -361,10 +367,7 @@ test("a test-chain payload is proposed whatever network the intent records", asy
 });
 
 test("an intent the kit prepares under the default fork policy with a mainnet chain is not proposed", async () => {
-  const act: PrepareAction<object> = {
-    ...sendAction,
-    async build() { return { ...(await sendAction.build({ amount: "1" }, {} as never)), unsigned: evm("base", 8453) }; },
-  };
+  const act = onBase;
   const kit = (network: "fork" | "mainnet") => createKit({ policy: { ...policy, network }, rpc, secret: SECRET, clock: () => NOW, actions: [act], simulate: async () => okSim });
   const n = seen.length;
   const p = await kit("fork").prepare("test.send", {});

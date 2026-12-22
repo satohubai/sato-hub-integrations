@@ -6,7 +6,8 @@
  * the inner signer; this wrapper adds a person to the loop.
  */
 import type { OdaChain, UnsignedEvmTx, UnsignedSolanaTx } from "../spec/index.js";
-import type { Signer, TypedDataInput } from "../types.js";
+import type { AnySigner, Signer, SolanaSigner, TypedDataInput } from "../types.js";
+import { described } from "./family.js";
 import { SignerNotSentError } from "./shared.js";
 
 export type ApprovalSummary =
@@ -35,22 +36,32 @@ async function approved(approve: ApproveFn, s: ApprovalSummary): Promise<boolean
   }
 }
 
-export function humanApprove(inner: Signer, approve: ApproveFn): Signer {
+/**
+ * The wrapper has the methods its inner signer has, and states what the inner
+ * one states, plus `approval: "each_action"`. That says the callback is asked
+ * each time; the kit cannot see who answers it. When the inner signer states
+ * nothing, only the approval is stated.
+ */
+export function humanApprove(inner: Signer, approve: ApproveFn): Signer;
+export function humanApprove(inner: SolanaSigner, approve: ApproveFn): SolanaSigner;
+export function humanApprove(inner: AnySigner, approve: ApproveFn): AnySigner;
+export function humanApprove(inner: AnySigner, approve: ApproveFn): AnySigner {
   if (!inner || typeof approve !== "function") throw new Error("humanApprove: inner signer and approve() are required");
-  const s: Signer = {
-    kind: "human-approve",
-    address: (chain: OdaChain) => inner.address(chain),
+  const evm = typeof inner.address === "function" ? (inner as Signer) : null;
+  const evmMethods: Omit<Signer, "kind"> | Record<string, never> = evm === null ? {} : {
+    address: (chain: OdaChain) => evm.address(chain),
     async sendTransaction(tx: UnsignedEvmTx) {
       if (!(await approved(approve, { kind: "evm_tx", signer: inner.kind, tx }))) throw new ApprovalRefusedError("transaction");
-      return inner.sendTransaction(tx);
+      return evm.sendTransaction(tx);
     },
     async signTypedData(td: TypedDataInput) {
       if (!(await approved(approve, { kind: "typed_data", signer: inner.kind, typed_data: td }))) {
         throw new ApprovalRefusedError("typed data");
       }
-      return inner.signTypedData(td);
+      return evm.signTypedData(td);
     },
   };
+  const s = { kind: "human-approve", ...evmMethods } as AnySigner;
   // The optional Solana capabilities are exposed only when the inner signer has them, each behind approval.
   const innerSign = inner.signSolanaTransaction?.bind(inner);
   const innerSend = inner.sendSolanaTransaction?.bind(inner);
@@ -68,5 +79,5 @@ export function humanApprove(inner: Signer, approve: ApproveFn): Signer {
   }
   if (inner.nativePolicy) s.nativePolicy = inner.nativePolicy;
   if (inner.testOnly === true) s.testOnly = true;
-  return s;
+  return described(s, { ...inner.signerDescription, approval: "each_action" });
 }

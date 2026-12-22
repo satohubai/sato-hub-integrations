@@ -62,9 +62,68 @@ export type NativeSignerPolicy = {
   document: unknown;
 };
 
+/** A group of networks that share one account format and one transaction format. */
+export type SignerFamily = "evm" | "solana";
+
+/** What a signer can be asked to do. */
+export type SignerOperation = "send_transaction" | "sign_transaction" | "sign_typed_data";
+
+/**
+ * Who submits the result of an operation: the signer itself, the kit, or
+ * someone else (the caller gets a signed payload and the kit never sends it).
+ */
+export type SignerSubmitter = "signer" | "kit" | "elsewhere";
+
+/** What a signer states about one network family. A missing field reads as "not stated". */
+export type SignerFamilyFacts = {
+  /**
+   * The account it signs for: a 0x address (evm) or a base58 public key
+   * (solana). When stated, execute compares it with the account the intent was
+   * prepared for, and refuses before anything is signed when they differ.
+   */
+  account?(chain?: OdaChain): Promise<string>;
+  /** Every operation it supports here, with who submits the result. When stated, one not listed is refused. */
+  operations?: Partial<Record<SignerOperation, SignerSubmitter>>;
+  /**
+   * EVM only. true = the account is the address of the key itself, so execute
+   * checks that a typed-data signature recovers to it. Leave it out for a
+   * contract account (ERC-1271), whose signature does not.
+   */
+  account_is_key?: boolean;
+};
+
+/** One control enforced OUTSIDE the process the agent runs in. */
+export type SignerControl = {
+  /** What is enforced, in plain words. */
+  control: string;
+  /** Who enforces it. */
+  by: string;
+  /** if_configured = only when the owner has set it up there. The kit cannot see whether it is. */
+  applies: "always" | "if_configured";
+};
+
+/**
+ * What a signer states about itself. SELF-DECLARED, like `testOnly`: the kit
+ * uses it to refuse what the signer says it cannot do, and never as proof of a
+ * control. Every field is optional, and a missing one reads as "not stated".
+ */
+export type SignerDescription = {
+  /** Every network family it serves. When stated, a payload for another family is refused. */
+  families?: { evm?: SignerFamilyFacts; solana?: SignerFamilyFacts };
+  /** Controls enforced outside this process. An empty list says there are none. */
+  enforces?: readonly SignerControl[];
+  /** Checks this adapter makes in the agent's own process. Code that holds the key can go around them. */
+  checks?: readonly string[];
+  /** Whether each action is put to a person first. */
+  approval?: "each_action" | "none";
+};
+
 /**
  * Holds (or reaches) the key. The kit's policy is a pre-flight that explains
  * refusals; the signer (and its native policy, when present) is what enforces.
+ *
+ * This is the EVM signer, as in 0.1.1, with optional Solana methods. A signer
+ * with no EVM account is a `SolanaSigner`; createKit takes either (`AnySigner`).
  */
 export interface Signer {
   kind: "viem-local" | "ows" | "cdp" | "human-approve" | "solana-local";
@@ -94,7 +153,31 @@ export interface Signer {
    * for a mainnet removes that refusal.
    */
   testOnly?: boolean;
+  /** OPTIONAL (additive). What this signer states about itself; see `describeSigner`. Absent = nothing stated. */
+  signerDescription?: SignerDescription;
 }
+
+/**
+ * A signer for Solana only. It has no EVM methods: code that needs an EVM
+ * account asks `evmSigner(signer)`, which is null for this one.
+ */
+export interface SolanaSigner {
+  kind: Signer["kind"];
+  address?: undefined;
+  sendTransaction?: undefined;
+  signTypedData?: undefined;
+  /** Signs a serialized unsigned Solana transaction and returns it signed, without sending it. */
+  signSolanaTransaction?(tx: UnsignedSolanaTx): Promise<SignedSolanaTx>;
+  /** Signs and sends a Solana transaction; returns its base58 signature. */
+  sendSolanaTransaction?(tx: UnsignedSolanaTx): Promise<{ signature: string }>;
+  nativePolicy?: NativeSignerPolicy;
+  /** As on `Signer`. */
+  testOnly?: boolean;
+  signerDescription?: SignerDescription;
+}
+
+/** What createKit takes: an EVM signer (with or without Solana methods), or a Solana-only one. */
+export type AnySigner = Signer | SolanaSigner;
 
 /** The facts an action hands the pre-flight evaluator. */
 export type PreflightFacts = {
@@ -261,7 +344,10 @@ export type ActionContext = {
   rpc: RpcProvider;
   /** OPTIONAL (Phase 2 wave 2): Solana JSON-RPC, used to simulate and send solana_tx payloads. */
   solanaRpc?: SolanaRpcProvider;
+  /** The configured signer when it has an EVM account, else absent (see `configuredSigner`). */
   signer?: Signer;
+  /** OPTIONAL (additive). The configured signer whatever its family, so a refusal can name it. */
+  configuredSigner?: AnySigner;
   policy: SatoPolicy;
   userAgent: string;
   fixtures?: FixtureSource;
@@ -306,7 +392,7 @@ export type CreateKitOptions = {
   policy: SatoPolicy;
   /** HMAC secret binding intent ids. */
   secret: Uint8Array;
-  signer?: Signer;
+  signer?: AnySigner;
   rpc: RpcProvider;
   /** OPTIONAL (Phase 2 wave 2): Solana JSON-RPC for solana_tx simulation and sending. */
   solanaRpc?: SolanaRpcProvider;

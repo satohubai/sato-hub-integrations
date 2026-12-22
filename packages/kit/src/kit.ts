@@ -38,6 +38,7 @@ import type {
 import type {
   ActionContext,
   AnyAction,
+  AnySigner,
   CreateKitOptions,
   EvaluatePreflight,
   IntentRecord,
@@ -59,10 +60,12 @@ import { sendSignedSolanaTx, simulateSolanaTx } from "./solana/index.js";
 import { proposeToSafeTxService } from "./safe/index.js";
 import { resolveSafeTxService, safeApiKeyFor } from "./safe/service.js";
 import { evaluatePreflight } from "./policy/preflight.js";
-import { bnbPayloadRefusal, payloadNetwork } from "./policy/payload-network.js";
+import { bnbPayloadRefusal, chainMismatchRefusal, payloadNetwork, unknownKindReason } from "./policy/payload-network.js";
 import { simulateTx } from "./actions/tx_simulate.js";
 import { ActionRefusedError } from "./actions/_util.js";
 import { SignerNotSentError, isProvenNotSent } from "./signers/shared.js";
+import { evmSigner, submitterOf, supportsText } from "./signers/family.js";
+import { assertEvmAccount, assertSolanaAccount, assertTypedDataSigner, evmHash, rpcSignature, sentSignature, signedTransaction, typedDataSignature } from "./signers/match.js";
 import { SentNotRecordedError, UncertainSendError, publicMessage, readableParts, storeMessage, withReadable } from "./send-errors.js";
 import type { SendReference } from "./send-errors.js";
 import { computeIntentId, newNonce, paramsDigest, randomIntentSecret, verifyIntentId } from "./intent/hmac.js";
@@ -137,7 +140,8 @@ export function createKit(opts: KitOptions): Kit {
     clock,
     rpc: opts.rpc,
     solanaRpc: opts.solanaRpc,
-    signer: opts.signer,
+    signer: evmSigner(opts.signer) ?? undefined,
+    configuredSigner: opts.signer,
     policy,
     userAgent: opts.userAgent ?? KIT_USER_AGENT,
     fixtures: opts.fixtures,
@@ -328,6 +332,9 @@ export function createKit(opts: KitOptions): Kit {
     // reports. Not listed twice when the evaluator refused bnb itself.
     const bnb = bnbPayloadRefusal(policy, facts.chain, unsigned);
     if (bnb && !refusals.some((r) => r.rule === "chain_allowlist" && r.observed.toLowerCase() === "bnb")) refusals.push(bnb);
+    // Constant for every other chain as well: the limits above were read under the chain the action reports.
+    const mismatch = bnb ? null : chainMismatchRefusal(facts.chain, unsigned);
+    if (mismatch) refusals.push(mismatch);
     return { ok: refusals.length === 0, refusals };
   }
 
@@ -340,20 +347,19 @@ export function createKit(opts: KitOptions): Kit {
    * With a submit block: returns the safeTxHash. Without one: returns the
    * signature itself, so it lands on the receipt instead of being lost.
    * `at()` marks the stage: "signer" just before the payload reaches the signer,
-   * "after" once the signer call has returned.
+   * "after" once the signer call has returned. What it returned is checked after
+   * that mark, so a bad return is an uncertain send.
    */
   async function executeTypedData(
     u: UnsignedTypedData,
     signer: Signer,
     at: (s: SendStage) => void,
   ): Promise<{ safe_tx_hash: string } | { typed_data_signature: string }> {
-    const addr = await signer.address(u.chain as never);
-    if (addr.toLowerCase() !== u.signer.toLowerCase()) {
-      throw new Error(`typed_data names signer ${u.signer}, but the configured signer is ${addr}`);
-    }
+    await assertTypedDataSigner(signer, u);
     at("signer");
-    const signature = await signer.signTypedData({ domain: u.domain, types: u.types, primaryType: u.primaryType, message: u.message });
+    const returned: unknown = await signer.signTypedData({ domain: u.domain, types: u.types, primaryType: u.primaryType, message: u.message });
     at("after");
+    const signature = await typedDataSignature(signer, u, returned);
     if (!u.submit) return { typed_data_signature: signature };
     const safe_tx_hash = await proposeToSafeTxService(u, signature, {
       fetch: ctx.fetch, userAgent: ctx.userAgent, apiKey: safeApiKeyFor(ctx.safeTxService, u.submit.url),
@@ -361,20 +367,32 @@ export function createKit(opts: KitOptions): Kit {
     return { safe_tx_hash };
   }
 
-  /** sendSolanaTransaction when the signer has it; otherwise signSolanaTransaction + the kit's solanaRpc. */
-  async function executeSolana(u: UnsignedSolanaTx, signer: Signer, at: (s: SendStage) => void): Promise<string> {
-    if (signer.sendSolanaTransaction) {
+  /**
+   * How a Solana transaction would go out: the signer sends it, or the signer
+   * signs and the kit sends through its solanaRpc. null = neither. A signer that
+   * states its signed transactions are for someone else to submit is not used to send.
+   */
+  function solanaRoute(signer: AnySigner): "send" | "sign" | null {
+    if (submitterOf(signer, "solana", "send_transaction") !== null) return "send";
+    const by = submitterOf(signer, "solana", "sign_transaction");
+    return by !== null && by !== "elsewhere" && ctx.solanaRpc ? "sign" : null;
+  }
+
+  /** Sends by solanaRoute, after the account check. The kit sends only the message it asked to be signed. */
+  async function executeSolana(id: string, u: UnsignedSolanaTx, signer: AnySigner, at: (s: SendStage) => void): Promise<string> {
+    const accountStated = await assertSolanaAccount(signer, u, id);
+    if (solanaRoute(signer) === "send") {
       at("signer");
-      return (await signer.sendSolanaTransaction(u)).signature;
-    }
-    if (signer.signSolanaTransaction && ctx.solanaRpc) {
-      const rpc = ctx.solanaRpc(u.chain); // before signing: a missing RPC then provably sent nothing
-      at("signer");
-      const signed = await signer.signSolanaTransaction(u);
+      const returned: unknown = await signer.sendSolanaTransaction!(u);
       at("after");
-      return sendSignedSolanaTx(rpc, signed);
+      return sentSignature(accountStated, u, returned);
     }
-    throw new Error(`signer "${signer.kind}" lacks the optional sendSolanaTransaction capability`);
+    const rpc = ctx.solanaRpc!(u.chain); // before signing: a missing RPC then provably sent nothing
+    at("signer");
+    const returned: unknown = await signer.signSolanaTransaction!(u);
+    at("after");
+    const signed = signedTransaction(u, returned);
+    return rpcSignature(await sendSignedSolanaTx(rpc, signed), signed);
   }
 
   return {
@@ -416,6 +434,8 @@ export function createKit(opts: KitOptions): Kit {
         }
         throw e;
       }
+      const unknownKind = unknownKindReason(built?.unsigned);
+      if (unknownKind) throw new Error(`action "${id}" was refused at prepare: ${unknownKind}. Nothing was stored or signed`);
       if (request && built.unsigned.kind === "x402_payment") {
         throw new Error(
           "a request_id does not work for an x402 payment: execute never sends one, so the kit cannot track that payment and could not tell a " +
@@ -562,7 +582,7 @@ export function createKit(opts: KitOptions): Kit {
       // The consumed intent is the reservation: it counts until its outcome
       // receipt says otherwise.
       let reserved = false;
-      const { once, signer } = await spendLock(async (): Promise<{ once: IntentRecord; signer: Signer }> => {
+      const { once, signer } = await spendLock(async (): Promise<{ once: IntentRecord; signer: AnySigner }> => {
         // Executed, uncertain, declined, or still at the signer: the receipt (when there is one) says which.
         const alreadyUsed = () => new Error(`intent ${id} was already used; see its receipt`);
         const atSigner = inFlight.has(id); // before the read: it can come back during it
@@ -863,7 +883,7 @@ export function createKit(opts: KitOptions): Kit {
    * and these stores can do. Runs BEFORE consuming, so an intent it refuses can
    * still run once the kit is set up for it. Returns the signer.
    */
-  function assertExecutable(record: IntentRecord, b: BoundIntent): Signer {
+  function assertExecutable(record: IntentRecord, b: BoundIntent): AnySigner {
     const id = record.intent.intent_id;
     // prepare's verdict is advisory: it never lets an intent through on its own
     // (the current policy is judged again after this), but a refusal it recorded stands.
@@ -879,10 +899,22 @@ export function createKit(opts: KitOptions): Kit {
     if (ukind === "x402_payment") {
       throw new Error(`intent ${id} is an ${ukind}; execute does not send x402 payments (EVM transactions only, plus typed data and Solana transactions)`);
     }
-    if (ukind === "solana_tx" && !signer.sendSolanaTransaction && !(signer.signSolanaTransaction && ctx.solanaRpc)) {
+    const unknownKind = unknownKindReason(record.unsigned);
+    if (unknownKind) throw new Error(`intent ${id} was refused at execute: ${unknownKind}. Nothing was signed`);
+    // The network family and the operation, before anything is reserved: the intent can still run with another signer.
+    const supports = () => `It supports: ${supportsText(signer)}. Nothing was signed and the intent is still unused`;
+    if (ukind === "evm_tx" && submitterOf(signer, "evm", "send_transaction") === null) {
+      throw new Error(`intent ${id} is an evm_tx; signer "${signer.kind}" cannot send an EVM transaction. ${supports()}`);
+    }
+    if (ukind === "typed_data" && (!evmSigner(signer) || submitterOf(signer, "evm", "sign_typed_data") === null)) {
+      throw new Error(`intent ${id} is typed_data; signer "${signer.kind}" cannot sign EVM typed data. ${supports()}`);
+    }
+    if (ukind === "solana_tx" && solanaRoute(signer) === null) {
+      const signsForOthers = submitterOf(signer, "solana", "sign_transaction") === "elsewhere";
       throw new Error(
         `intent ${id} is a solana_tx; signer "${signer.kind}" lacks the optional sendSolanaTransaction capability ` +
-          "(or signSolanaTransaction together with a solanaRpc on the kit)",
+          (signsForOthers ? "and states that what it signs is for its caller to submit" : "(or signSolanaTransaction together with a solanaRpc on the kit)") +
+          `. ${supports()}`,
       );
     }
     // A signer that can move real funds needs a total that survives a restart.
@@ -905,7 +937,7 @@ export function createKit(opts: KitOptions): Kit {
    * `record`, the copy whose integrity execute checked; the store must have
    * handed back that same record from consume().
    */
-  async function dispatchReserved(record: IntentRecord, once: IntentRecord, signer: Signer): Promise<Receipt> {
+  async function dispatchReserved(record: IntentRecord, once: IntentRecord, signer: AnySigner): Promise<Receipt> {
     const id = record.intent.intent_id;
     const approval = signer.kind === "human-approve" ? "human" : "policy";
     const used = (r: IntentRecord) => canonicalJson({ intent: r.intent, params: r.params, params_digest: r.params_digest, unsigned: r.unsigned, nonce: r.nonce });
@@ -937,19 +969,25 @@ export function createKit(opts: KitOptions): Kit {
     // then on a thrown error leaves the send's state uncertain: it may have been
     // broadcast, so it stays counted (`failed`). Two cases provably sent nothing
     // (`refused`): a failure before that point, and a "not sent" proof thrown by
-    // the signer call itself. Once that call has returned a signature, no later
-    // error (the Safe POST, the RPC send) can prove it. Nothing here ever resends.
+    // the signer call itself. Once that call has returned, no later error (a
+    // return that does not match the payload, the Safe POST, the RPC send) can
+    // prove it. Nothing here ever resends.
     let stage: SendStage = "before";
     const at = (s: SendStage) => { stage = s; };
     let ref: SendReference;
     try {
       if (u.kind === "typed_data") {
-        ref = await executeTypedData(u, signer, at);
+        ref = await executeTypedData(u, signer as Signer, at); // assertExecutable asked for the EVM family
       } else if (u.kind === "solana_tx") {
-        ref = { signature: await executeSolana(u, signer, at) };
-      } else {
+        ref = { signature: await executeSolana(id, u, signer, at) };
+      } else if (u.kind === "evm_tx") {
+        await assertEvmAccount(signer, u, id);
         at("signer");
-        ref = { tx_hash: (await signer.sendTransaction(u as UnsignedEvmTx)).tx_hash };
+        const returned: unknown = await (signer as Signer).sendTransaction(u);
+        at("after");
+        ref = { tx_hash: evmHash(returned) };
+      } else {
+        throw new Error(`intent ${id} is an ${u.kind}, which execute does not send`); // refused by assertExecutable already
       }
     } catch (e) {
       const reached = stage as SendStage;

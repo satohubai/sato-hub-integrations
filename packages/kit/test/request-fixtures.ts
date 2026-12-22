@@ -27,7 +27,7 @@ export function payAction(id: string, built: Built): PrepareAction<typeof PAY> {
       return {
         params: { ...input },
         unsigned: { ...tx, ...(input.chain === "base" ? { chain: "base", chain_id: 8453 } : {}), to: input.to as `0x${string}`, value: input.amount },
-        facts: { action: id, chain: "base-sepolia", network: "fork", usd_value: usd, usd_spent_today: 0 },
+        facts: { action: id, chain: input.chain === "base" ? "base" : "base-sepolia", network: "fork", usd_value: usd, usd_spent_today: 0 },
         summary: `Pay ${input.amount}`, fee_disclosure: null,
       };
     },

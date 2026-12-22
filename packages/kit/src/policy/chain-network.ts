@@ -43,9 +43,14 @@ export function optInMessage(chain: string): string {
   return `allow_chains is empty, which does not include ${chainLabel(chain)}. To allow it, list "${chain}" in allow_chains with every other chain you use; a list that is not empty allows only the chains on it.`;
 }
 
+/** Whether the kit knows a chain by this exact name. */
+export function isChainName(chain: string): chain is OdaChain {
+  return Object.hasOwn(CHAIN_NETWORKS, chain);
+}
+
 /** The network a chain is on. A chain that is not in the table counts as mainnet. */
 export function chainNetwork(chain: string): "mainnet" | "testnet" {
-  return Object.hasOwn(CHAIN_NETWORKS, chain) ? CHAIN_NETWORKS[chain as OdaChain] : "mainnet";
+  return Object.hasOwn(CHAIN_NETWORKS, chain) ?CHAIN_NETWORKS[chain as OdaChain] : "mainnet";
 }
 
 /**

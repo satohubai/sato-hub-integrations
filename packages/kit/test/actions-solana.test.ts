@@ -19,7 +19,7 @@ import type { UnsignedSolanaTx } from "../src/spec/index.js";
 import type { SolanaRpc } from "../src/types.js";
 import {
   ASSOCIATED_TOKEN_PROGRAM_ID, TOKEN_PROGRAM_ID, WSOL_MINT, associatedTokenAddress, base58Decode, base58Encode, compileUnsignedLegacyTx,
-  fromBase64, readTransaction, systemTransferIx,
+  fromBase64, readTransaction, splitTransaction, systemTransferIx,
 } from "../src/solana/codec.js";
 import { solanaActions, solanaRead, solanaSwapQuote, buildSolanaSwapPrepare, buildSolanaTransfer, NO_SATO_FEE_SOLANA } from "../src/actions/solana.js";
 import { coreActions } from "../src/actions/registry.js";
@@ -147,7 +147,8 @@ function transferRpc(o: { recipientAtaExists: boolean; senderAtaExists?: boolean
     getLatestBlockhash: () => res("solana-rpc.latest-blockhash.devnet.json"),
     getGenesisHash: () => DEVNET_GENESIS,
     simulateTransaction: () => ({ context: { slot: 99 }, value: { err: null, logs: [], unitsConsumed: 4321 } }),
-    sendTransaction: () => "5".repeat(88),
+    // A Solana RPC answers with the transaction's own first signature; the kit checks that it does.
+    sendTransaction: (p) => base58Encode(splitTransaction(fromBase64(p[0] as string))!.signatures[0]!),
     getAccountInfo: (p) => {
       if (p[0] === DEVNET_USDC) return res("solana-rpc.account-info.mint.devnet.json");
       if (p[0] === senderAta) return o.senderAtaExists === false ? absent : present;

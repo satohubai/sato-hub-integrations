@@ -45,6 +45,7 @@
 // VENUE NEUTRALITY (§0.3): a consumed tool is not ranked, labelled or gated
 // differently from a core action because of whose code it is.
 import { encodeFunctionData, formatUnits } from "viem";
+import { noEvmAccount } from "../signers/family.js";
 import type { Abi, PublicClient } from "viem";
 import { ACTION_SCHEMA_ID, lintDescription, odaIdToToolName } from "../spec/index.js";
 import type { ActionDescriptor, JsonSchemaObject, UnsignedEvmTx } from "../spec/index.js";
@@ -219,7 +220,7 @@ async function runCaptured(plugin: GoatPlugin, toolName: string, schema: unknown
   if (parsed && !parsed.success) throw new ActionInputError(`${toolName}: ${parsed.error?.message ?? "invalid input"}`);
   const args = parsed ? parsed.data : input;
   const address = from ?? (ctx.signer ? await ctx.signer.address(chain) : undefined);
-  if (!address) throw new ActionInputError(`${toolName}: no sender; configure a signer or pass { from }`);
+  if (!address) throw new ActionInputError(`${toolName}: no sender; configure a signer or pass { from }${noEvmAccount(ctx)}`);
   const rpc = clientFor(ctx, chain);
   const wallet = new CapturingGoatWallet(address, chain, rpc.client);
   const tool = (await plugin.getTools(wallet)).find((t) => t.name === toolName);
