@@ -9,11 +9,12 @@
 // under withLock(), after the day's total and the current policy pass, and an
 // intent that is consumed but has no outcome receipt yet still counts toward
 // the total (it is at the signer, or its process stopped there).
-import { access, chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { access, chmod, link, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isIntentId } from "../spec/index.js";
-import type { IntentRecord, IntentStore } from "../types.js";
-import { randomIntentSecret } from "./hmac.js";
+import type { IntentRecord, IntentStore, RequestRecord } from "../types.js";
+import { randomIntentSecret, sha256Hex } from "./hmac.js";
 import { serialQueue, withFileLock } from "./lock.js";
 
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
@@ -25,6 +26,7 @@ const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 export function memoryIntentStore(): IntentStore {
   const records = new Map<string, IntentRecord>();
   const consumed = new Set<string>();
+  const requests = new Map<string, RequestRecord>();
   const lock = serialQueue();
   return {
     durable: false,
@@ -45,6 +47,16 @@ export function memoryIntentStore(): IntentStore {
       consumed.add(id);
       return clone(r);
     },
+    async getRequest(request_id) {
+      const r = requests.get(request_id);
+      return r ? clone(r) : null;
+    },
+    async claimRequest(record) {
+      const held = requests.get(record.request_id);
+      if (held) return clone(held);
+      requests.set(record.request_id, clone(record));
+      return clone(record);
+    },
   };
 }
 
@@ -62,10 +74,32 @@ async function readJson(path: string): Promise<IntentRecord | null> {
   }
 }
 
+/** A request record, or null only when the file does not exist. Empty, half-written or unreadable throws. */
+async function readRequest(path: string): Promise<RequestRecord | null> {
+  let text: string;
+  try {
+    text = await readFile(path, "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw new Error(`the request_id record ${path} could not be read (${(e as Error).message})`, { cause: e });
+  }
+  let rec: unknown;
+  try {
+    rec = JSON.parse(text);
+  } catch {
+    rec = null;
+  }
+  if (typeof rec !== "object" || rec === null) throw new Error(`the request_id record ${path} is damaged`);
+  return rec as RequestRecord;
+}
+
 /**
  * One JSON file per intent in `dir` (mode 0600, written to a temp file and
  * renamed into place). Consumed intents are renamed to `<id>.consumed.json`.
  * The directory holds unsigned payloads — keep it out of version control.
+ * `<dir>/requests/<sha256 of the request_id>.json` says which intent a
+ * request_id made. Each is written once and never removed: a deleted one makes
+ * its request_id look new.
  *
  * withLock() holds `<dir>/.spend.lock`, so kits in different processes on one
  * machine that share `dir` take turns reserving. It does not span machines.
@@ -73,6 +107,7 @@ async function readJson(path: string): Promise<IntentRecord | null> {
 export function fileIntentStore(dir: string): IntentStore {
   const live = (id: string) => join(dir, `${id}.json`);
   const done = (id: string) => join(dir, `${id}.consumed.json`);
+  const request = (request_id: string) => join(dir, "requests", `${sha256Hex(request_id)}.json`);
   const local = serialQueue();
   return {
     durable: true,
@@ -112,6 +147,24 @@ export function fileIntentStore(dir: string): IntentStore {
         throw e;
       }
       return readJson(done(id));
+    },
+    getRequest: (request_id) => readRequest(request(request_id)),
+    async claimRequest(record) {
+      const path = request(record.request_id);
+      await mkdir(join(dir, "requests"), { recursive: true, mode: 0o700 });
+      const tmp = join(dir, "requests", `.${randomUUID()}.tmp`);
+      await writeFile(tmp, JSON.stringify(record), { mode: 0o600, flag: "wx" });
+      try {
+        await link(tmp, path); // atomic, whole, and refuses to replace: only one caller wins
+        return record;
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      } finally {
+        await unlink(tmp).catch(() => undefined);
+      }
+      const held = await readRequest(path);
+      if (!held) throw new Error(`the request_id record ${path} exists and could not be read`);
+      return held;
     },
   };
 }

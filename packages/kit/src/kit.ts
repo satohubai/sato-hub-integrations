@@ -14,6 +14,9 @@
 // the intent. A send that reached the signer stays counted unless it is proven
 // unsent. The total spans the processes sharing one store on one machine.
 //
+// A caller may give prepare a `request_id`: one id makes one intent, ever, and
+// the same id with the same terms gives that intent and its state back.
+//
 // Secret: pass `secret` (or `intentSecret`), e.g. from loadOrCreateIntentSecret.
 // Without one the kit uses a random per-process secret, and prepared intents
 // then do not survive a restart.
@@ -43,8 +46,12 @@ import type {
   PrepareAction,
   PrepareBuild,
   PreflightFacts,
+  PreparedRequest,
+  PrepareOptions,
   ReadAction,
   ReceiptLog,
+  RequestRecord,
+  RequestState,
   Signer,
 } from "./types.js";
 import { sendSignedSolanaTx, simulateSolanaTx } from "./solana/index.js";
@@ -58,6 +65,7 @@ import { SentNotRecordedError, UncertainSendError, publicMessage, storeMessage }
 import type { SendReference } from "./send-errors.js";
 import { computeIntentId, newNonce, paramsDigest, randomIntentSecret, verifyIntentId } from "./intent/hmac.js";
 import { memoryIntentStore } from "./intent/store.js";
+import { IdempotencyConflictError, checkedRequest, requestIdOf, termsDigest } from "./intent/request.js";
 import { serialQueue } from "./intent/lock.js";
 import { memoryReceiptLog } from "./receipts/log.js";
 import { KIT_USER_AGENT } from "./version.js";
@@ -371,9 +379,19 @@ export function createKit(opts: KitOptions): Kit {
       return (await a.run(input, ctx)) as O;
     },
 
-    async prepare(id: string, input: unknown): Promise<PreparedIntent> {
+    async prepare(id: string, input: unknown, prepareOpts?: PrepareOptions): Promise<PreparedRequest> {
       const a = lookup(id);
       if (!isPrepareAction(a)) throw new Error(`action "${id}" has no prepare step; use read`);
+      const request_id = requestIdOf(prepareOpts);
+      let request: BoundIntent["request"];
+      if (request_id !== null) {
+        assertKeepsRequests();
+        request = { id: request_id, terms_digest: termsDigest({ action: id, network: policy.network, input }) };
+        input = structuredClone(input); // build what was digested, whatever the caller does to it meanwhile
+        // Before the build: a replay needs no quote and no RPC.
+        const earlier = await requestRecord(request_id);
+        if (earlier) return await replay(earlier, request);
+      }
       let built;
       try {
         built = await a.build(input, ctx);
@@ -432,6 +450,7 @@ export function createKit(opts: KitOptions): Kit {
         summary,
         verdict,
         fee_disclosure: built.fee_disclosure,
+        ...(request ? { request } : {}),
       };
       const params_digest = paramsDigest(bound);
       const expires_at_ms = clock() + ttl_s * 1000;
@@ -451,9 +470,26 @@ export function createKit(opts: KitOptions): Kit {
       };
       // expires_at_ms stays in the record for stores and readers built on 0.1.x; execute does not read it.
       const record: IntentRecord = { intent, params: bound, params_digest, unsigned: built.unsigned, nonce, expires_at_ms };
-      await store.put(record);
-      await writeReceipt(record, verdict.ok ? "prepared" : "refused", null, "none");
-      return intent;
+      const status = verdict.ok ? "prepared" : "refused";
+      if (!request) {
+        await store.put(record);
+        await writeReceipt(record, status, null, "none");
+        return intent;
+      }
+      // The claim comes LAST: a stop before it leaves an intent nobody was given
+      // and that execute refuses, and the request_id can be tried again. Claimed
+      // first, a stop would leave a request_id that points at nothing. Under the
+      // lock, so two calls at one moment make one intent, not one and a leftover.
+      const claim: RequestRecord = { request_id: request.id, intent_id, terms_digest: request.terms_digest };
+      const { held, receipt } = await spendLock(async () => {
+        const earlier = await requestRecord(claim.request_id);
+        if (earlier) return { held: earlier, receipt: null };
+        await store.put(record);
+        const receipt = await writeReceipt(record, status, null, "none");
+        return { held: checkedRequest(claim.request_id, await store.claimRequest!(claim)), receipt };
+      });
+      if (held?.intent_id !== intent_id) return await replay(held, request);
+      return { ...intent, request: { request_id: claim.request_id, replayed: false, state: status, receipt, durable: store.durable !== false } };
     },
 
     async execute(req) {
@@ -468,9 +504,7 @@ export function createKit(opts: KitOptions): Kit {
       // Re-verify the MAC over what is stored. The HMAC covers action,
       // params_digest, expires_at and nonce; params_digest covers the bound
       // object, so a changed param, payload, fact, simulation or verdict fails here.
-      const digest = paramsDigest(record.params);
-      const macOk = verifyIntentId(secret, id, { action: record.intent.action, params_digest: digest, expires_at: record.intent.expires_at, nonce: record.nonce });
-      if (digest !== record.params_digest || !macOk || record.intent.intent_id !== id) throw await integrityError();
+      if (!macHolds(record, id)) throw await integrityError();
       const bound = record.params as Partial<BoundIntent> | null;
       if (typeof bound !== "object" || bound === null || bound.binding !== INTENT_BINDING_VERSION) {
         throw await unusableError(
@@ -512,6 +546,7 @@ export function createKit(opts: KitOptions): Kit {
           }
           throw new Error(`intent ${id} expired at ${record.intent.expires_at}; prepare a new intent`);
         }
+        if (b.request) await assertRequestOwns(b.request, id);
         const signer = assertExecutable(record, b);
         const now = judge(b.unsigned.kind, b.facts, b.simulation, null, await usdSpentToday(), b.ttl_s);
         if (!now.ok) {
@@ -574,6 +609,114 @@ export function createKit(opts: KitOptions): Kit {
     const ref = sent?.tx_hash ?? sent?.signature ?? sent?.safe_tx_hash; // a typed-data signature stays in the receipt
     const known = sent ? `its receipt says ${sent.status}${ref ? ` (${ref})` : ""}` : "it has no receipt of a send, and may have been sent";
     return new Error(`${why}. It was already used: ${known}. Check that before preparing the same action again`);
+  }
+
+  /** The stored record is the one prepare wrote: its id is the HMAC of its action, bound object, expiry and nonce. */
+  function macHolds(record: IntentRecord, id: string): boolean {
+    const digest = paramsDigest(record.params);
+    const macOk = verifyIntentId(secret, id, { action: record.intent.action, params_digest: digest, expires_at: record.intent.expires_at, nonce: record.nonce });
+    return digest === record.params_digest && macOk && record.intent.intent_id === id;
+  }
+
+  /** Refuses a request_id this store cannot keep, instead of accepting one it would forget. */
+  function assertKeepsRequests(): void {
+    if (!store.getRequest || !store.claimRequest || !store.consumed) {
+      throw new Error(
+        "this intent store cannot keep a request_id: it lacks getRequest, claimRequest or consumed (see IntentStore). Nothing was prepared. " +
+          "Pass `intents` a store that has them (e.g. fileIntentStore(dir)), or leave request_id out",
+      );
+    }
+    if (store.durable === false && opts.signer?.testOnly !== true) {
+      throw new Error(
+        "this intent store is kept in memory: it would forget the request_id when the process ends, and a retry could then send twice. Nothing " +
+          "was prepared. Pass createKit a durable `intents` store (e.g. fileIntentStore(dir)). In memory, a request_id is accepted only with a " +
+          "fork/testnet signer (`testOnly: true`)",
+      );
+    }
+  }
+
+  /** The stored record of a request_id, or null when the store has none. Unreadable or damaged throws. */
+  async function requestRecord(request_id: string): Promise<RequestRecord | null> {
+    let rec: RequestRecord | null;
+    try {
+      rec = (await store.getRequest?.(request_id)) ?? null;
+    } catch (e) {
+      throw new Error(
+        `the stored record of request_id ${request_id} could not be read (${storeMessage(e)}), so an earlier send cannot be ruled out. ` +
+          "Nothing was signed: check the receipts and the chain before using another request_id",
+        { cause: e },
+      );
+    }
+    return checkedRequest(request_id, rec);
+  }
+
+  /**
+   * An intent made for a request_id runs only while that request_id's record
+   * names it. One left behind by a prepare that stopped before the claim, or
+   * that lost it to another call, never does.
+   */
+  async function assertRequestOwns(request: NonNullable<BoundIntent["request"]>, id: string): Promise<void> {
+    const rec = await requestRecord(request.id);
+    if (rec?.intent_id === id && rec.terms_digest === request.terms_digest) return;
+    const why = !rec ? "is missing" : rec.intent_id !== id ? `names intent ${rec.intent_id}` : "has other terms";
+    throw new Error(
+      `intent ${id} was made for request_id ${request.id}, whose record ${why}. Nothing was signed: ` +
+        "check the receipts and the chain before preparing the same action again",
+    );
+  }
+
+  /**
+   * The answer to a request_id that already has an intent: that intent and
+   * where it stands, or IdempotencyConflictError when the terms differ. Builds,
+   * writes and sends nothing. The stored intent is verified first, and the
+   * terms compared are the ones under its HMAC, not the request record's copy.
+   */
+  async function replay(rec: RequestRecord | null, asked: NonNullable<BoundIntent["request"]>): Promise<PreparedRequest> {
+    const why = `request_id ${asked.id} was used before, and `;
+    const unusable = async (what: string) => {
+      const e = await unusableError(rec!.intent_id, `${why}${what}`);
+      e.message += " under a new request_id"; // the old one stays taken
+      return e;
+    };
+    if (!rec) throw new Error(`${why}its record is gone. Nothing was signed: check the receipts and the chain before using another request_id`);
+    const id = rec.intent_id;
+    const record = await store.get(id);
+    if (!record) throw await unusable(`its intent ${id} is missing from the store`);
+    const bound = macHolds(record, id) ? (record.params as BoundIntent) : null;
+    if (!bound || bound.binding !== INTENT_BINDING_VERSION || !matchesBinding(record, bound)) {
+      throw await unusable(`its intent ${id} failed its integrity check (an edited file, or another intent secret)`);
+    }
+    if (bound.request?.id !== asked.id || bound.request.terms_digest !== rec.terms_digest) {
+      throw await unusable(`its record does not match intent ${id}`);
+    }
+    if (rec.terms_digest !== asked.terms_digest) throw new IdempotencyConflictError(asked.id, id);
+    return { ...record.intent, request: { request_id: asked.id, replayed: true, ...(await standing(record, bound)), durable: store.durable !== false } };
+  }
+
+  /**
+   * Where a verified intent stands. Whether an execute took it is read BEFORE
+   * the receipts: one that did and has no outcome receipt is then still out, not
+   * just settled. One that takes it during the read is caught after, and read again.
+   */
+  async function standing(record: IntentRecord, bound: BoundIntent): Promise<Pick<RequestState, "state" | "receipt">> {
+    const id = record.intent.intent_id;
+    const atSigner = inFlight.has(id);
+    const taken = atSigner || (await store.consumed!(id));
+    const past = (await receipts.read()).filter((r) => r.intent_id === id);
+    const last = (s: ReceiptStatus) => past.filter((r) => r.status === s).pop() ?? null;
+    const executed = last("executed");
+    if (executed) return { state: "executed", receipt: executed };
+    const failed = last("failed");
+    if (failed) return { state: "uncertain", receipt: failed };
+    const refused = last("refused");
+    if (!bound.verdict.ok) return { state: "refused", receipt: refused };
+    if (refused) return { state: "not_sent", receipt: refused };
+    if (unrecorded.has(id)) return { state: "uncertain", receipt: null };
+    if (taken) return { state: atSigner ? "in_flight" : "uncertain", receipt: null };
+    if (inFlight.has(id) || (await store.consumed!(id))) return standing(record, bound); // once: a consumed intent stays consumed
+    const expired = last("expired");
+    if (expired || clock() >= Date.parse(record.intent.expires_at)) return { state: "expired", receipt: expired };
+    return { state: "prepared", receipt: last("prepared") };
   }
 
   /**
@@ -720,6 +863,8 @@ type BoundIntent = {
   /** prepare's verdict. Advisory at execute: a refusal stands, an ok is judged again. */
   verdict: { ok: boolean; refusals: Refusal[] };
   fee_disclosure: FeeDisclosure | null;
+  /** Only when prepare was given a request_id: the id, and the digest of the terms it was asked for. */
+  request?: { id: string; terms_digest: string };
 };
 
 /**

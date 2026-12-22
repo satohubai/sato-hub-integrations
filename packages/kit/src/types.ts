@@ -134,6 +134,47 @@ export type IntentRecord = {
   expires_at_ms: number;
 };
 
+/** What the intent store keeps per request_id: which intent it made, and the digest of its terms. */
+export type RequestRecord = { request_id: string; intent_id: string; terms_digest: string };
+
+export type PrepareOptions = {
+  /**
+   * The caller's own id for this one request (a UUID, an order number). The
+   * same id with the same terms gives back the intent made the first time and
+   * its state, and never makes a second one; with changed terms prepare throws
+   * IdempotencyConflictError. Store the id before calling prepare, and send it
+   * again after a crash or an unclear answer.
+   */
+  request_id?: string;
+};
+
+/**
+ * Where a request stands. Only `prepared` can still be executed; every other
+ * state is final for that request_id, except that `in_flight` settles.
+ *   prepared   not executed yet;
+ *   refused    the policy refused it at prepare;
+ *   expired    it ran out before it was executed: nothing was sent;
+ *   in_flight  this kit object has it at the signer now;
+ *   uncertain  it may have been sent (or is at another process's signer): check the chain;
+ *   executed   it was sent; `receipt` has the hash or signature;
+ *   not_sent   execute took it and nothing was sent (a person declined, for example).
+ */
+export type RequestStatus = "prepared" | "refused" | "expired" | "in_flight" | "uncertain" | "executed" | "not_sent";
+
+export type RequestState = {
+  request_id: string;
+  /** True when an earlier prepare made this intent; false when this call did. */
+  replayed: boolean;
+  state: RequestStatus;
+  /** The receipt behind `state`, or null when there is none (yet). */
+  receipt: Receipt | null;
+  /** false = the store is in memory: the request_id is forgotten when the process ends. */
+  durable: boolean;
+};
+
+/** prepare's result. `request` is present only when the caller gave a request_id. */
+export type PreparedRequest = PreparedIntent & { request?: RequestState };
+
 export interface IntentStore {
   put(record: IntentRecord): Promise<void>;
   get(intent_id: string): Promise<IntentRecord | null>;
@@ -156,6 +197,20 @@ export interface IntentStore {
    * the store, even in one process, can both reserve the same budget.
    */
   withLock?<T>(fn: () => Promise<T>): Promise<T>;
+  /**
+   * OPTIONAL (additive). The record kept for a request_id, or null ONLY when
+   * there is none. A record that is there and cannot be read must throw: null
+   * lets prepare make a new intent, and so a second send. `prepare` refuses a
+   * request_id on a store without getRequest, claimRequest and consumed.
+   */
+  getRequest?(request_id: string): Promise<RequestRecord | null>;
+  /**
+   * OPTIONAL (additive). Atomic create-once, across every kit on the store:
+   * keeps `record` if its request_id has none yet, and returns the record that
+   * holds the request_id afterwards (this one, or the earlier one). Never
+   * replaces or removes one.
+   */
+  claimRequest?(record: RequestRecord): Promise<RequestRecord>;
   /** OPTIONAL (additive). false = lost on restart (memoryIntentStore). Absent = treated as durable. */
   durable?: boolean;
 }
@@ -245,7 +300,7 @@ export type CreateKitOptions = {
 
 export type Kit = {
   read<O = unknown>(id: string, input: unknown): Promise<O>;
-  prepare(id: string, input: unknown): Promise<PreparedIntent>;
+  prepare(id: string, input: unknown, opts?: PrepareOptions): Promise<PreparedRequest>;
   execute(req: ExecuteRequest): Promise<Receipt>;
   describe(id: string): ActionDescriptor;
   search(q: string): ActionDescriptor[];

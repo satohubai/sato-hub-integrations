@@ -200,6 +200,31 @@ What the total counts, and what it does not:
   that share the folder and a hostname but not their process ids: each sees the other's lock as left
   by a dead process. Give them one kit between them.
 
+### Retrying a request: `request_id`
+
+`intent_id` is new on every `prepare`, so it cannot tell a retry from a second payment. Give `prepare`
+your own id for the request, store that id before you call, and use it again after a crash or an
+unclear answer:
+
+```ts
+const p = await kit.prepare("solana.transfer", input, { request_id: order.id });
+if (p.request?.state === "prepared") await kit.execute({ intent_id: p.intent_id });
+```
+
+- **One id makes one intent.** The same id with the same terms returns that intent and where it
+  stands. Only `prepared` can still be executed. `executed` was sent. `uncertain` may have been sent:
+  check the chain. `in_flight` is at the signer now. `refused`, `expired` and `not_sent` sent nothing,
+  and trying again takes a new id.
+- **Other terms under the same id throw** `IdempotencyConflictError` (`code: "idempotency_conflict"`).
+  The terms are the action, the policy's `network` and `input`, compared as given.
+- **The signer is not part of the terms.** After a wallet change, an old id still returns the old
+  wallet's intent. Neither are the policy's limits: `execute` judges those again.
+- **It needs a store that lasts.** `fileIntentStore` keeps ids; the in-memory store accepts them only
+  with a fork/testnet signer.
+- **Never delete `.sato/intents/requests`.** A deleted record makes its id look new, and nothing can
+  tell. A damaged one is an error.
+- **It covers one store on one machine,** like the daily total. A second machine does not know the id.
+
 ### Upgrading
 
 From 0.1.x, a library host whose signer can move real funds must pass durable stores, or `execute`

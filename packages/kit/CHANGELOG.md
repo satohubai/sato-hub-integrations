@@ -101,6 +101,28 @@
   sends, so two kit objects on one store, even in one process, can together pass the cap. Set
   `durable: false` if the store does not survive a restart; absent is treated as durable.
 - The day is still the current UTC day; a rolling 24 hours is a separate, later change.
+- **A durable request id (additive).** `kit.prepare(id, input, { request_id })` makes one intent per
+  `request_id`, ever. A caller that leaves it out sees no change.
+  - The store keeps `request_id`, the `intent_id` it made and a digest of the terms asked for (the
+    action, the policy's `network` and `input`), written at `prepare`, so before anything can be
+    signed. The id and the digest are also bound into the intent's HMAC.
+  - The same id with the same terms returns that intent and `request.state`: `prepared`, `refused`,
+    `expired`, `in_flight`, `uncertain`, `executed` or `not_sent`, with its receipt. Nothing is built,
+    stored or signed. This holds after a restart and for two calls at the same moment. A request that
+    expired, was refused or was declined needs a new `request_id` to be tried again.
+  - The same id with other terms throws `IdempotencyConflictError` (`code: "idempotency_conflict"`,
+    `request_id`, `intent_id`). Terms are compared as given: a default written out is a different
+    request. Only object key order and the letter case of a 0x address are ignored.
+  - A record that cannot be read, is damaged or does not match its intent is an error, never "no
+    earlier request". `execute` checks it too, and refuses an intent its request record does not name.
+  - `memoryIntentStore` forgets ids when the process ends, so `prepare` refuses a `request_id` with it
+    unless the signer is `testOnly`, and then `request.durable` is false. A custom store needs the new
+    optional `getRequest` and `claimRequest`, plus `consumed`; without them a `request_id` is refused.
+  - `fileIntentStore` keeps the records in `<dir>/requests/`. It uses hard links to write them, so a
+    filesystem without those refuses a `request_id`.
+  - Library only for now: the CLI, the MCP server and the host adapters do not take a `request_id`.
+  - New exports: `IdempotencyConflictError` and the types `PrepareOptions`, `PreparedRequest`,
+    `RequestState`, `RequestStatus`, `RequestRecord`.
 
 - **ODA licence.** The Onchain Action Descriptor spec is now licensed under Apache-2.0 (copyright
   2026 Prime Signal LLC). `src/spec` carries the re-vendored README (§10 Licence), `LICENSE` and
