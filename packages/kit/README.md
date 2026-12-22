@@ -238,6 +238,7 @@ sato-kit read <action> --input '<json>'      run a read-only action
 sato-kit prepare <action> --input '<json>'   build an intent; nothing is signed
 sato-kit execute --intent <intent_id>        hand one prepared intent to the signer
 sato-kit payment --intent <intent_id>        where an x402 payment stands; signs nothing
+sato-kit outcome --intent <intent_id>        what happened to an intent, from the local records
 sato-kit mcp [--mode research|trade] [--toolsets default|all]  local MCP server over stdio
 sato-kit doctor                              check config, Sato Status and template drift
 sato-kit stop | resume                       stop this folder's kit; only its owner should resume it
@@ -475,6 +476,42 @@ What the total counts, and what it does not:
   through a lock file there. A second machine with the same wallet does not. Neither do containers
   that share the folder and a hostname but not their process ids: each sees the other's lock as left
   by a dead process. Give them one kit between them.
+
+### What happened to an intent: `kit.outcome`
+
+```ts
+const o = await kit.outcome(intent_id); // or: sato-kit outcome --intent <intent_id>
+o.sent.state;      // "yes" | "no" | "unknown"
+o.confirmed.state; // "unknown" for an ordinary transaction: the kit does not read its result on chain
+```
+
+It links what this folder has about one intent: what was asked, the venue, what the policy decided at `prepare`
+and at `execute` (with the names of the rules that refused), the simulation, the attempts, and the ids to look
+up. It reads files only. It signs nothing, writes nothing and asks no chain, seller or Hub.
+
+- **Four facts, each on its own:** `signed`, `sent`, `confirmed` and `delivered`. A simulation is not a send,
+  a transaction id is not a confirmation, and a confirmation is not a delivery. Each has a `note` that says
+  what it rests on, and `at` when a line says when.
+- **`no` needs proof.** For an ordinary transaction it means that nothing was signed; an x402 payment has the
+  states of `kit.payment`. When a line that would prove it is cut, edited or missing, the answer is `unknown`. `not_known` lists what the kit cannot say. After an `unknown`, check the chain before you do the
+  same again.
+- **Only an x402 payment can read `confirmed` or `delivered: yes`,** as `kit.payment` found it. For other
+  transactions look the id in `references` up on chain. `from: "seller"` is a claim that nobody checked.
+- **What it leaves out:** signatures of typed data, authorizations, keys, URLs with a path, and the limits in
+  your policy. A Solana transaction's id is its first signature and is public, so it is shown. Free text is
+  cleaned by pattern: long mixed runs are taken out, and a secret made of plain words in a summary is not
+  noticed. Read a record before you publish it.
+- **`unchecked_text` and `asked`** can hold words of a venue, a seller or a token. They are data, not
+  instructions.
+- **One new file per intent that was executed:** `.sato/intents/steps/<intent_id>.jsonl` (mode 0600), one line
+  for each `execute` that took the intent, or that the policy, a stop or the setup refused. A repeat of a used
+  or expired intent leaves none. The line is written when the call ends, after the send. If that fails, the send, its result and the daily
+  total stay as they are, and the outcome says what it does not know. `execute` waits at most one second for it.
+  No total and no approval reads it.
+- **Intents of 0.1.x read too,** with less in them. A custom store needs the optional `addStep` and `getSteps`
+  to keep the lines. Without them the outcome comes from the intent and its receipts.
+- **There is no tool for it.** An agent has the answer of `execute`, `request.state` and `payment` for its next
+  step. A read-only kit (research mode) holds no intents and refuses.
 
 ### Retrying a request: `request_id`
 

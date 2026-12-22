@@ -14,6 +14,8 @@ import { access, chmod, link, open, readFile, rename, unlink } from "node:fs/pro
 import { join } from "node:path";
 import { isIntentId } from "../spec/index.js";
 import type { IntentRecord, IntentStore, RequestRecord } from "../types.js";
+import type { StepEntry } from "../outcome/steps.js";
+import type { SealedEntry } from "../sealed.js";
 import type { PaymentEntry } from "../x402/record.js";
 import { ensureDir, syncDir, writeSynced } from "./durable.js";
 import { randomIntentSecret, sha256Hex } from "./hmac.js";
@@ -31,6 +33,7 @@ export function memoryIntentStore(): IntentStore {
   const consumed = new Set<string>();
   const requests = new Map<string, RequestRecord>();
   const payments = new Map<string, PaymentEntry[]>();
+  const steps = new Map<string, StepEntry[]>();
   const lock = serialQueue();
   return {
     durable: false,
@@ -73,6 +76,15 @@ export function memoryIntentStore(): IntentStore {
     },
     async getPayment(id) {
       const held = payments.get(id);
+      return held ? clone(held) : null;
+    },
+    async addStep(id, entry) {
+      const held = steps.get(id);
+      if (held) held.push(clone(entry));
+      else steps.set(id, [clone(entry)]);
+    },
+    async getSteps(id) {
+      const held = steps.get(id);
       return held ? clone(held) : null;
     },
   };
@@ -122,6 +134,29 @@ async function readRequest(path: string): Promise<RequestRecord | null> {
 }
 
 /**
+ * The sealed lines of a .jsonl record, or null only when the file does not exist. Unreadable throws.
+ * `breakFirst`: the first line has a break before it too. Without it, an empty first line is one that was cut.
+ */
+async function readSealed(path: string, what: string, breakFirst = false): Promise<SealedEntry[] | null> {
+  let text: string;
+  try {
+    text = await readFile(path, "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw withReadable(new Error(`the ${what} record ${path} could not be read (${(e as Error).message})`, { cause: e }), path);
+  }
+  return (breakFirst && text.startsWith("\n") ? text.slice(1) : text).split("\n").map((line): SealedEntry => {
+    try {
+      const entry = JSON.parse(line) as SealedEntry | null;
+      if (typeof entry === "object" && entry !== null && typeof entry.event === "object" && entry.event !== null) return entry;
+    } catch {
+      // Cut short or edited: an entry whose HMAC cannot hold, so the kit sees that something is missing.
+    }
+    return { event: {}, mac: "" };
+  });
+}
+
+/**
  * One JSON file per intent in `dir` (mode 0600, written to a temp file and
  * renamed into place). Consumed intents are renamed to `<id>.consumed.json`.
  * The directory holds unsigned payloads — keep it out of version control.
@@ -131,6 +166,8 @@ async function readRequest(path: string): Promise<RequestRecord | null> {
  * `<dir>/x402/<id>.jsonl` (mode 0600) is the record of an x402 payment, one event
  * per line. It holds the signed authorization, which anyone who has it can settle
  * until it runs out: treat it like the key file next to it. Never removed.
+ * `<dir>/steps/<id>.jsonl` (mode 0600) has one line per execute, for kit.outcome().
+ * No total and no approval reads it. Removing it takes facts away and frees nothing.
  *
  * What put(), claimRequest(), claimPayment(), addPayment() and consume() did is on the disk when they return
  * (see durable.ts), so a power cut after the signer was called leaves the intent
@@ -147,6 +184,7 @@ export function fileIntentStore(dir: string): IntentStore {
   const request = (request_id: string) => join(requests, `${sha256Hex(request_id)}.json`);
   const payments = join(dir, "x402");
   const payment = (id: string) => join(payments, `${id}.jsonl`);
+  const steps = join(dir, "steps");
   const local = serialQueue();
   return {
     durable: true,
@@ -238,23 +276,18 @@ export function fileIntentStore(dir: string): IntentStore {
     },
     async getPayment(id) {
       assertId(id);
-      const path = payment(id);
-      let text: string;
-      try {
-        text = await readFile(path, "utf8");
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
-        throw withReadable(new Error(`the x402 payment record ${path} could not be read (${(e as Error).message})`, { cause: e }), path);
-      }
-      return text.split("\n").map((line): PaymentEntry => {
-        try {
-          const entry = JSON.parse(line) as PaymentEntry | null;
-          if (typeof entry === "object" && entry !== null && typeof entry.event === "object" && entry.event !== null) return entry;
-        } catch {
-          // Cut short or edited: an entry whose HMAC cannot hold, so the kit sees that something is missing.
-        }
-        return { event: {}, mac: "" };
-      });
+      return readSealed(payment(id), "x402 payment");
+    },
+    async addStep(id, entry) {
+      assertId(id);
+      await ensureDir(steps, 0o700);
+      // One short append per line, so two processes that write at once each leave a whole one. The file starts with a line break.
+      await writeSynced(join(steps, `${id}.jsonl`), `\n${JSON.stringify(entry)}`, "a");
+      await syncDir(steps);
+    },
+    async getSteps(id) {
+      assertId(id);
+      return readSealed(join(steps, `${id}.jsonl`), "execute", true);
     },
   };
 }

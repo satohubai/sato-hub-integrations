@@ -24,11 +24,11 @@
 // but when the lines of a second request are cut off after a first one that was
 // answered, the record reads as if there had been only the first ("delivered: no"
 // can then be wrong). `settled` never rests on that: it comes from the chain.
-import { createHmac, timingSafeEqual } from "node:crypto";
-import { canonicalJson } from "../spec/index.js";
+import { seal, sealHolds } from "../sealed.js";
+import type { SealedEntry } from "../sealed.js";
 
 /** One stored event. The store keeps it as it is and checks nothing. */
-export type PaymentEntry = { event: Record<string, unknown>; mac: string };
+export type PaymentEntry = SealedEntry;
 
 export type YesNoUnknown = "yes" | "no" | "unknown";
 
@@ -70,24 +70,9 @@ export type PaymentEvent =
   | PaidEvent
   | UnusedEvent;
 
-function mac(secret: Uint8Array, intent_id: string, event: unknown): Buffer {
-  return createHmac("sha256", secret).update(`sato-kit x402 payment event\n${intent_id}\n${canonicalJson(event)}`, "utf8").digest();
-}
+const LABEL = "sato-kit x402 payment event";
 
-export function sealEvent(secret: Uint8Array, intent_id: string, event: PaymentEvent): PaymentEntry {
-  const plain = JSON.parse(canonicalJson(event)) as Record<string, unknown>;
-  return { event: plain, mac: mac(secret, intent_id, plain).toString("hex") };
-}
-
-function holds(secret: Uint8Array, intent_id: string, entry: PaymentEntry): boolean {
-  try {
-    const got = Buffer.from(String(entry.mac), "hex");
-    const want = mac(secret, intent_id, entry.event);
-    return got.length === want.length && timingSafeEqual(got, want);
-  } catch {
-    return false;
-  }
-}
+export const sealEvent = (secret: Uint8Array, intent_id: string, event: PaymentEvent): PaymentEntry => seal(secret, LABEL, intent_id, event);
 
 /** The events of one payment, read back. */
 export type StoredPayment = {
@@ -113,7 +98,7 @@ export function readPayment(secret: Uint8Array, intent_id: string, entries: read
   const p: StoredPayment = { claim: null, signature: null, sends: [], unsent: null, paid: null, unused: null, damaged: false };
   let unused: UnusedEvent | null = null;
   for (const [i, entry] of (entries ?? []).entries()) {
-    if (!holds(secret, intent_id, entry)) {
+    if (!sealHolds(secret, LABEL, intent_id, entry)) {
       p.damaged = true;
       continue;
     }

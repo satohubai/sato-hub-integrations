@@ -17,7 +17,7 @@ import {
   ActionInputError, EVM_CHAIN_IDS, SWAP_CHAINS, address, baseUnits, chainSchema, errorMessage, evmChain, http, obj, optAddress, slippage,
 } from "./_util.js";
 import type { EvmChain } from "./_util.js";
-import { LIFI_QUOTE_URL, NO_SATO_FEE_STATEMENT, QUOTE_ONLY_FROM, SATO_SWAP_URL } from "./_venues.js";
+import { LIFI_QUOTE_URL, NO_SATO_FEE_STATEMENT, QUOTE_ONLY_FROM, SATO_SWAP_URL, hubReceipt } from "./_venues.js";
 import type { VenueTx } from "./_venues.js";
 
 /** Venues a caller can name. "direct" = the no-Sato-fee quote (LI.FI) only. */
@@ -66,6 +66,8 @@ export type BridgeQuote = {
   tx: VenueTx | null;
   error: string | null;
   as_of: string;
+  /** As in SwapQuote. */
+  hub_receipt_id?: string;
 };
 
 export type ParsedBridgeInput = { request: BridgeRequest; venue: BridgeVenue };
@@ -174,6 +176,7 @@ export async function satoBridgeQuote(ctx: ActionContext, r: BridgeRequest, mode
     upstream_fees: null, from_usd: null, tx,
     error: mode === "build-tx" && !tx ? `withheld: ${str(withheld?.rule) ?? "?"} ${str(withheld?.reason) ?? "no transaction returned"}` : null,
     as_of,
+    ...(tx ? hubReceipt(b.receipt_url) : {}),
   };
 }
 

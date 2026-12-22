@@ -28,7 +28,7 @@
 // Chosen modules (`modules`) are held here, where an action runs: at lookup for
 // read, prepare, describe and search, and again at execute for the action the
 // intent names, so an intent prepared by a wider kit is refused too.
-import { canonicalJson, parseExecuteRequest } from "./spec/index.js";
+import { canonicalJson, isIntentId, isPolicyRuleId, parseExecuteRequest, receiptHashInput } from "./spec/index.js";
 import type {
   FeeDisclosure,
   PolicyNetwork,
@@ -80,7 +80,11 @@ import {
 } from "./signers/match.js";
 import { SentNotRecordedError, UncertainSendError, publicMessage, readableParts, storeMessage, withReadable } from "./send-errors.js";
 import type { SendReference } from "./send-errors.js";
-import { computeIntentId, newNonce, paramsDigest, randomIntentSecret, verifyIntentId } from "./intent/hmac.js";
+import { computeIntentId, newNonce, paramsDigest, randomIntentSecret, sha256Hex, verifyIntentId } from "./intent/hmac.js";
+import { newCall, readSteps, sealStep, stepOf } from "./outcome/steps.js";
+import type { ExecuteCall, StoppedBy } from "./outcome/steps.js";
+import { outcomeOf } from "./outcome/view.js";
+import type { ActionOutcome, OutcomeIntent, OutcomeParts } from "./outcome/view.js";
 import { memoryIntentStore } from "./intent/store.js";
 import { CHECK_FIRST, IdempotencyConflictError, checkedRequest, requestIdOf, termsDigest } from "./intent/request.js";
 import { serialQueue } from "./intent/lock.js";
@@ -592,7 +596,7 @@ export function createKit(opts: KitOptions): Kit {
       return { ...intent, request: { request_id: claim.request_id, replayed: false, state: status, receipt, durable: store.durable !== false } };
     },
 
-    async execute(req) {
+    execute: (req) => withStep(async (call) => {
       const parsed = parseExecuteRequest(req);
       if (!parsed.ok) throw new Error(parsed.error);
       const id = parsed.request.intent_id;
@@ -674,10 +678,16 @@ export function createKit(opts: KitOptions): Kit {
           }
           throw new Error(`intent ${id} expired at ${record.intent.expires_at}; prepare a new intent${b.request ? " under a new request_id" : ""}`);
         }
+        // `call` is only for the record of this execute (see src/outcome/steps.ts). It decides nothing.
+        call.id = id;
         const outside = gate?.executeRefusal(record.intent.action, b.params); // both are bound by the HMAC
-        if (outside) throw outside;
+        if (outside) throw outside; // not this kit's intent to write about
+        call.stopped_by = b.verdict.ok ? "setup" : null; // what prepare refused is on record already
         const signer = assertExecutable(record, b);
+        call.stopped_by = null;
         const now = judge(b.unsigned, b.facts, b.simulation, null, await usdSpentToday(), b.ttl_s);
+        call.stopped_by = "policy";
+        call.policy = "refused";
         if (!now.ok) {
           throw Object.assign(new Error(`intent ${id} was refused by the current policy at execute: ${refusalList(now.refusals)}`), {
             refusals: [...now.refusals],
@@ -689,25 +699,35 @@ export function createKit(opts: KitOptions): Kit {
         // the kit, whatever `evaluate` returned. Never skipped for an x402 payment: it goes to the real
         // seller, whatever chain the signer is on.
         if (signer.testOnly !== true || b.unsigned.kind === "x402_payment") assertPolicyNetwork(id, b);
+        call.policy = "allowed";
+        call.stopped_by = "stop";
         await assertNotStopped(opts.stop, (why) => `intent ${id} was not signed: ${why}. Nothing was signed or sent, and the intent is still unused.`);
+        call.stopped_by = null;
         const once = await store.consume(id);
         if (!once) throw alreadyUsed();
         inFlight.set(id, boundUsd(record));
         reserved = true;
+        call.taken = true;
         return { once, signer };
       }).catch((e: unknown) => {
         // A lock that fails on release: this call sends nothing, so it is not at the signer.
-        if (reserved) inFlight.delete(id);
+        if (reserved) {
+          inFlight.delete(id);
+          call.result = "not_sent";
+          call.stopped_by = "check";
+        }
         throw e;
       });
       try {
-        return await dispatchReserved(record, once, signer);
+        return await dispatchReserved(record, once, signer, call);
       } finally {
         inFlight.delete(id);
       }
-    },
+    }),
 
     payment: (intent_id, paymentOpts) => lookAtPayment(intent_id, paymentOpts?.ask_again ?? false),
+
+    outcome: (intent_id) => lookAtOutcome(intent_id),
 
     describe,
     search,
@@ -1199,14 +1219,17 @@ export function createKit(opts: KitOptions): Kit {
    * `record`, the copy whose integrity execute checked; the store must have
    * handed back that same record from consume().
    */
-  async function dispatchReserved(record: IntentRecord, once: IntentRecord, signer: AnySigner): Promise<ExecuteResult> {
+  async function dispatchReserved(record: IntentRecord, once: IntentRecord, signer: AnySigner, call: ExecuteCall): Promise<ExecuteResult> {
     const id = record.intent.intent_id;
+    let late = false; // the last checks refused because a time was over
     const approval = signer.kind === "human-approve" ? "human" : "policy";
     const used = (r: IntentRecord) => canonicalJson({ intent: r.intent, params: r.params, params_digest: r.params_digest, unsigned: r.unsigned, nonce: r.nonce });
     /** Nothing was sent: record `refused` (releases the USD) and give back the error to throw. */
-    const released = async (e: unknown): Promise<unknown> => {
+    const released = async (e: unknown, stopped_by: StoppedBy): Promise<unknown> => {
+      Object.assign(call, { result: "not_sent", stopped_by, receipt: "not_written" } satisfies Partial<ExecuteCall>);
       try {
         await writeReceipt(record, "refused", null, approval);
+        call.receipt = "written";
         // As it came when its message hides nothing, so its class and fields stay (ApprovalRefusedError).
         const message = publicMessage(e);
         return e instanceof Error && e.message === message ? e : new SignerNotSentError(message, { cause: e });
@@ -1224,6 +1247,7 @@ export function createKit(opts: KitOptions): Kit {
     if (used(once) !== used(record)) {
       throw await released(
         new Error(`intent ${id} failed its integrity check (the store returned a different record at consume); nothing was sent; prepare a new intent`),
+        "check",
       );
     }
     const u = record.unsigned;
@@ -1266,16 +1290,19 @@ export function createKit(opts: KitOptions): Kit {
         }
         await assertNotStopped(opts.stop, (why) => `intent ${id} was not signed: ${why}. Nothing was signed or sent. This intent is out of use; once the stop has ended, prepare a new one${under}.`);
         if (!(clock() < Date.parse(record.intent.expires_at))) {
+          late = true;
           throw new SignerNotSentError(`intent ${id} expired at ${record.intent.expires_at}, before it was signed; nothing was signed or sent; prepare a new intent${under}`);
         }
         if (!(clock() < signBy)) {
+          late = true;
           throw new SignerNotSentError(`intent ${id} was not signed: the time the seller gives for the payment is over (the kit allows ${MAX_WINDOW_S} seconds at most); nothing was signed or sent; prepare a new intent${under}`);
         }
       },
       // Only the stop: a signature made in time is not held back by the intent's expiry.
-      beforeSending: () => {
+      beforeSending: async () => {
         sendAsked = true;
-        return assertNotStopped(opts.stop, (why) => `the kit did not send what was signed: ${why}`, false);
+        await assertNotStopped(opts.stop, (why) => `the kit did not send what was signed: ${why}`, false);
+        call.sending = tick();
       },
     };
     const go: Dispatch = {
@@ -1283,8 +1310,12 @@ export function createKit(opts: KitOptions): Kit {
         await last.beforeSigning(); // the last step before the signer: nothing is awaited after it
         withLastChecks(theirs, last);
         stage = "signer";
+        call.signer = tick();
       },
-      returned() { stage = "after"; },
+      returned() {
+        stage = "after";
+        if (call.signer !== null) call.returned = tick(); // null: another authorization was there already, and no signer was asked
+      },
       beforeSending: last.beforeSending,
       claimed() { claimed = true; },
       signBy(ms) { signBy = ms; },
@@ -1315,14 +1346,18 @@ export function createKit(opts: KitOptions): Kit {
       const reached = stage as SendStage;
       if (reached === "before" || (reached === "signer" && !sendAsked && isProvenNotSent(e))) {
         await noteUnsent("no");
-        throw await released(e);
+        const name = e instanceof Error ? e.name : "";
+        throw await released(e, name === "KitStoppedError" ? "stop" : late ? "expiry" : name === "ApprovalRefusedError" ? "approval" : reached === "signer" ? "signer" : "check");
       }
+      Object.assign(call, { result: "uncertain", receipt: "not_written" } satisfies Partial<ExecuteCall>);
       await noteUnsent("unknown");
       if (u.kind === "x402_payment") payment ??= await paymentFacts(record, undefined, undefined, true).catch(() => undefined);
+      call.saw = sawOf(payment);
       const more = { ...lookupFields(e), ...(payment ? { payment } : {}) };
       let failed: Receipt;
       try {
         failed = await writeReceipt(record, "failed", null, approval);
+        call.receipt = "written";
       } catch (receiptError) {
         countUnrecorded(record);
         throw Object.assign(new UncertainSendError(id, e, null, receiptError), more);
@@ -1330,12 +1365,16 @@ export function createKit(opts: KitOptions): Kit {
       // A signature that came back and did not match, for an operator to look up. A field: the message never quotes it.
       throw Object.assign(new UncertainSendError(id, e, failed), more);
     }
+    Object.assign(call, { result: "done", saw: sawOf(payment), receipt: "written" } satisfies Partial<ExecuteCall>);
     try {
       const { tx_hash = null, ...extra } = ref;
       const receipt = await writeReceipt(record, "executed", tx_hash, approval, extra);
       return payment ? { ...receipt, payment } : receipt; // a copy: the log keeps the receipt without it
     } catch (receiptError) {
       countUnrecorded(record);
+      // The public ids only: a typed-data signature is on the error, and nowhere in the record.
+      const { tx_hash, signature, safe_tx_hash } = ref;
+      Object.assign(call, { receipt: "not_written", refs: { tx_hash, signature, safe_tx_hash } } satisfies Partial<ExecuteCall>);
       throw Object.assign(new SentNotRecordedError(id, ref, receiptError), payment ? { payment } : {});
     }
   }
@@ -1344,6 +1383,128 @@ export function createKit(opts: KitOptions): Kit {
   function countUnrecorded(record: IntentRecord): void {
     unrecorded.set(record.intent.intent_id, { usd: boundUsd(record), day: iso(clock()).slice(0, 10) });
   }
+
+  /** The time for the record of an execute; NaN when the clock cannot say, and then no line is written. */
+  function tick(): number {
+    try {
+      return clock();
+    } catch {
+      return NaN;
+    }
+  }
+
+  /**
+   * Runs one execute and then keeps what nothing else does about it (see
+   * src/outcome/steps.ts). Its result or its error is settled before that and
+   * goes back unchanged, whatever becomes of the line.
+   */
+  async function withStep<T>(run: (call: ExecuteCall) => Promise<T>): Promise<T> {
+    const call = newCall(tick());
+    let error: unknown;
+    try {
+      return await run(call);
+    } catch (e) {
+      error = e;
+      throw e;
+    } finally {
+      await keepStep(call, error);
+    }
+  }
+
+  /** Never throws, and waits STEP_WAIT_MS at most: the send is over, and its caller must get the result. */
+  async function keepStep(call: ExecuteCall, error: unknown): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      if (!store.addStep || call.id === null) return;
+      const refusals = (error as { refusals?: unknown } | null | undefined)?.refusals;
+      const rules = (Array.isArray(refusals) ? refusals : []).map((r: { rule?: unknown } | null) => r?.rule).filter(isPolicyRuleId);
+      const step = stepOf(call, tick(), rules);
+      if (!step) return;
+      const kept = store.addStep(call.id, sealStep(secret, call.id, step));
+      await Promise.race([kept, new Promise<void>((done) => { timer = setTimeout(done, STEP_WAIT_MS); })]);
+    } catch {
+      // Not kept: the outcome then says that this is not known, which is true.
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * What is stored about one intent, put together (see src/outcome/view.ts).
+   * Reads only: no chain, no signer, no write. Whatever cannot be read is handed
+   * over as unknown, never left out in silence.
+   */
+  async function lookAtOutcome(id: string): Promise<ActionOutcome> {
+    if (!isIntentId(id)) throw new Error("not an intent_id");
+    if (gate && !hasGrant(gate.modules)) {
+      throw new Error("this kit's modules prepare and send nothing, so it has no outcome to show. Turn on the module that prepared the intent to look at it");
+    }
+    // "Taken" is read first: an execute that takes the intent during these reads then shows in the later ones.
+    const before = inFlight.has(id);
+    const taken = before || (store.consumed ? await store.consumed(id).catch(() => null) : null);
+    const steps = store.getSteps
+      ? await store.getSteps(id).then((lines) => (lines === null ? "none" as const : readSteps(secret, id, lines))).catch(() => null)
+      : "none";
+    const log = await receipts.read().catch(() => null);
+    let record: IntentRecord | null = null;
+    try {
+      const found = structuredClone(await store.get(id));
+      record = found && macHolds(found, id) ? found : null;
+      if (!found && log !== null && steps === "none" && !log.some((r) => r?.intent_id === id)) throw new UnknownIntentError(id);
+    } catch (e) {
+      if (e instanceof UnknownIntentError) throw e;
+    }
+    const intent = record && intentOf(record);
+    const bound = record?.params as BoundIntent | undefined;
+    const payment = record && bound?.binding === INTENT_BINDING_VERSION && record.unsigned.kind === "x402_payment"
+      ? await paymentFacts({ ...record, unsigned: bound.unsigned }).catch(() => null)
+      : null;
+    return outcomeOf({
+      intent_id: id, intent, ...receiptsOf(log, id, record?.params_digest), steps, taken,
+      at_signer: before || inFlight.has(id), unrecorded: unrecorded.has(id), payment,
+    });
+  }
+}
+
+/** How long an execute that is over waits for its line in the record. */
+const STEP_WAIT_MS = 1_000;
+
+class UnknownIntentError extends Error {
+  constructor(id: string) {
+    super(`unknown intent_id ${id}`);
+  }
+}
+
+const sawOf = (p: PaymentState | undefined): ExecuteCall["saw"] =>
+  [...(p?.settled === "yes" ? ["settled" as const] : []), ...(p?.delivered === "yes" ? ["delivered" as const] : [])];
+
+/** What a verified record's HMAC covers. Its unbound copies are not used, so an edit to one shows nowhere. */
+function intentOf(record: IntentRecord): OutcomeIntent {
+  const b = record.params as Partial<BoundIntent>;
+  const venue = (b.facts as { venue?: unknown } | undefined)?.venue;
+  const old = { action: record.intent.action, expires_at: record.intent.expires_at, unsigned: b.unsigned!, params: b.params, usd_value: boundUsd(record) };
+  if (b.binding !== INTENT_BINDING_VERSION) return { ...old, request_id: null, venue: null, network: null };
+  return {
+    ...old, request_id: b.request?.id ?? null, venue: typeof venue === "string" ? venue : null, network: b.policy_network ?? null,
+    summary: b.summary, verdict: b.verdict, simulation: b.simulation ?? null, fee_disclosure: b.fee_disclosure ?? null,
+  };
+}
+
+/** This intent's receipts whose own hash holds, and whether the log is broken anywhere from its first one on. */
+function receiptsOf(log: Receipt[] | null, id: string, params_digest: string | undefined): Pick<OutcomeParts, "receipts" | "receipts_broken"> {
+  if (log === null) return { receipts: null, receipts_broken: true };
+  const holds = (r: Receipt | null) => {
+    try {
+      return r !== null && r.hash === `sha256:${sha256Hex(receiptHashInput(r))}`;
+    } catch {
+      return false;
+    }
+  };
+  const first = log.findIndex((r) => r?.intent_id === id);
+  const broken = log.some((r, i) => i >= Math.max(first, 0) && (
+    !holds(r) || r.seq !== i || (i > 0 && r.prev_hash !== log[i - 1]?.hash)
+    || (r.intent_id === id && params_digest !== undefined && r.params_digest !== params_digest)));
+  return { receipts: log.filter((r) => r?.intent_id === id && holds(r) && (params_digest === undefined || r.params_digest === params_digest)), receipts_broken: broken };
 }
 
 /** Where a send stands: not at the signer yet, inside the signer call, or past it with a signature in hand. */

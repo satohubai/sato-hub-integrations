@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Ask what happened to an intent (additive).** `kit.outcome(intent_id)` and `sato-kit outcome --intent <id>` link
+  what is stored about it: what was asked, the venue, the policy's decision at `prepare` and at `execute` (rule
+  names only), the simulation, the attempts and the ids to look up. `signed`, `sent`, `confirmed` and
+  `delivered` are separate, each `yes`, `no` or `unknown`. It reads files only.
+  - `execute` now leaves one line in `.sato/intents/steps/` with what nothing kept before: a refusal at
+    `execute`, and when the payload went to the signer and came back. It is written after the send. If it cannot
+    be written, the send, its result and the daily total do not change.
+  - A cut, edited or missing line reads `unknown`. Receipts keep their format, and those of 0.1.x still read.
+  - An intent for a swap or a bridge through Sato Hub keeps the id of the Hub's own receipt, when it gave one
+    (`params.hub_receipt_id`).
+  - No new tool. A custom store can add `addStep` and `getSteps` to keep the lines.
 - **`execute` pays an x402 intent (new; it moves money).** Before, it refused to. It pays the `exact` scheme with
   EIP-3009 `transferWithAuthorization` on the EVM chains `x402.prepare` knows, in x402 v1 and v2. Solana, Permit2
   and other schemes are still refused, with a message that names what works.

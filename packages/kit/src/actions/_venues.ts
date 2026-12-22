@@ -54,7 +54,15 @@ export type SwapQuote = {
   /** Why a tx is absent or the quote failed; null when fine. */
   error: string | null;
   as_of: string;
+  /** The id of Sato Hub's own receipt for a built trade, when it gave one. Only a prepare keeps it, for kit.outcome(). */
+  hub_receipt_id?: string;
 };
+
+/** The id in a Sato Hub receipt link, as a field to spread; nothing for any other text. */
+export function hubReceipt(url: unknown): { hub_receipt_id?: string } {
+  const id = typeof url === "string" ? /^https:\/\/satohub\.ai\/(?:[a-z-]+\/)*receipts\/(rt_[A-Za-z0-9]{6,40})$/.exec(url)?.[1] : undefined;
+  return id === undefined ? {} : { hub_receipt_id: id };
+}
 
 export const NO_SATO_FEE_STATEMENT =
   "No Sato fee is added to this quote. The venue's own fees are in upstream_fees exactly as the venue returned them.";
@@ -115,6 +123,7 @@ export async function satoQuote(ctx: ActionContext, r: SwapRequest, mode: "recom
     upstream_fees: null, sell_usd: null, tx,
     error: mode === "build-tx" && !tx ? `withheld: ${str(withheld?.rule) ?? "?"} ${str(withheld?.reason) ?? "no transaction returned"}` : null,
     as_of,
+    ...(tx ? hubReceipt(b.receipt_url) : {}),
   };
 }
 

@@ -21,6 +21,8 @@ import type {
 } from "./spec/index.js";
 import type { KitModule } from "./modules.js";
 import type { StopCheck, StopState } from "./stop.js";
+import type { StepEntry } from "./outcome/steps.js";
+import type { ActionOutcome } from "./outcome/view.js";
 import type { PaymentEntry, PaymentState } from "./x402/record.js";
 
 /** Wall clock in epoch milliseconds. Injected so tests are deterministic. */
@@ -356,6 +358,15 @@ export interface IntentStore {
    * comes back as one whose `mac` does not hold.
    */
   getPayment?(intent_id: string): Promise<PaymentEntry[] | null>;
+  /**
+   * OPTIONAL (additive). Adds one line about an execute that ended, for
+   * kit.outcome(). Asked after the send and its receipt; the kit waits a moment
+   * for it at most, and an error or a slow answer changes nothing. No total and
+   * no approval reads these lines.
+   */
+  addStep?(intent_id: string, entry: StepEntry): Promise<void>;
+  /** OPTIONAL (additive). As getPayment, for those lines: null ONLY when there are none. */
+  getSteps?(intent_id: string): Promise<StepEntry[] | null>;
   /** OPTIONAL (additive). false = lost on restart (memoryIntentStore). Absent = treated as durable. */
   durable?: boolean;
 }
@@ -487,6 +498,14 @@ export type Kit = {
    * run out unused leaves the daily USD total.
    */
   payment(intent_id: string, opts?: PaymentOptions): Promise<PaymentState>;
+  /**
+   * What happened to one intent: what was asked, the route, the policy's
+   * decisions (rule names only), the simulation, and whether it was signed, sent,
+   * confirmed and delivered, each on its own, with its references and what is not
+   * known. Made from what is stored: it reads no chain, changes nothing and needs
+   * no approval. It never has a signature, a key or an RPC address in it.
+   */
+  outcome(intent_id: string): Promise<ActionOutcome>;
   describe(id: string): ActionDescriptor;
   search(q: string): ActionDescriptor[];
   receipts: ReceiptLog;

@@ -50,6 +50,8 @@ export type BridgePrepareParams = {
   est_duration_s: number | null;
   usd_value: number | null;
   usd_value_source: string;
+  /** Sato Hub's own receipt for this bridge, when it gave one. Not on the approve step. */
+  hub_receipt_id?: string;
 };
 
 export function bridgePrepareDescriptor(): ActionDescriptor {
@@ -168,6 +170,7 @@ export async function buildBridgePrepare(input: unknown, ctx: ActionContext): Pr
     to_token: request.to_token, from_amount: request.from_amount, from_address: from, to_address,
     slippage_bps: request.slippage_bps, venue, route_via: chosen.route_via, to_amount: chosen.to_amount,
     est_duration_s: chosen.est_duration_s, usd_value: usd.usd_value, usd_value_source: usd.source,
+    ...(step === "bridge" && chosen.hub_receipt_id ? { hub_receipt_id: chosen.hub_receipt_id } : {}),
   };
   const feeWord = chosen.venue === "sato" ? `Sato fee ${chosen.sato_fee_bps ?? "unknown"} bps (see fee_disclosure)` : "no Sato fee";
   const summary = step === "approve"

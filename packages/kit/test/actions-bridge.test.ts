@@ -99,6 +99,7 @@ test("bridge.prepare sato: source-chain tx, Sato disclosure verbatim, direct quo
   assert.equal(u.data, SATO_TX.tx.data);
   assert.deepEqual(b.fee_disclosure, { venue: "sato", fee_bps: SATO_TX.sato_fee_bps, fee_recipient: SATO_TX.sato_fee_recipient, statement: SATO_TX.disclosure, direct_quote_available: true });
   assert.equal((b.params as { step: string }).step, "bridge");
+  assert.equal((b.params as { hub_receipt_id?: string }).hub_receipt_id, SATO_TX.receipt_url.split("/").pop());
   assert.equal(b.facts.usd_value, 10);
   assert.equal(b.facts.chain, "base");
   const body = f.calls.find((c) => isSato(c.url))!.body as Record<string, unknown>;
@@ -119,6 +120,7 @@ test("bridge.prepare: short allowance prepares the exact-amount approve first", 
   assert.equal(dec.functionName, "approve");
   assert.deepEqual(dec.args, [SATO_TX.tx.approval_target, 10000000n]);
   assert.equal((b.params as { step: string }).step, "approve");
+  assert.ok(!("hub_receipt_id" in (b.params as object)), "the Hub's receipt is for the bridge, not for its approve");
   assert.match(b.summary, /^Approve /);
 });
 

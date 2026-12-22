@@ -1,6 +1,6 @@
 // CLI builder owns this file.
 // runCli(argv, io) → exit code: 0 ok, 2 refused by policy, 1 error.
-// Commands: read | prepare | execute --intent <id> | payment --intent <id> | mcp [--toolsets] | doctor | stop | resume; all take --json.
+// Commands: read | prepare | execute --intent <id> | payment --intent <id> | outcome --intent <id> | mcp [--toolsets] | doctor | stop | resume; all take --json.
 //
 // `resume` is the only way in this package to end a stop. The CLI cannot tell
 // who types it: an agent with a shell in the project's folder can too.
@@ -51,6 +51,7 @@ Usage:
   sato-kit prepare <action> --input '<json>'   build an intent; nothing is signed
   sato-kit execute --intent <intent_id>        hand one prepared intent to the signer
   sato-kit payment --intent <intent_id>        where an x402 payment stands; signs nothing
+  sato-kit outcome --intent <intent_id>        what happened to an intent, from the local records
   sato-kit mcp [--mode research|trade] [--toolsets default|all]  local MCP server over stdio
   sato-kit doctor                              check config, Sato Status and template drift
   sato-kit stop | resume                       stop this folder's kit; only its owner should resume it
@@ -74,8 +75,8 @@ Config: ./policy.json, ./.sato/, SATO_RPC_URL_<CHAIN>, SATO_SIGNER, SATO_MODULES
 Exit: 0 ok, 2 refused by policy, 1 error.
 `;
 
-type Command = "read" | "prepare" | "execute" | "payment" | "mcp" | "doctor" | "stop" | "resume";
-const COMMANDS: readonly Command[] = ["read", "prepare", "execute", "payment", "mcp", "doctor", "stop", "resume"];
+type Command = "read" | "prepare" | "execute" | "payment" | "outcome" | "mcp" | "doctor" | "stop" | "resume";
+const COMMANDS: readonly Command[] = ["read", "prepare", "execute", "payment", "outcome", "mcp", "doctor", "stop", "resume"];
 
 /** Value flags each command accepts (--json is accepted everywhere). */
 const VALUE_FLAGS: Record<Command, readonly string[]> = {
@@ -85,6 +86,7 @@ const VALUE_FLAGS: Record<Command, readonly string[]> = {
   // --modules can only refuse the intent, never change it.
   execute: ["--intent", "--modules"],
   payment: ["--intent", "--ask-again", "--modules"],
+  outcome: ["--intent", "--modules"],
   mcp: ["--mode", "--modules", "--toolsets", "--policy", "--rpc"],
   doctor: ["--policy", "--rpc", "--modules"],
   stop: [],
@@ -254,6 +256,14 @@ async function cmdPayment(p: Parsed, io: CliIo): Promise<Out> {
   if (when !== undefined && when !== "if-settled" && when !== "always") throw new CliError("usage", "--ask-again must be if-settled or always");
   const loaded = await loadKit(p, io);
   return { payment: await loaded.kit.payment(id, when === undefined ? {} : { ask_again: when === "always" ? true : "if_settled" }) };
+}
+
+async function cmdOutcome(p: Parsed, io: CliIo): Promise<Out> {
+  if (p.positionals.length > 0) throw new CliError("usage", `unexpected argument "${p.positionals[0]}"; outcome takes only --intent <intent_id> and --modules`);
+  const id = p.flags.get("--intent");
+  if (!id) throw new CliError("usage", "outcome needs --intent <intent_id>");
+  const loaded = await loadKit(p, io);
+  return { outcome: await loaded.kit.outcome(id) };
 }
 
 /**
@@ -448,7 +458,7 @@ function human(command: Command, out: Out): string {
       ? `The stop has ended: the kit in ${r.folder} can prepare and execute again.\nAn intent prepared before the stop can run too, until it expires.\n${r.note ? `Note: ${r.note}.\n` : ""}`
       : `The kit in ${r.folder} was not stopped. Nothing changed.\n`;
   }
-  return JSON.stringify(out.result ?? out.intent ?? out.receipt ?? out.payment, null, 2) + "\n";
+  return JSON.stringify(out.result ?? out.intent ?? out.receipt ?? out.payment ?? out.outcome, null, 2) + "\n";
 }
 
 export async function runCli(argv: readonly string[], io: CliIo): Promise<number> {
@@ -485,6 +495,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       : command === "prepare" ? await cmdPrepare(p, io)
       : command === "execute" ? await cmdExecute(p, io)
       : command === "payment" ? await cmdPayment(p, io)
+      : command === "outcome" ? await cmdOutcome(p, io)
       : command === "stop" ? await cmdStop(p, io)
       : command === "resume" ? await cmdResume(p, io)
       : await cmdDoctor(p, io);

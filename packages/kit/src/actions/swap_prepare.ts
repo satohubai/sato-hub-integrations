@@ -48,6 +48,8 @@ export type SwapPrepareParams = {
   usd_value: number | null;
   /** Where usd_value came from, including the assumption it rests on. */
   usd_value_source: string;
+  /** Sato Hub's own receipt for this swap, when it gave one. Not on the approve step. */
+  hub_receipt_id?: string;
 };
 
 function stableOf(chain: string, token: string): { symbol: string; decimals: number } | null {
@@ -211,6 +213,7 @@ export async function buildSwapPrepare(input: unknown, ctx: ActionContext): Prom
     step, chain: request.chain, sell_token: request.sell_token, buy_token: request.buy_token, sell_amount: request.sell_amount,
     taker, slippage_bps: request.slippage_bps, venue, route_via: chosen.route_via, buy_amount: chosen.buy_amount,
     usd_value: usd.usd_value, usd_value_source: usd.source,
+    ...(step === "swap" && chosen.hub_receipt_id ? { hub_receipt_id: chosen.hub_receipt_id } : {}),
   };
   const feeWord = chosen.venue === "sato" ? `Sato fee ${chosen.sato_fee_bps ?? "unknown"} bps (see fee_disclosure)` : "no Sato fee";
   const summary = step === "approve"

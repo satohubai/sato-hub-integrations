@@ -10,6 +10,8 @@ export { createKit } from "./kit.js";
 export { UncertainSendError, SentNotRecordedError, sendErrorDetails } from "./send-errors.js";
 export type { SendErrorDetails, SendReference } from "./send-errors.js";
 export type { KitOptions, SimulateTx } from "./kit.js";
+export type { ActionOutcome, OutcomeDecision, OutcomeReference, OutcomeStage } from "./outcome/view.js";
+export type { StepEntry, StoppedBy } from "./outcome/steps.js";
 export type { PaidResource, PaymentEntry, PaymentState, SellerClaim, YesNoUnknown } from "./x402/record.js";
 
 // Named for discoverability (also reachable through the star exports above).

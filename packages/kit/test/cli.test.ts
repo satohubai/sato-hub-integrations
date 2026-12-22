@@ -100,7 +100,7 @@ test("--help exits 0 in under 10 s, and is short", () => {
   assert.match(r.stdout, /sato-kit read <action>/);
   assert.match(r.stdout, /execute --intent <intent_id>/);
   assert.match(r.stdout, /payment --intent <intent_id>/);
-  assert.ok(r.stdout.split("\n").length <= 29, "help stays short");
+  assert.ok(r.stdout.split("\n").length <= 30, "help stays short");
   assert.doesNotMatch(r.stdout, /\b(safe|secure|guaranteed|best)\b/i);
 });
 
