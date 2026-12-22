@@ -61,7 +61,8 @@
   of the receipt log's own error, which lost it. The send stays counted by that kit object for the
   day, and by others from the intent store.
 - **A send never leaves its day's total.** Once an intent has an `executed` or `failed` receipt, or
-  has been consumed, no later receipt (`expired`, `refused`) takes it out. `execute` on such an
+  has been consumed, no later receipt (`expired`, `refused`) takes it out. The one exception is an
+  intent with a `request_id` that the kit itself retired unsent (below). `execute` on such an
   intent answers "was already used; see its receipt" (it said "already executed", also for a declined
   or uncertain one) and writes no receipt, before it looks at the expiry; an intent that expired
   unused gets one `expired` receipt, not one per call. An intent this kit has at the signer counts
@@ -134,25 +135,46 @@
     signed. The id, that network and the digest are also bound into the intent's
     HMAC.
   - The same id with the same terms returns that intent and `request.state`: `prepared`, `refused`,
-    `expired`, `in_flight`, `uncertain`, `executed` or `not_sent`, with its receipt. Nothing is built,
-    stored or signed. This holds after a restart and for two calls at the same moment. A request that
-    expired, was refused or was declined needs a new `request_id` to be tried again.
+    `expired`, `in_flight`, `uncertain`, `executed` or `not_sent`, with its receipt. Nothing is built
+    or signed. This holds after a restart and for two calls at the same moment. The states say what
+    this kit's own `execute` did. If the intent went out another way (another wallet, or a proposal
+    made without `intents`), do not retry on `prepared` or `expired`.
+  - A repeated call takes the spend lock. Before it answers `expired`, it takes the intent out of use
+    and writes the `expired` receipt, so no `execute` sends it later, whatever the clock says. If that
+    is not possible the answer is `uncertain`. The retired intent does not count in the daily total.
   - The same id with other terms throws `IdempotencyConflictError` (`code: "idempotency_conflict"`,
-    `request_id`, `intent_id`). So does one whose policy `network` changed since, for example from
-    `fork` to `mainnet`, unless the intent was sent or may have been: that one still comes back.
+    `request_id`, `intent_id`, and the earlier intent's `state`). So does one whose policy `network`
+    changed since, for example from `fork` to `mainnet`, unless the intent was sent or may have been:
+    that one still comes back. One that was not sent is retired first, with a `refused` receipt.
     Terms are compared as given: a default written out is a different request. Only object key order
     and the letter case of a 0x address are ignored.
   - A record that cannot be read, is damaged or does not match its intent is an error, never "no
-    earlier request". `execute` checks it too, and refuses an intent its request record does not name.
+    earlier request". So is an intent that is missing, edited or made with another secret. These errors
+    say that an earlier send cannot be ruled out, and do not suggest a new `request_id`. `execute` checks it too, and refuses an intent its request record does not name.
   - `memoryIntentStore` forgets ids when the process ends, so `prepare` refuses a `request_id` with it
     unless the signer is `testOnly`, and then `request.durable` is false. A custom store needs the new
     optional `getRequest` and `claimRequest`, plus `consumed`; without them a `request_id` is refused.
+    With a durable store, `createKit` must be given a `secret`, or a `request_id` is refused.
+  - `prepare` refuses a `request_id` for an x402 payment: `execute` never sends one, so the kit could
+    not say whether it was made.
   - `fileIntentStore` keeps the records in `<dir>/requests/`. It uses hard links to write them, so a
     filesystem without those refuses a `request_id`.
-  - `proposeIntent` refuses an intent whose `request.state` is not `prepared` (`refused_intent`).
+  - `proposeIntent` refuses an intent whose `request.state` is not `prepared` (`refused_intent`), and
+    one with a `request_id` when the new option `intents` (the kit's intent store) is not given. With
+    `intents`, any intent is marked as used in the store before the call: `execute` and a second
+    proposal refuse it, its `request_id` reads `uncertain` and its USD value counts in the daily total,
+    also when the call fails.
   - Library only for now: the CLI, the MCP server and the host adapters do not take a `request_id`.
   - New exports: `IdempotencyConflictError` and the types `PrepareOptions`, `PreparedRequest`,
     `RequestState`, `RequestStatus`, `RequestRecord`.
+- **File stores write through to the disk.** `fileIntentStore`, `fileReceiptLog` and
+  `loadOrCreateIntentSecret` now `fsync` what they write, and the directory after a create, rename or
+  link, so an intent is marked used on the disk before its payload reaches the signer. If one
+  of those syncs fails, nothing is sent. Where a directory cannot be synced (Windows, some
+  filesystems) the kit carries on without it, and a power cut can lose the last files. `prepare` and
+  `execute` take a few milliseconds longer.
+- **A damaged intent file is named.** One that is empty, cut short or not a JSON object gives "the
+  intent record <path> is damaged" instead of a JSON parser's message; `{}` fails the integrity check.
 
 - **ODA licence.** The Onchain Action Descriptor spec is now licensed under Apache-2.0 (copyright
   2026 Prime Signal LLC). `src/spec` carries the re-vendored README (§10 Licence), `LICENSE` and

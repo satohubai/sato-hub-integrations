@@ -226,19 +226,46 @@ const p = await kit.prepare("solana.transfer", input, { request_id: order.id });
 if (p.request?.state === "prepared") await kit.execute({ intent_id: p.intent_id });
 ```
 
-- **One id makes one intent.** The same id with the same terms returns that intent and where it
-  stands. Only `prepared` can still be executed. `executed` was sent. `uncertain` may have been sent:
-  check the chain. `in_flight` is at the signer now. `refused`, `expired` and `not_sent` sent nothing,
-  and trying again takes a new id.
+- **One id makes one intent.** The same id with the same terms returns that intent and
+  `request.state`, which says what this kit's own `execute` did with it:
+
+  | State | What it means | What to do |
+  | --- | --- | --- |
+  | `prepared` | `execute` has not sent it, and still can | run it |
+  | `in_flight` | this kit object has it at the signer now | ask again later |
+  | `executed` | the signer returned a hash or signature, which is in the receipt. A transaction can still fail on chain; typed data was only signed; a Safe transaction was only proposed | look it up |
+  | `uncertain` | it may have been sent, is at another process's signer, or was handed to Sato OS | check the receipts and the chain; do not use a new id before that. It is not final: it changes if the outcome is recorded later |
+  | `refused` | the policy refused it at `prepare`; `execute` never sends it | a new id, after a policy change |
+  | `expired` | it ran out before `execute` sent it, and now `execute` never will | a new id |
+  | `not_sent` | nothing was sent and `execute` never will: a person declined, a check failed before signing, or the policy's `network` changed | a new id |
+
+- **It follows `execute` only.** If you submitted the intent another way (another wallet, or a
+  proposal made without `intents`), the kit cannot know: do not retry on `prepared` or `expired`.
+  `proposeIntent` needs the kit's store for such an intent (see "Sato OS hand-off"), and the request
+  then reads `uncertain`. `prepare` refuses an id for an x402 payment, because `execute` never sends
+  one.
 - **Other terms under the same id throw** `IdempotencyConflictError` (`code: "idempotency_conflict"`).
-  The terms are the action, the policy's `network` and `input`, compared as given. If only the
-  policy's `network` changed since, an intent that was sent or may have been still comes back.
+  The terms are the action, the policy's `network` and `input`, compared as given. The error has the
+  earlier intent's `state`. If you are retrying the same payment, ask again with the first call's
+  terms, not with a new id. If only the policy's `network` changed since, an intent that was sent or
+  may have been still comes back; one that was not is retired first, so no kit can execute it later.
 - **The signer is not part of the terms.** After a wallet change, an old id still returns the old
   wallet's intent. Neither are the policy's limits: `execute` judges those again.
-- **It follows `execute` only.** An intent you submit another way (another wallet, `proposeIntent`)
-  still reads `prepared` here.
-- **It needs a store that lasts.** `fileIntentStore` keeps ids; the in-memory store accepts them only
-  with a fork/testnet signer.
+- **It needs a store that lasts and a fixed `secret`.** `fileIntentStore` keeps ids; the in-memory
+  store accepts them only with a fork/testnet signer. With a durable store, pass `createKit` the same
+  `secret` every time (`loadOrCreateIntentSecret`): without one the kit makes a new one per process
+  and could not check the earlier intent after a restart, so it refuses the id.
+- **An error is not "not sent".** When the kit cannot read or verify the earlier intent (a missing or
+  edited file, another secret), it says that an earlier send cannot be ruled out. Check the receipts
+  and the chain before you use another id.
+- **What a power cut can lose.** The file stores put the intent, the id's record and the "used" mark on
+  the disk (`fsync`, their directories too) before the signer is called, and each receipt before the
+  call returns. So if the machine stops after that, the id reads `uncertain`, or `executed` when the
+  receipt was written. On Windows, and on a filesystem that cannot sync a directory, the kit carries on
+  without that step: the last files can be missing after a power cut, and an id can then look new.
+  A disk that reports a write before it has made it can lose it too.
+- **A repeated call takes the spend lock.** It can wait for another process for up to 10 seconds and
+  then throw. It may write an `expired` or `refused` receipt for the intent it retires.
 - **Never delete `.sato/intents/requests`.** A deleted record makes its id look new, and nothing can
   tell. A damaged one is an error.
 - **It covers one store on one machine,** like the daily total. A second machine does not know the id.
@@ -424,4 +451,4 @@ name it. Chat-only surfaces (Claude.ai, ChatGPT) cannot run the kit, and the plu
 
 ## Sato OS hand-off (`@satohub/kit/sato-os`)
 
-In live mode an agent can send prepared intents to a self-hosted Sato OS for a person's approval and signing there, instead of signing locally. `attachToSatoOs({ baseUrl, name, goal, walletAddresses, chains })` attaches the agent and stores its scoped token in `.sato/sato-os.json` (mode 0600, gitignored; never returned or printed). `proposeIntent(prepared, { baseUrl, token })` files the intent (unsigned payload, summary, policy verdict, simulation, fee disclosure) through Sato OS's `sato_os_create_action_proposal` tool and returns `{ proposal_id, status }`. A refused or expired intent is never sent. Neither is a mainnet payload unless the intent's `policy_network` is `mainnet`, that is, it was prepared under a policy with `"network": "mainnet"`: under the default `fork` policy an intent can carry a real mainnet chain name, and Sato OS would act on it. An intent with no `policy_network` counts as not mainnet. `proposeIntent` reads the object it is given; it cannot check that nobody edited it. Nothing in this path signs or broadcasts.
+In live mode an agent can send prepared intents to a self-hosted Sato OS for a person's approval and signing there, instead of signing locally. `attachToSatoOs({ baseUrl, name, goal, walletAddresses, chains })` attaches the agent and stores its scoped token in `.sato/sato-os.json` (mode 0600, gitignored; never returned or printed). `proposeIntent(prepared, { baseUrl, token })` files the intent (unsigned payload, summary, policy verdict, simulation, fee disclosure) through Sato OS's `sato_os_create_action_proposal` tool and returns `{ proposal_id, status }`. A refused or expired intent is never sent. Neither is a mainnet payload unless the intent's `policy_network` is `mainnet`, that is, it was prepared under a policy with `"network": "mainnet"`: under the default `fork` policy an intent can carry a real mainnet chain name, and Sato OS would act on it. An intent with no `policy_network` counts as not mainnet. `proposeIntent` reads the object it is given; it cannot check that nobody edited it. Pass the kit's intent store as `intents` to have the kit know about the hand-off (required for an intent made with a `request_id`): the intent is marked in the store before the call, so `execute` and a second proposal refuse it, its `request_id` reads `uncertain`, and its USD value counts in the daily total. That stays so if the call fails, because the proposal may have arrived. Without `intents`, the kit does not know, and `execute` can still send the same intent. Nothing in this path signs or broadcasts.

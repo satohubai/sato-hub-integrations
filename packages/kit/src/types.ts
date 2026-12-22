@@ -156,21 +156,28 @@ export type PrepareOptions = {
    * same id with the same terms gives back the intent made the first time and
    * its state, and never makes a second one; with changed terms prepare throws
    * IdempotencyConflictError. Store the id before calling prepare, and send it
-   * again after a crash or an unclear answer.
+   * again after a crash or an unclear answer. Refused for an x402 payment, which
+   * execute never sends, and with a durable store when createKit got no `secret`.
    */
   request_id?: string;
 };
 
 /**
- * Where a request stands. Only `prepared` can still be executed; every other
- * state is final for that request_id, except that `in_flight` settles.
- *   prepared   not executed yet;
- *   refused    the policy refused it at prepare;
- *   expired    it ran out before it was executed: nothing was sent;
+ * Where a request stands, as far as this kit's own `execute` goes. Only
+ * `prepared` can still be executed. The kit cannot see an intent that went out
+ * another way (another wallet, or a proposal made without `intents`): if you
+ * sent it like that, do not retry on `prepared` or `expired`.
+ *   prepared   this kit's execute has not sent it, and still can;
+ *   refused    the policy refused it at prepare: this kit never sends it;
+ *   expired    it ran out before this kit's execute sent it, and now it never will;
  *   in_flight  this kit object has it at the signer now;
- *   uncertain  it may have been sent (or is at another process's signer): check the chain;
- *   executed   it was sent; `receipt` has the hash or signature;
- *   not_sent   execute took it and nothing was sent (a person declined, for example).
+ *   uncertain  it may have been sent, is at another process's signer, or was handed to Sato OS:
+ *              check the chain. Not final: it turns executed or not_sent if that outcome is recorded;
+ *   executed   the signer returned a hash or signature, which `receipt` has. Not proof of a result on
+ *              chain: a transaction can still fail, typed data was only signed, a Safe transaction
+ *              only proposed;
+ *   not_sent   nothing was sent and this kit never will: a person declined, a check failed before
+ *              signing, or the kit retired it because the policy's network changed.
  */
 export type RequestStatus = "prepared" | "refused" | "expired" | "in_flight" | "uncertain" | "executed" | "not_sent";
 
@@ -207,7 +214,10 @@ export interface IntentStore {
    * processes on one machine sharing the directory). The kit reads the day's
    * total, judges the current policy and consumes the intent inside it.
    * Without it, each kit object serialises only its own executes: two kits on
-   * the store, even in one process, can both reserve the same budget.
+   * the store, even in one process, can both reserve the same budget. What a
+   * repeated request_id answers rests on consume() alone, so `expired` and
+   * `not_sent` hold without it; `prepared` can be out of date by the time it is
+   * read, and execute then refuses the intent.
    */
   withLock?<T>(fn: () => Promise<T>): Promise<T>;
   /**
