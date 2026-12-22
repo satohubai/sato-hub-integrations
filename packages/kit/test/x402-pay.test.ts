@@ -26,8 +26,8 @@ import { fileReceiptLog } from "../src/receipts/index.js";
 import { humanApprove } from "../src/signers/index.js";
 import type { StopState } from "../src/stop.js";
 import type { IntentStore, Kit } from "../src/types.js";
-import { provesUnused } from "../src/x402/record.js";
-import type { PaymentState } from "../src/x402/record.js";
+import { paymentState, provesUnused } from "../src/x402/record.js";
+import type { PaymentState, StoredPayment } from "../src/x402/record.js";
 import { T0 } from "./kit-fixtures.js";
 import { thrown } from "./spend-fixtures.js";
 import { AMOUNT, Chain, DOMAIN, PAYEE, TYPES, USDC, addressOf, countedUsd, countingSigner, kitOn, newKey, paidInput, pays, settlement, startSeller } from "./x402-harness.js";
@@ -541,6 +541,24 @@ test("x402: a look before the authorization is on record does not say that nothi
   assert.equal(seen.length, 2);
 });
 
+test("x402: while this kit is paying, nothing in the record or the receipts makes it say `no`", () => {
+  const intent = { intent_id: "si_x", url: "u", network: "n", asset: "a", amount: "1", pay_to: "p", payer: null };
+  const empty = { claim: null, signature: null, sends: [], unsent: null, paid: null, unused: null, damaged: false };
+  const claim = { valid_before: "1000" } as never;
+  const ended = { consumed: true, refused: true, expired: true };
+  const cases: Array<[string, StoredPayment]> = [
+    ["no authorization on record", empty],
+    ["a marker that nothing was signed", { ...empty, claim, unsent: { signed: "no" } }],
+    ["a request that was held back", { ...empty, claim, signature: "0x01", sends: [{ attempt: "1", held: true, answer: null }] }],
+  ];
+  for (const [what, p] of cases) {
+    const now = paymentState(intent, p, { ...ended, in_flight: true });
+    assert.deepEqual([now.sent, now.delivered, now.counted], ["unknown", "unknown", true], what);
+    const over = paymentState(intent, p, { ...ended, in_flight: false });
+    assert.deepEqual([over.sent, over.delivered], ["no", "no"], what);
+  }
+});
+
 test("x402: when the record that nothing was sent cannot be kept, a later look says `unknown`, not `no`", async (t) => {
   const w = await world(t);
   const store = fileIntentStore(join(w.dir, "intents"));
@@ -559,7 +577,7 @@ test("x402: a payment record that lost a line never turns that into `no`", async
   const lines = readFileSync(file, "utf8").split("\n").filter(Boolean);
   assert.deepEqual(lines.map((l) => JSON.parse(l).event.type), ["claim", "signature", "sending", "sending", "answer"]);
   const without = async (keep: (line: string, i: number) => boolean) => {
-    writeFileSync(file, `${lines.filter(keep).join("\n")}\n`);
+    writeFileSync(file, lines.filter(keep).join("\n")); // as the store writes it: a line break at the end is a damaged line
     return facts(await kitOn(w).payment(id));
   };
   assert.deepEqual(await without(() => true), ["yes", "yes", "unknown", "unknown", true]);
@@ -569,6 +587,15 @@ test("x402: a payment record that lost a line never turns that into `no`", async
   assert.deepEqual(await without((_l, i) => i !== 2), ["yes", "yes", "unknown", "unknown", true]);
   assert.deepEqual(await without((_l, i) => i !== 1), ["unknown", "yes", "unknown", "unknown", true]);
   assert.equal(await countedUsd(w), 60);
+
+  // With one request that was answered, a lost signature line alone shows that the record is not whole.
+  const v = await world(t);
+  v.seller.answer = (_c, res) => { res.writeHead(500); res.end(); };
+  const one = await fails(v);
+  assert.deepEqual(facts(await kitOn(v).payment(one.id)), ["yes", "yes", "unknown", "no", true]);
+  const its = join(v.dir, "intents", "x402", `${one.id}.jsonl`);
+  writeFileSync(its, readFileSync(its, "utf8").split("\n").filter((_l, i) => i !== 1).join("\n"));
+  assert.deepEqual(facts(await kitOn(v).payment(one.id)), ["unknown", "yes", "unknown", "unknown", true]);
 });
 
 test("x402: two processes with the same request_id make one authorization and one paid request", async (t) => {
@@ -1050,6 +1077,11 @@ test("x402: when the newest and the finalized answer differ about a use, the USD
   w.chain.says = { authorizationState: () => (reads++ === 0 ? false : undefined) };
   const odd = await kitOn(w).payment(id);
   assert.deepEqual([reads, odd.settled, odd.counted], [2, "unknown", true]);
+  // The newest answer is neither, and the finalized one is no.
+  reads = 0;
+  w.chain.says = { authorizationState: () => (reads++ === 0 ? undefined : false) };
+  const oddNewest = await kitOn(w).payment(id);
+  assert.deepEqual([oddNewest.settled, oddNewest.counted], ["unknown", true]);
   // The other way round: the newest block shows the use, the finalized one does not.
   w.chain.says = {};
   w.chain.lagging = false;

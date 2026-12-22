@@ -564,7 +564,7 @@ const now = await kit.payment(p.intent_id); // later, or after an error: where i
 | Field | `yes` | `no` |
 | --- | --- | --- |
 | `signed` | the payer's signature is on record | nothing was signed: the signer was not asked, or it proved that it signed nothing, as after a declined approval |
-| `sent` | the seller answered a paid request | the `execute` that was to send it has ended and recorded that no paid request left the kit |
+| `sent` | the seller answered a paid request | the intent was not executed, or its `execute` has ended and recorded that no paid request left the kit |
 | `settled` | the kit read on chain that this authorization was used | nothing was signed, or the chain shows that it ran out unused |
 | `delivered` | the seller answered with a 2xx and a body the kit read whole | it answered something else, or no paid request left the kit |
 
@@ -591,9 +591,9 @@ once more with the authorization that is already signed, but only when the chain
 nothing new, and the amount and the payee cannot change. "Settled" is read from the newest block, which can
 still be replaced, and from your RPC, which can be wrong. In such a case the seller could still settle the
 authorization, once. With `ask_again: true` it also asks when it is not known whether it settled, and the seller
-can then settle it, also once. x402 does not say what a seller must do with a repeated payment, so a seller may refuse it. Asking again
-needs no new approval. The stop, the modules and the current policy hold it, without the daily total, in which
-the payment is counted already.
+can then settle it, also once. x402 does not say what a seller must do with a repeated payment, so a seller may
+refuse it. `kit.payment` asks for no new approval. The stop, the modules and the current policy hold it, without
+the daily total, in which the payment is counted already.
 
 The `payment` tool (MCP, adapters) takes the `intent_id`, and `ask_again: true`, which there always means
 `if_settled`. It is offered with `x402_prepare` only, so never in research mode or without the payments module.
