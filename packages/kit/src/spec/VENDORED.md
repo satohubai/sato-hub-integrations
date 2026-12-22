@@ -36,3 +36,19 @@ Sato Hub app (private), branch `claude/oda-apache-2.0`, commit `b7624861d0028d7c
 (it gained §10 Licence) and `LICENSE` + `NOTICE` were added; all three are byte-identical to the source.
 No `.ts` file changed. The package root ships `LICENSE-ODA` (the same text) and a `NOTICE`, because
 `dist/spec` is Apache-2.0 code inside an MIT package.
+
+## Re-vendor note: BNB Chain (2026-12-22)
+
+Every file was compared with Sato Hub app (private), `lib/oda/*`, branch `kit/release-1-w11`, commit
+`ee62bb6676c6cd26f2b74a48d9ab0874ab996a6c`. Four differed and were re-copied:
+
+- `types.ts`: `bnb` (BNB Chain, chain id 56) joins `ODA_CHAINS`, and the doc comment says what a name in that list does
+  and does not mean. `bsc` and `bnb-chain` are not ODA names.
+- `validate.ts`: a descriptor that lists an unknown chain is refused with that chain's name and the names this version
+  knows. Which descriptors pass is the same, apart from `bnb`.
+- `NOTICE` and `README.md` §10: the copyright holder reads "Prime Signal Labs, LLC". The package's own `NOTICE` and
+  README were changed to match.
+
+`policy.ts` and the other files are identical, so nothing here changes what a policy allows. The two `.ts` files differ
+from the source only by the `.js` import suffix; `NOTICE` and `README.md` are byte-identical (checked with `cmp`).
+`renderMarkdown.tsx`, a component of the app's own pages, is not vendored.

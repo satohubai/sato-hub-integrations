@@ -21,6 +21,7 @@ const CHAIN_NETWORKS = {
   polygon: "mainnet",
   solana: "mainnet",
   "solana-devnet": "testnet",
+  bnb: "mainnet",
 } as const satisfies Record<OdaChain, "mainnet" | "testnet">;
 
 /** The network a chain is on. A chain that is not in the table counts as mainnet. */

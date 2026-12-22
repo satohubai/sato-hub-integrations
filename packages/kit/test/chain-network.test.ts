@@ -9,7 +9,7 @@ import type { OdaChain } from "../src/spec/index.js";
 test("every ODA chain is on the network its name says", () => {
   // Written out again on purpose: a wrong entry in the table fails here.
   const testnets = ["sepolia", "base-sepolia", "arbitrum-sepolia", "optimism-sepolia", "solana-devnet"];
-  const mainnets = ["ethereum", "base", "arbitrum", "optimism", "polygon", "solana"];
+  const mainnets = ["ethereum", "base", "arbitrum", "optimism", "polygon", "solana", "bnb"];
   assert.deepEqual([...testnets, ...mainnets].sort(), [...ODA_CHAINS].sort());
   for (const c of testnets) assert.equal(chainNetwork(c), "testnet", c);
   for (const c of mainnets) assert.equal(chainNetwork(c), "mainnet", c);

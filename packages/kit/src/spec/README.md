@@ -78,4 +78,4 @@ Nightly verification (a separate profile), signer policy compilation, and the pr
 
 ## 10. Licence
 
-Copyright 2026 Prime Signal LLC. This draft, its JSON schemas and its reference code are licensed under the [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0).
+Copyright 2026 Prime Signal Labs, LLC. This draft, its JSON schemas and its reference code are licensed under the [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0).

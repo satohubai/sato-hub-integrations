@@ -32,7 +32,16 @@ export const ACTION_SCHEMA_ID = "sato.action/v1" as const;
 export const ODA_EFFECTS = ["read", "quote", "simulate", "sign", "broadcast", "pay"] as const;
 export type OdaEffect = (typeof ODA_EFFECTS)[number];
 
-/** Chains an action may declare. Additive only. */
+/**
+ * Chains an action may declare. Additive only: a name is never removed or renamed.
+ *
+ * A name here lets an action be DESCRIBED on that chain. It enables nothing: which
+ * chains can be swapped on, paid on with x402, signed for or generated for is
+ * decided by each reader's own explicit list, never by this one.
+ *
+ * A reader older than a name must refuse it by name, and must never fall back to
+ * another chain or to a default EVM chain.
+ */
 export const ODA_CHAINS = [
   "ethereum",
   "sepolia",
@@ -45,6 +54,7 @@ export const ODA_CHAINS = [
   "polygon",
   "solana",
   "solana-devnet",
+  "bnb", // BNB Chain, chain id 56. "bsc" and "bnb-chain" are not ODA names.
 ] as const;
 export type OdaChain = (typeof ODA_CHAINS)[number];
 

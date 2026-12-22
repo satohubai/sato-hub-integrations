@@ -38,6 +38,21 @@ function need(o: Record<string, unknown>, keys: readonly string[], where: string
   for (const k of keys) if (!(k in o)) errors.push(`${where}: ${k} is required`);
 }
 
+/**
+ * Why a chain list is refused, or null when it is fine. A name this version does not
+ * know is named in the refusal, with the names it does know, so a reader that is older
+ * than the document says so instead of reporting a malformed list.
+ */
+function chainsError(ch: unknown): string | null {
+  const shape = "chains must be a non-empty, unique list of ODA chain names";
+  if (!Array.isArray(ch) || ch.length === 0 || ch.some((x) => typeof x !== "string") || new Set(ch).size !== ch.length) return shape;
+  const unknown = (ch as string[]).filter((x) => !(ODA_CHAINS as readonly string[]).includes(x));
+  if (!unknown.length) return null;
+  const shown = unknown.slice(0, 5).map((x) => JSON.stringify(x.slice(0, 40))).join(", ");
+  const more = unknown.length > 5 ? ` and ${unknown.length - 5} more` : "";
+  return `chains: unknown chain ${shown}${more}; this version knows ${ODA_CHAINS.join(", ")}`;
+}
+
 const ACTION_KEYS = [
   "schema", "id", "name", "version", "title", "description", "effects", "custody", "chains",
   "input_schema", "output_schema", "policy", "receipt", "fixtures", "upstream", "sponsored",
@@ -67,10 +82,8 @@ export function validateActionDescriptor(input: unknown): Validation<ActionDescr
     if (typeof c.sends_key !== "boolean") e.push("custody.sends_key must be a boolean");
     if (!(MOVES_FUNDS as readonly unknown[]).includes(c.moves_funds)) e.push(`custody.moves_funds must be one of ${MOVES_FUNDS.join(", ")}`);
   }
-  const ch = input.chains;
-  if (!Array.isArray(ch) || ch.length === 0 || ch.some((x) => !(ODA_CHAINS as readonly unknown[]).includes(x)) || new Set(ch).size !== ch.length) {
-    e.push("chains must be a non-empty, unique list of ODA chain names");
-  }
+  const chErr = chainsError(input.chains);
+  if (chErr) e.push(chErr);
   if (!isObj(input.input_schema)) e.push("input_schema must be an object");
   if (!isObj(input.output_schema)) e.push("output_schema must be an object");
   const pol = input.policy;
