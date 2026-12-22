@@ -1016,7 +1016,8 @@ export function createKit(opts: KitOptions): Kit {
       } else if (u.kind === "solana_tx") {
         ref = { signature: await executeSolana(id, u, signer, go) };
       } else if (u.kind === "evm_tx") {
-        const accounts = await assertEvmAccount(signer, u, id);
+        // Without the payments module, a bridge or swap for an account nobody can confirm is refused here, as a send that never began.
+        const accounts = await assertEvmAccount(signer, u, id, () => gate?.unknownAccountRefusal(record.intent.action, id, `prepare a new one${under}`) ?? null);
         const theirs = structuredClone(u);
         await go.toSigner(theirs);
         const returned: unknown = await (signer as Signer).sendTransaction(theirs);

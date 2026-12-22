@@ -207,7 +207,8 @@ The account is not compared when:
 
 - a transaction's `from` is null: the intent names no account;
 - an EVM signer states no account, and its `address()` throws or returns something that is not an address
-  (transactions only; for typed data, a signer whose `address()` throws is refused);
+  (transactions only; for typed data, a signer whose `address()` throws is refused). With a module list
+  that lacks `payments`, a `bridge.prepare` or `swap.prepare` intent is then refused: see "Modules";
 - a Solana signer states no account. A signature from one that sends by itself is then checked for its
   shape only. What the kit sends must still carry the fee payer's signature.
 
@@ -285,6 +286,8 @@ Hub is not asked, so it works when the Hub cannot be reached. It needs no valid 
    signature exists. The kit calls that an uncertain send: `UncertainSendError`, with the USD counted.
 
 The intent's expiry is read again at step 3 as well, stop or no stop. A signature made in time is still sent.
+An action outside the kit's modules is refused before the stop is read, so its error names the module, not the
+stop.
 
 **What a stop cannot call back** is whatever was handed on before it was set. How long that is depends on the
 signer:
@@ -328,7 +331,7 @@ needs. It is one for every action but `safe.propose`, and a bridge to another ad
 | `trading` | `swap.prepare`, `solana.swap.prepare`, `bridge.prepare`, `token.approvals.revoke`, `safe.info` |
 | `payments` | `x402.prepare`, `solana.transfer` |
 | `identity` | `erc8004.register` |
-| `trading` and `payments`, both | `bridge.prepare` when its `to_address` is not its `from_address`: such a bridge pays another address. Its approve step too |
+| `trading` and `payments`, both | `bridge.prepare` when its `to_address` is not its `from_address`: such a bridge pays another address. Its approve step too. The rule compares these two with each other, not with your signer: see below |
 | `trading`, `payments` and `identity`, all three | `safe.propose`: the call inside a proposal can be a trade, a transfer or a registration |
 | `automation` | nothing to run yet |
 
@@ -349,6 +352,14 @@ ignores `SATO_MODULES`.
   for an intent prepared earlier by a kit with more modules, which stays unused. The CLI, the MCP server
   and the adapters list and find only what is on. The error is `ModuleNotEnabledError`, code
   `module_not_enabled`, and it names each missing module. No tool or argument adds one.
+- **Whether the sender is your signer's account** is a separate check: `execute` compares the intent's
+  account with the signer's just before it calls the signer, and only when the signer reports an account
+  ("Signers" above lists when it does not compare). `viemLocalSigner`, `owsSigner` and `cdpSigner` do. For
+  a signer that states none and whose `address()` throws or gives no address, a list without `payments` refuses
+  `bridge.prepare` and `swap.prepare` intents at that point, because the bridge or swap could pay an account
+  that is not yours. The error is the same `ModuleNotEnabledError`. Nothing is signed, a `refused` receipt is
+  written and the USD is released, but this intent is out of use. With `payments` on, or with no list, such
+  an intent runs without the comparison.
 - **A flag holds only the command it is given to.** With `SATO_MODULES` unset, `sato-kit execute` without
   `--modules` runs any prepared intent, whatever list `prepare` or `mcp` was started with. Set
   `SATO_MODULES` to hold every command.

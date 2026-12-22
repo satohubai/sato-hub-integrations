@@ -61,15 +61,41 @@ export function builtInModules(id: string): readonly KitModule[] | null {
 /**
  * What one call needs on top of the table, by its terms: the input asked for, or
  * the params an intent holds. A bridge to an address other than the sender's pays
- * that address. With no `to_address` it goes to the sender. `bridge.prepare` does
- * not build without a sender, so terms that lack one get its own input error.
+ * that address. Terms that do not name both are let through here, for `prepare`:
+ * with no `to_address` a bridge goes to its sender, and with no sender
+ * `bridge.prepare` gives its own input error. `execute` has no builder after it
+ * to say so, and asks namesNoRecipient as well.
  */
 function alsoNeeds(id: string, terms: unknown): { module: KitModule; why: string } | null {
-  if (id !== "bridge.prepare" || typeof terms !== "object" || terms === null) return null;
-  const { from_address: from, to_address: to } = terms as { from_address?: unknown; to_address?: unknown };
+  if (id !== "bridge.prepare") return null;
+  const { from, to } = bridgeEnds(terms);
   if (typeof from !== "string" || typeof to !== "string" || from.toLowerCase() === to.toLowerCase()) return null;
   return { module: "payments", why: "this bridge pays another address (its to_address is not its from_address)" };
 }
+
+/**
+ * A bridge intent whose params lack one of the two addresses, so nothing shows
+ * whom it pays. The built-in builder stores both on every step; an action of
+ * your own registered under its id may not.
+ */
+function namesNoRecipient(id: string, params: unknown): boolean {
+  if (id !== "bridge.prepare") return false;
+  const { from, to } = bridgeEnds(params);
+  return typeof from !== "string" || typeof to !== "string";
+}
+
+function bridgeEnds(terms: unknown): { from?: unknown; to?: unknown } {
+  if (typeof terms !== "object" || terms === null) return {};
+  const { from_address: from, to_address: to } = terms as { from_address?: unknown; to_address?: unknown };
+  return { from, to };
+}
+
+/**
+ * Actions whose proceeds go to an address the intent names as the signer's own:
+ * the bridge's `from_address`, the swap's `taker`. Where the signer's account is
+ * not known, nothing shows that it is.
+ */
+const PAYS_NAMED_ACCOUNT: readonly string[] = ["swap.prepare", "bridge.prepare"];
 
 /** Built-in actions in the order of the table; one the table does not have goes last, never missing. */
 export function inTableOrder(actions: readonly AnyAction[]): readonly AnyAction[] {
@@ -141,8 +167,10 @@ export type ModuleGate = {
   refusal(id: string): ModuleNotEnabledError | null;
   /** Why this one call may not be prepared though its action may: its terms need one more module. */
   termsRefusal(id: string, terms: unknown): ModuleNotEnabledError | null;
-  /** Both, for running an intent that names this action and holds these params. An action nothing is known about is refused. */
+  /** Both, for running an intent that names this action and holds these params. An action nothing is known about is refused, and so is a bridge that does not name both its addresses. */
   executeRefusal(id: string, params: unknown): ModuleNotEnabledError | null;
+  /** Why an intent of this action may not go to a signer whose account is not known; null when it may. `renew` says how to prepare it again. */
+  unknownAccountRefusal(id: string, intentId: string, renew: string): ModuleNotEnabledError | null;
   /** The same for what a caller typed: an action id or a tool name. */
   refusalForName(name: string): ModuleNotEnabledError | null;
   allows(a: AnyAction): boolean;
@@ -201,9 +229,20 @@ export function moduleGate(modules: readonly KitModule[], actions: readonly AnyA
     executeRefusal(id, params) {
       const r = refusal(id) ?? termsRefusal(id, params);
       if (r) return r;
+      if (!modules.includes("payments") && namesNoRecipient(id, params)) {
+        return new ModuleNotEnabledError(`this "${id}" intent does not name both a from_address and a to_address, so it may pay another address. That needs the payments module too, and payments is not on (${enabled(modules)}). Nothing was signed. ${HOW}`, id, "payments");
+      }
       const needs = modulesOf(id);
       if (needs !== null && !needs.includes("research")) return null;
       return new ModuleNotEnabledError(`this kit cannot tell which module "${id}" belongs to, so while modules are chosen (${enabled(modules)}) it does not run its intent. Nothing was signed.`, id, null);
+    },
+    unknownAccountRefusal(id, intentId, renew) {
+      if (modules.includes("payments") || !PAYS_NAMED_ACCOUNT.includes(id)) return null;
+      return new ModuleNotEnabledError(
+        `intent ${intentId} was not signed: the configured signer states no account and its address() gave none, so the kit cannot tell whether "${id}" pays the signer's own account or another address. ` +
+          `Paying another address needs the payments module too, and payments is not on (${enabled(modules)}). Nothing was signed or sent. This intent is out of use; ${renew}. ${HOW}`,
+        id, "payments",
+      );
     },
     refusalForName(name) {
       const q = String(name).trim();

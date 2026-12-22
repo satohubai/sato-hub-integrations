@@ -16,7 +16,8 @@ import { loadOrCreateIntentSecret } from "../src/intent/store.js";
 import { createKitMcpServer } from "../src/mcp/server.js";
 import type { KitMcpServerOptions } from "../src/mcp/server.js";
 import type { KitModule } from "../src/index.js";
-import type { ActionContext, AnyAction, Kit, PrepareAction } from "../src/types.js";
+import { humanApprove } from "../src/signers/index.js";
+import type { ActionContext, AnyAction, Kit, PrepareAction, Signer } from "../src/types.js";
 import type { KitOptions } from "../src/kit.js";
 import { SECRET, T0, descriptor, okSim, policy, rpc, sendAction } from "./kit-fixtures.js";
 import { STORE_KINDS, stubSigner } from "./spend-fixtures.js";
@@ -507,3 +508,190 @@ test("CLI: --modules takes a list, refuses a wrong one before anything is loaded
   assert.match(help, /A flag holds only the command\s+it is given to/);
   assert.match(help, /multisig lookups \(proposals need payments and identity too\)/);
 }));
+
+// ── The owner's stop together with a chosen set ─────────────────────────────
+
+const IS_STOPPED = (e: Error & { code?: string }) => {
+  assert.equal(e.name, "KitStoppedError", e.message);
+  assert.equal(e.code, "kit_stopped");
+  return true;
+};
+const switchable = () => {
+  const at = { stopped: false };
+  return { at, stop: (async () => (at.stopped ? { stopped: true, reason: "owner" } : { stopped: false })) as NonNullable<KitOptions["stop"]> };
+};
+
+test("stopped and outside the modules at once: the module refusal is the one given, and nothing is asked, stored, signed or used up", async () => {
+  const { at, stop } = switchable();
+  const b = bridgeKit({ stop });
+  const trading = () => b.make({ modules: ["trading"] });
+  const elsewhere = await b.make().prepare("bridge.prepare", { ...BRIDGE, to_address: OTHER }, { request_id: "b-1" });
+  const own = await b.make().prepare("bridge.prepare", BRIDGE, { request_id: "b-2" });
+  const [log, asked] = [await b.receipts(), b.venue.calls.length];
+  for (const stopped of [true, false, true]) {
+    at.stopped = stopped;
+    for (const opts of [undefined, { request_id: "b-1" }, { request_id: "b-3" }]) {
+      await assert.rejects(trading().prepare("bridge.prepare", { ...BRIDGE, to_address: OTHER }, opts), PAYS_ANOTHER, `stopped ${stopped}`);
+    }
+    await assert.rejects(trading().execute({ intent_id: elsewhere.intent_id }), PAYS_ANOTHER, `stopped ${stopped}`);
+    await assert.rejects(b.make({ modules: ["payments"] }).prepare("bridge.prepare", BRIDGE), NOT_ENABLED("trading"));
+    await assert.rejects(b.make({ modules: ["payments"] }).execute({ intent_id: own.intent_id }), NOT_ENABLED("trading"));
+  }
+  // What the modules do cover, the stop refuses. A repeat of a request still gives back its intent.
+  await assert.rejects(trading().prepare("bridge.prepare", BRIDGE), IS_STOPPED);
+  await assert.rejects(trading().execute({ intent_id: own.intent_id }), IS_STOPPED);
+  assert.equal((await trading().prepare("bridge.prepare", BRIDGE, { request_id: "b-2" })).intent_id, own.intent_id);
+  assert.equal(b.venue.calls.length, asked, "no venue was asked");
+  assert.equal(await b.receipts(), log, "nothing was written");
+  assert.deepEqual(b.sent, []);
+  at.stopped = false;
+  assert.equal((await trading().execute({ intent_id: own.intent_id })).status, "executed");
+  assert.equal((await b.make({ modules: ["trading", "payments"] }).execute({ intent_id: elsewhere.intent_id })).status, "executed");
+});
+
+test("MCP: one server gives both codes, for a stop and for a module that is not on", async () => {
+  const { at, stop } = switchable();
+  const c = await connect(kitWith({ modules: ["trading"], stop, signer: stubSigner([]) }), { actions });
+  at.stopped = true;
+  const code = async (name: string) => ((await c.call(name, name === "swap_prepare" ? swapInput : {}))._meta as any)["ai.satohub/error"].code;
+  assert.equal(await code("solana_transfer"), "module_not_enabled");
+  assert.equal(await code("swap_prepare"), "kit_stopped");
+  const s = bodyOf<{ modules: string[]; stopped: { reason: string } }>(await c.call("status"));
+  assert.deepEqual([s.modules, s.stopped.reason], [["research", "trading"], "owner"]);
+  await c.close();
+});
+
+test("CLI: stopped under SATO_MODULES, each refusal has its own code; stop and resume take no --modules and a wrong SATO_MODULES does not hold them", () => inDir((cwd) => {
+  const set = { SATO_MODULES: "trading" };
+  const code = (args: string[], env: Record<string, string> = set) => cli(cwd, [...args, "--json"], env).body().error?.code;
+  const bridge = (to_address: string) => ["prepare", "bridge.prepare", "--input", JSON.stringify({ ...BRIDGE, to_address })];
+  for (const cmd of ["stop", "resume"]) {
+    const r = cli(cwd, [cmd, "--modules", "trading", "--json"]);
+    assert.deepEqual([r.code, r.body().error.code], [1, "usage"], cmd);
+    assert.match(r.body().error.message, /--modules/);
+  }
+  assert.equal(cli(cwd, ["stop", "--json"], { SATO_MODULES: "Trading!" }).code, 0);
+  assert.equal(code(bridge(OTHER)), "module_not_enabled");
+  assert.equal(code(bridge(SENDER)), "kit_stopped");
+  assert.equal(code([...bridge(OTHER), "--modules", "trading,payments"], {}), "kit_stopped");
+  assert.equal(cli(cwd, ["resume", "--json"], { SATO_MODULES: "Trading!" }).code, 0);
+  assert.equal(code(bridge(OTHER)), "module_not_enabled");
+  const help = cli(cwd, ["--help"]).stdout;
+  assert.match(help, /sato-kit stop \| resume /);
+  assert.match(help, /--modules <list> holds the command to these/);
+  assert.match(help, /SATO_MODULES holds every command but stop and resume/);
+}));
+
+// ── A signer whose account is not known, without the payments module ────────
+
+const UNKNOWN: [string, Partial<Signer>][] = [
+  ["address() throws", { address: async () => { throw new Error("offline"); } }],
+  ["address() gives no address", { address: async () => "me" as never }],
+  ["address() gives null", { address: async () => null as never }],
+];
+const UNKNOWN_ACCOUNT = (e: Error) => NOT_ENABLED("payments")(e) && (assert.match(e.message, /states no account/), assert.match(e.message, /Nothing was signed or sent.*out of use/), true);
+const TAKER = "0x1111111111111111111111111111111111111111";
+const swapInput = {
+  chain: "base", sell_token: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", buy_token: "0x4200000000000000000000000000000000000006",
+  sell_amount: "10000000", slippage_bps: 50, taker: TAKER, venue: "lifi",
+};
+const LIFI_SWAP = fakeFetch([{ match: (u) => u.startsWith("https://li.quest/"), body: fixture("lifi-quote.base.json") }]).fetch;
+const statusesOf = async (b: { receipts: () => Promise<string> }) => (JSON.parse(await b.receipts()) as { status: string }[]).map((r) => r.status);
+
+for (const [id, input] of [["bridge.prepare", BRIDGE], ["swap.prepare", swapInput]] as const) {
+  // The real builders of both.
+  const real = (allowance: bigint) => bridgeKit(id === "swap.prepare" ? { fetch: LIFI_SWAP, actions: coreActions() } : {}, allowance);
+
+  test(`${id}: without payments, a signer whose account is not known is not called; the intent ends as refused`, async () => {
+    for (const allowance of [10n ** 30n, 0n]) {
+      for (const [label, over] of UNKNOWN) {
+        for (const modules of [["trading"], ["trading", "identity"]] as KitModule[][]) {
+          const b = real(allowance);
+          const signer = stubSigner(b.sent, over);
+          const kit = b.make({ modules, signer });
+          const { intent_id } = await kit.prepare(id, input, { request_id: "r-1" });
+          await assert.rejects(kit.execute({ intent_id }), (e: Error) => UNKNOWN_ACCOUNT(e) && (assert.match(e.message, /under a new request_id/), true), `${label} ${modules}`);
+          assert.deepEqual(b.sent, [], label);
+          assert.deepEqual(await statusesOf(b), ["prepared", "refused"], label);
+          await assert.rejects(b.make({ modules: ["trading", "payments"], signer }).execute({ intent_id }), /already used|out of use/);
+          assert.deepEqual(b.sent, []);
+        }
+      }
+    }
+  });
+
+  test(`${id}: with payments on, with no list, or with an account the signer states, it runs as before`, async () => {
+    const account = id === "swap.prepare" ? TAKER : SENDER;
+    const states: Partial<Signer> = { ...UNKNOWN[0]![1], signerDescription: { families: { evm: { account: async () => account } } } };
+    for (const [modules, over] of [
+      ...UNKNOWN.flatMap(([, over]) => [[["trading", "payments"], over], [undefined, over]]),
+      [["trading"], states], [["trading"], { address: async () => account }],
+    ] as [KitModule[] | undefined, Partial<Signer>][]) {
+      const b = real(10n ** 30n);
+      const kit = b.make({ modules, signer: stubSigner(b.sent, over) });
+      assert.equal((await kit.execute({ intent_id: (await kit.prepare(id, input)).intent_id })).status, "executed", `${modules}`);
+      assert.deepEqual(b.sent, ["evm_tx"]);
+    }
+    // A known account that is another one keeps its own error.
+    const b = real(10n ** 30n);
+    const kit = b.make({ modules: ["trading"], signer: stubSigner(b.sent, { address: async () => OTHER as `0x${string}` }) });
+    await assert.rejects(kit.execute({ intent_id: (await kit.prepare(id, input)).intent_id }), /is for account .* but the configured signer's account is/);
+    assert.deepEqual(b.sent, []);
+  });
+}
+
+test("an account that is not known: the USD is released, no person is asked, and other actions of the list still run", async () => {
+  const act = (id: string): AnyAction => ({
+    descriptor: descriptor(id, ["sign", "broadcast"]),
+    async build(i: unknown, ctx: ActionContext) {
+      const built = await sendAction.build({ amount: "1" }, ctx);
+      return { ...built, params: { from_address: SENDER, to_address: SENDER }, unsigned: { ...built.unsigned, from: SENDER } as never, facts: { ...built.facts, action: id, usd_value: 60 } };
+    },
+  });
+  const sent: string[] = [];
+  let asked = 0;
+  const signer = humanApprove(stubSigner(sent, UNKNOWN[0]![1]), async () => { asked++; return true; });
+  const capped = { ...policy, max_usd_per_day: 100 };
+  for (const [modules, status, next] of [[["trading"], "refused", true], [["trading", "payments"], "executed", false]] as [KitModule[], string, boolean][]) {
+    const kit = kitWith({ ...STORE_KINDS["memory store"]!(""), policy: capped, actions: [act("bridge.prepare"), act("token.approvals.revoke")], modules, signer });
+    const { intent_id } = await kit.prepare("bridge.prepare", {});
+    const run = kit.execute({ intent_id });
+    await (status === "refused" ? assert.rejects(run, UNKNOWN_ACCOUNT) : run);
+    assert.deepEqual([(await kit.receipts.read()).at(-1)!.status, asked], [status, status === "refused" ? 0 : 1]);
+    const again = await kit.prepare("token.approvals.revoke", {});
+    assert.equal(again.policy.ok, next, "a further 60 of 100 fits only when the first was released");
+    if (next) assert.equal((await kit.execute({ intent_id: again.intent_id })).status, "executed", "a revoke pays nobody");
+    asked = 0;
+  }
+});
+
+// ── A bridge intent that does not say whom it pays ──────────────────────────
+
+test("at execute a bridge intent without both addresses needs payments; it stays unused", async () => {
+  for (const params of [{}, { from_address: SENDER }, { to_address: SENDER }, { from_address: SENDER, to_address: null }, { from_address: 1, to_address: 1 }]) {
+    const sent: string[] = [];
+    const stores = STORE_KINDS["memory store"]!("");
+    const own = { descriptor: descriptor("bridge.prepare", ["sign", "broadcast"]), build: async (_: unknown, ctx: ActionContext) => ({ ...(await sendAction.build({ amount: "1" }, ctx)), params }) } as AnyAction;
+    const make = (modules?: KitModule[]) => kitWith({ ...stores, actions: [own], signer: stubSigner(sent), modules });
+    const { intent_id } = await make().prepare("bridge.prepare", {});
+    const log = JSON.stringify(await stores.receipts.read());
+    await assert.rejects(make(["trading"]).execute({ intent_id }), (e: Error) => NOT_ENABLED("payments")(e) && /does not name both/.test(e.message), JSON.stringify(params));
+    assert.equal(JSON.stringify(await stores.receipts.read()), log);
+    assert.deepEqual(sent, []);
+    assert.equal((await make(["trading", "payments"]).execute({ intent_id })).status, "executed", "with payments on it runs");
+    const open = await make().prepare("bridge.prepare", {});
+    assert.equal((await make().execute({ intent_id: open.intent_id })).status, "executed", "with no list nothing changes");
+  }
+});
+
+test("the built-in bridge.prepare stores both addresses on both of its steps, whatever to_address was", async () => {
+  for (const allowance of [10n ** 30n, 0n]) {
+    for (const [label, to] of [...OWN, ["another", { to_address: OTHER }]] as [string, { to_address?: string | null }][]) {
+      const stores = STORE_KINDS["memory store"]!("");
+      const { intent_id } = await bridgeKit(stores, allowance).make().prepare("bridge.prepare", { ...BRIDGE, ...to });
+      const params = (await stores.intents.get(intent_id))!.params as { params?: unknown };
+      const { from_address, to_address } = (params.params ?? params) as Record<string, unknown>;
+      assert.deepEqual([from_address, to_address], [SENDER, to.to_address ?? SENDER], label);
+    }
+  }
+});

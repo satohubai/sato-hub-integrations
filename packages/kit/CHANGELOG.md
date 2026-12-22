@@ -24,8 +24,13 @@
   `trading`, `payments` and `identity` together, because the call inside a proposal can be any of them.
   `bridge.prepare` needs `trading`, and `payments` as well when its `to_address` is not its `from_address`,
   because that bridge pays another address. With no list nothing changes.
-  - `SATO_MODULES` is the setting that holds every command. `--modules` holds only the command it is given
-    to and can only name fewer: with `SATO_MODULES` unset, `execute` without it runs any prepared intent.
+  - A list without `payments` also refuses a `bridge.prepare` or `swap.prepare` intent at `execute` when the
+    signer states no account and its `address()` gives none: the kit cannot tell whose account it pays.
+    Nothing is signed, a `refused` receipt is written and the USD is released. `viemLocalSigner`, `owsSigner`
+    and `cdpSigner` state their account, so nothing changes for them.
+  - `SATO_MODULES` is the setting that holds every command but `stop` and `resume`. `--modules` holds only
+    the command it is given to and can only name fewer: with `SATO_MODULES` unset, `execute` without it runs
+    any prepared intent.
   - An action of your own states its `module`; once a list is chosen, one that states none is refused, and
     that includes every action from `fromGoatPlugin` and `fromAgentKitProvider`.
   - This does not stop code in the same process, or an agent that can change the configuration or start the

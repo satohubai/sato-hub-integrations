@@ -70,13 +70,14 @@ async function ifAnswered(answer: Promise<unknown>): Promise<unknown> {
 /**
  * Refuses a transaction prepared for another account. A signer that states its
  * account is held to it. One that does not is asked for its `address`, and an
- * answer that is no address proves nothing, so it is let through as before.
+ * answer that is no address proves nothing, so it is let through as before,
+ * unless `ifUnknown` gives an error: then that is thrown.
  *
  * Returns every account known for the signer, for evmHash. All of them are read
  * here, so that nothing is asked of the signer once a transaction is out. One
  * that is not compared with `from` is waited for a few seconds only.
  */
-export async function assertEvmAccount(signer: AnySigner, u: UnsignedEvmTx, intentId: string): Promise<string[]> {
+export async function assertEvmAccount(signer: AnySigner, u: UnsignedEvmTx, intentId: string, ifUnknown?: () => Error | null): Promise<string[]> {
   const chain = u.chain as never;
   const from = u.from ?? null;
   const askOwn = async (): Promise<unknown> => (typeof signer.address === "function" ? signer.address(chain) : null);
@@ -93,6 +94,8 @@ export async function assertEvmAccount(signer: AnySigner, u: UnsignedEvmTx, inte
   if (from !== null && account !== null && String(account).toLowerCase() !== from.toLowerCase()) {
     throw new Error(`intent ${intentId} is for account ${from}, but the configured signer's account is ${String(account)}`);
   }
+  const refusal = typeof account === "string" && ADDRESS_RE.test(account) ? null : ifUnknown?.() ?? null;
+  if (refusal) throw refusal;
   return [from, stated, ownAddress].filter((a) => typeof a === "string");
 }
 
