@@ -202,6 +202,13 @@ const CASES: Record<string, Case[]> = {
     spend("a contract wallet's long signature", "typed_data", (r) => r.typed_data_signature === LONG, { signTypedData: async () => LONG }),
     spend("a Safe proposal", "safe", (r) => r.tx_hash === null && /^0x[0-9a-f]{64}$/.test(r.safe_tx_hash)),
   ],
+  // Every other state is in x402-pay.test.ts, over a real payment.
+  payment: [
+    {
+      ...on("a payment not executed", {}, { routes: X402 }, (p) => p.signed === "no" && p.sent === "no" && !("resource" in p)),
+      args: async (kit) => ({ intent_id: (await kit.prepare("x402.prepare", X402_ARGS)).intent_id }),
+    },
+  ],
   status: [
     on("the record unreachable", {}, {}, (s) => s.signer === "none" && s.status_source === "unreachable"),
     { ...on("the record reachable", {}, {}, (s) => ["green", "red", "error", "unknown", "not_listed"].every((x) => s.tools.some((t: any) => t.result === x))), record: RECORD },

@@ -38,7 +38,7 @@ type Case = { name: string; policy?: Record<string, unknown>; run(c: Ctx): Promi
 
 export const CASES: Case[] = [
   {
-    name: "lists exactly the default eight tools, in order",
+    name: "lists exactly the default nine tools, in order",
     async run({ r }) {
       assert.deepEqual(await r.listTools(), [...DEFAULT_TOOL_NAMES]);
     },
@@ -127,6 +127,21 @@ export const CASES: Case[] = [
       assert.equal(done.ok, true, JSON.stringify(done));
       assert.equal((done as { result: { status: string } }).result.status, "executed");
       assert.equal(sent.length, 1);
+    },
+  },
+  {
+    name: "payment, which can send a signed payment again, requires approval too",
+    async run({ r }) {
+      const args = { intent_id: `si_${"a".repeat(43)}`, ask_again: true };
+      assert.equal(await r.approvalRequired("payment", args), true);
+      const denied = await r.callUnapproved("payment", args);
+      if (denied !== null) {
+        assert.equal(denied.ok, false, JSON.stringify(denied));
+        if (!denied.ok) assert.ok(["approval_required", "approval_denied"].includes(denied.error.code), denied.error.code);
+      }
+      const approved = await r.call("payment", args); // no such intent: it reached the kit, which says so
+      assert.equal(approved.ok, false, JSON.stringify(approved));
+      if (!approved.ok) assert.doesNotMatch(approved.error.code, /^approval_/);
     },
   },
 ];

@@ -1037,7 +1037,89 @@ test("x402: execute holds to the policy, the network rule, the modules and the i
 
 // ── the doors ────────────────────────────────────────────────────────────────
 
-test("x402: the status tool says where a payment stands, and asks again only for a settled one", async (t) => {
+type Env = { ok: boolean; result: PaymentState; error?: { code: string; message: string } };
+/** The payment tool as the adapters and an MCP client call it. The client checks every answer against the output schema. */
+const PAYMENT_DOORS: Record<string, (kit: Kit) => Promise<{ payment: (args: object) => Promise<Env>; status: (args: object) => Promise<{ ok: boolean; result: object }>; close(): Promise<void> }>> = {
+  adapter: async (kit) => {
+    const doors = kitSurface(kit, { policy: pays, actions: [x402PrepareAction()], fetch: (async () => { throw new Error("offline"); }) as never });
+    return { payment: async (args) => await doors.call("payment", args) as unknown as Env, status: async (args) => await doors.call("status", args) as never, close: async () => {} };
+  },
+  MCP: async (kit) => {
+    const server = createKitMcpServer(kit, { policy: pays, actions: [x402PrepareAction()], fetch: (async () => { throw new Error("offline"); }) as never });
+    const client = new Client({ name: "test", version: "0.0.0" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await server.connect(a);
+    await client.connect(b);
+    await client.listTools();
+    const call = async (name: string, args: object) => {
+      const r = await client.callTool({ name, arguments: args as Record<string, unknown> });
+      return { ok: r.isError !== true, result: r.structuredContent as never, error: r._meta?.[ERROR_META_KEY] as never, text: JSON.stringify(r) };
+    };
+    return { payment: (args) => call("payment", args), status: (args) => call("status", args), close: async () => { await client.close(); await server.close(); } };
+  },
+};
+
+for (const [door, open] of Object.entries(PAYMENT_DOORS)) {
+  test(`x402: the payment tool (${door}) says where a payment stands, and asks again only for a settled one`, async (t) => {
+    const w = await world(t);
+    w.seller.answer = (_c, res) => { res.writeHead(503); res.end(); };
+    const kit = kitOn(w);
+    const d = await open(kit);
+    t.after(() => d.close());
+    const { intent_id } = await prep(kit, w);
+    const before = await d.payment({ intent_id });
+    assert.deepEqual([facts(before.result), before.result.next], [["no", "no", "no", "no", false], "Nothing was signed yet: this intent has not been executed."]);
+    await thrown(kit.execute({ intent_id }));
+
+    const uncertain = await d.payment({ intent_id });
+    assert.deepEqual(facts(uncertain.result), ["yes", "yes", "unknown", "no", true]);
+    const no = await d.payment({ intent_id, ask_again: true });
+    assert.match(no.result.next, /^Not asked again/);
+    assert.equal(w.seller.paid.length, 1, "nothing is sent again while the chain does not show it settled");
+
+    w.chain.settle(w.seller.paid[0]!.auth);
+    w.seller.answer = (_c, res) => w.seller.deliver(res, null);
+    assert.equal((await d.payment({ intent_id, ask_again: false })).result.settled, "yes");
+    assert.equal(w.seller.paid.length, 1, "a look sends nothing");
+    const got = await d.payment({ intent_id, ask_again: true });
+    assert.equal(got.result.resource!.body, PREMIUM);
+    assert.equal(w.seller.paid[1]!.header, w.seller.paid[0]!.header);
+    assert.equal(w.asked.length, 1, "one authorization");
+    const later = await d.payment({ intent_id });
+    assert.match(later.result.next, LOST);
+    assert.equal(later.result.resource, undefined);
+    assertNoAuthorization(w, before, uncertain, no, got, later);
+
+    // It takes an intent_id and ask_again, nothing else; status takes neither.
+    for (const bad of [{}, { ask_again: true }, { intent_id, amount: "1" }, { intent_id: "x" }]) {
+      assert.equal((await d.payment(bad)).ok, false, JSON.stringify(bad));
+    }
+    // MCP refuses any other value; an adapter, whose host checks types, reads it as a plain look. Neither sends.
+    assert.equal((await d.payment({ intent_id, ask_again: "true" })).ok, door === "adapter");
+    assert.equal((await d.status({ intent_id })).ok, false);
+    const s = await d.status({});
+    assert.equal(s.ok, true);
+    assert.equal("payment" in s.result, false);
+    assert.equal(w.seller.paid.length, 2);
+  });
+}
+
+test("x402: a wrong `settled` from the RPC sends the same authorization again, and never a new one", async (t) => {
+  const w = await world(t);
+  w.seller.answer = (_c, res) => { res.writeHead(503); res.end(); };
+  const kit = kitOn(w);
+  const { intent_id } = await prep(kit, w);
+  await thrown(kit.execute({ intent_id }));
+  // The newest block shows a use that a later chain does not: a reorganisation, or an RPC that is wrong.
+  const { nonce } = w.seller.paid[0]!.auth;
+  w.chain.used.add(nonce.toLowerCase());
+  const p = await kit.payment(intent_id, { ask_again: "if_settled" });
+  assert.equal(p.settled, "yes");
+  assert.deepEqual([w.asked.length, w.seller.paid.length], [1, 2]);
+  assert.equal(w.seller.paid[1]!.header, w.seller.paid[0]!.header, "the same amount, payee and nonce");
+});
+
+test("x402: an uncertain execute gives the adapters the same facts as kit.payment", async (t) => {
   const w = await world(t);
   w.seller.answer = (_c, res) => { res.writeHead(503); res.end(); };
   const kit = kitOn(w);
@@ -1047,17 +1129,8 @@ test("x402: the status tool says where a payment stands, and asks again only for
   const failed = await doors.call("execute", { intent_id }) as { ok: false; error: { payment?: PaymentState } };
   assert.equal(failed.ok, false);
   assert.deepEqual(facts(failed.error.payment), ["yes", "yes", "unknown", "no", true]);
-  const status = async (args: object) => await doors.call("status", args) as { ok: boolean; result: { payment?: PaymentState }; error?: { message: string } };
-  assert.equal((await status({})).result.payment, undefined);
-  assert.match((await status({ intent_id, ask_again: true })).result.payment!.next, /^Not asked again/);
-  assert.equal(w.seller.paid.length, 1, "a tool cannot make a payment settle that has not");
-  assert.equal((await status({ ask_again: true })).ok, false);
-  w.chain.settle(w.seller.paid[0]!.auth);
-  w.seller.answer = (_c, res) => w.seller.deliver(res, null);
-  assert.equal((await status({ intent_id })).result.payment!.settled, "yes");
-  const got = await status({ intent_id, ask_again: true });
-  assert.equal(got.result.payment!.resource!.body, '{"data":"premium"}');
-  assertNoAuthorization(w, failed, got);
+  assert.deepEqual(facts(await kit.payment(intent_id)), facts(failed.error.payment));
+  assertNoAuthorization(w, failed);
 });
 
 test("x402: `sato-kit payment` reads the folder's own record, and says how asking again works", async (t) => {

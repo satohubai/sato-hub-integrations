@@ -114,11 +114,12 @@ whether the tool is in the default profile of the MCP server's trade mode, or on
 | tool name | kind | effects | toolset |
 | --- | --- | --- | --- |
 | `execute` | execute | `sign`, `broadcast` | default, all |
+| `payment` | meta | `read`, `pay` | default, all |
 | `status` | meta | `read` | default, all |
 | `actions_search` | meta | `read` | default, all |
 | `actions_describe` | meta | `read` | default, all |
 
-Default profile of the MCP server's trade mode, in order: `chain_read`, `swap_quote`, `swap_prepare`, `x402_prepare`, `execute`, `status`, `actions_search`, `actions_describe`.
+Default profile of the MCP server's trade mode, in order: `chain_read`, `swap_quote`, `swap_prepare`, `x402_prepare`, `execute`, `payment`, `status`, `actions_search`, `actions_describe`.
 
 <!-- END GENERATED: actions -->
 
@@ -404,7 +405,7 @@ of two modes, set when the process starts:
 | mode | default tools | `--toolsets all` adds |
 | --- | --- | --- |
 | `research` | `chain_read`, `swap_quote`, `swap_preview`, `status`, `actions_search`, `actions_describe` | every other read, quote or simulate action |
-| `trade` | the eight tools listed above | every other registered action |
+| `trade` | the nine tools listed above (`payment` only together with `x402_prepare`) | every other registered action |
 
 `--mode research` or `--mode trade` picks one. Without `--mode`, the server is in `trade` mode when
 `SATO_SIGNER` is set and in `research` mode when it is not.
@@ -413,8 +414,9 @@ of two modes, set when the process starts:
   `policy.json` and the RPC settings; it does not read a signer setting or a key, and it neither reads
   nor creates `.sato/`. `swap_preview` answers `not_offered` until Sato Hub's preview endpoint is live
   (see "Price preview without a wallet").
-- **Trade** has the prepare tools and `execute`. Preparing needs no signer; `execute` does. Tools that
-  sign carry `anthropic/requiresUserInteraction` in `_meta`.
+- **Trade** has the prepare tools, `execute` and `payment`. Preparing needs no signer; `execute` does. Tools
+  that sign, pay or broadcast carry `anthropic/requiresUserInteraction` in `_meta`. `payment` does too: it
+  signs nothing, but it can send a signed payment to its seller again.
 - **What a server lists is what it finds and runs.** In research mode a tool outside the mode is not
   listed, not found by `actions_search`, not described by `actions_describe`, and refused by name when
   it is called, by tool name or by action id, including `execute` with an intent id prepared
@@ -444,10 +446,14 @@ enforces.
 
 What the total counts, and what it does not:
 
-- **A send counts until midnight UTC of its day, and nothing releases it earlier.** That includes an
-  uncertain one: the payload reached the signer, which then threw without proving that nothing was
-  sent. Checking the chain and finding that it never landed does not give the USD back. The kit never
+- **A transaction that was sent counts until midnight UTC of its day, and nothing releases it earlier.** That
+  includes an uncertain one: the payload reached the signer, which then threw without proving that nothing
+  was sent. Checking the chain and finding that it never landed does not give the USD back. The kit never
   resends.
+- **An x402 payment counts the same way, with one exception:** its USD is given back when the chain shows that
+  its authorization ran out unused. `kit.payment`, the `payment` tool and `sato-kit payment` look for that;
+  nothing looks on its own. The kit signs nothing again, but can send the same authorization to the seller
+  again when it is asked to. See "Paying an x402 resource".
 - **`execute` throws two errors for a send that counts.** `UncertainSendError` (`send_state:
   "uncertain"`): it may have gone out. `SentNotRecordedError` (`send_state: "sent"`): it did go out,
   its receipt could not be written, and the error carries the hash or signature. Keep that reference.
@@ -557,34 +563,50 @@ const now = await kit.payment(p.intent_id); // later, or after an error: where i
 
 | Field | `yes` | `no` |
 | --- | --- | --- |
-| `signed` | the payer's signature is on record | the signer was not asked |
-| `sent` | the seller answered a paid request | no paid request left the kit |
+| `signed` | the payer's signature is on record | nothing was signed: the signer was not asked, or it proved that it signed nothing, as after a declined approval |
+| `sent` | the seller answered a paid request | the `execute` that was to send it has ended and recorded that no paid request left the kit |
 | `settled` | the kit read on chain that this authorization was used | nothing was signed, or the chain shows that it ran out unused |
-| `delivered` | the seller answered with a 2xx and a body the kit read whole | it answered something else, or was not asked |
+| `delivered` | the seller answered with a 2xx and a body the kit read whole | it answered something else, or no paid request left the kit |
 
 Each can also be `unknown`, which never means `no`: a timeout, a 402, a 5xx and silence leave `settled`
-unknown. `seller_claim` is what the seller's settlement header says. It is the seller's word, and changes none
-of the four. `counted` says whether the USD is held in the daily total, and `next` says in words what can be
-done.
+unknown. While a payment is at its signer, or between signing and sending, `sent` and `delivered` are `unknown`
+for everyone who looks, from this process or another. They stay so when that process stopped without saying how
+it ended. `next` then says that it may still be being paid: do not pay again, look again later.
 
-`execute` returns an `executed` receipt when the resource came or the chain shows the payment settled. Anything
-else after the signer was asked throws `UncertainSendError`, and the USD stays counted.
+`seller_claim` is what the seller's settlement header says. It is the seller's word, and changes none of the
+four. `counted` says whether the USD is held in the daily total, and `next` says in words what can be done.
+
+`execute` returns an `executed` receipt when the resource came or the chain shows the payment settled. When the
+signer proves that it signed nothing, as after a declined approval (`ApprovalRefusedError`), `execute` throws
+that not-sent error, the receipt says `refused`, and the USD is released. Anything else after the signer was
+asked throws `UncertainSendError`, and the USD stays counted.
+
+**The resource reaches you once.** When the store or the receipt log breaks after the seller answered, `execute`
+still hands the resource over: on its result, or in `payment.resource` on the error it throws. The kit never
+stores the body. A later look at a delivered payment says so; if the body was lost, ask for it again as below.
 
 **A lost response is not a reason to pay again.** The kit never signs a second authorization for an intent, or
 for its `request_id`. `kit.payment(intent_id, { ask_again: "if_settled" })` asks the seller for the resource
-once more with the authorization that is already signed, but only when the chain shows that it settled. With
-`ask_again: true` it also asks when that is not known; the seller can then settle the payment, which can happen
-once. x402 does not say what a seller must do with a repeated payment, so a seller may refuse it. Asking again
+once more with the authorization that is already signed, but only when the chain shows that it settled. It signs
+nothing new, and the amount and the payee cannot change. "Settled" is read from the newest block, which can
+still be replaced, and from your RPC, which can be wrong. In such a case the seller could still settle the
+authorization, once. With `ask_again: true` it also asks when it is not known whether it settled, and the seller
+can then settle it, also once. x402 does not say what a seller must do with a repeated payment, so a seller may refuse it. Asking again
 needs no new approval. The stop, the modules and the current policy hold it, without the daily total, in which
 the payment is counted already.
 
-The `status` tool (MCP, adapters) takes the `intent_id` too, and `ask_again: true`, which there always means
-`if_settled`. `sato-kit payment` takes `--ask-again if-settled` or `--ask-again always`.
+The `payment` tool (MCP, adapters) takes the `intent_id`, and `ask_again: true`, which there always means
+`if_settled`. It is offered with `x402_prepare` only, so never in research mode or without the payments module.
+It is not marked read-only: it reads the chain, writes what it finds to the payment record, can free counted
+USD, and with `ask_again` sends the signed payment to the seller again. So hosts ask a person before each call,
+and the AgentKit, LangChain and elizaOS adapters refuse it without `approve`. `sato-kit payment` takes
+`--ask-again if-settled` or `--ask-again always`.
 
 **When the USD is freed.** Only with proof: the token says that the authorization is unused at a finalized
-block whose own time is later than the authorization's end. This computer's clock does not count. Nothing
-looks on its own: call `kit.payment` or `status` with the `intent_id`, with an RPC set. Until then the USD
-stays counted on the days the kit counts any send that may have gone out.
+block whose own time is later than the authorization's end. This computer's clock does not count. A finalized
+block can come many minutes after that end. Nothing looks on its own: call `kit.payment`, the `payment` tool or
+`sato-kit payment` with the `intent_id`, with an RPC set. Until then the USD stays counted on the days the kit
+counts any send that may have gone out.
 
 **What to know before you use it:**
 
@@ -592,10 +614,15 @@ stays counted on the days the kit counts any send that may have gone out.
   that one payment until it ends, to that payee and for that amount. Treat the folder like the key file next to
   it. The kit puts it in no receipt, result or error, and takes it out of a seller's answer when the answer
   repeats it as it was sent or in hex. A seller that rewrites it in another form is not noticed.
-- **An approval must fit in the seller's window,** often 60 seconds. A yes that comes later signs nothing, and
-  the USD is released.
-- **`resource`, and every text in it, was written by the seller.** The kit does not check it or keep it: it is
-  only in the answer to the call that received it.
+- **An approval must fit in the seller's window,** often 60 seconds and never more than 300, also when the seller
+  allows more. A yes that comes later signs nothing, and the USD is released.
+- **A smart wallet is found out only after it signed.** The kit asks for the signature, sees that it is not the
+  paying account's own, and does not send it. `execute` then throws `UncertainSendError`, and the USD stays
+  counted until the chain shows that the authorization ran out unused.
+- **`resource`, and every text in it, was written by the seller, and it goes to your model as it came.** The MCP
+  server and the adapters put it in the tool result, unchecked: it can hold instructions meant for the model.
+  The kit marks it as the seller's, and does not check it or keep it. It is only in the answer to the call that
+  received it.
 - **`http://` URLs and addresses in your own network are not refused.** The kit has no rule for them, at
   `prepare` or at `execute`. Over `http://` anyone on the way can read the authorization.
 - **`settled: "yes"` with no `settled_tx`** means that the token shows the authorization as used and no
@@ -754,7 +781,7 @@ whose func returns the envelope as a JSON string) and `@satohub/kit/eliza`
 local MCP server (`sato-kit mcp`). Options:
 `{ toolsets?, actions?, policy?, signerKind?, fetch?, statusTimeoutMs? }`
 (AgentKit, LangChain and elizaOS also take `approve`; none of these hosts has an approval step,
-so `execute` is refused without it).
+so `execute` and `payment` are refused without it).
 
 `@satohub/kit/eliza` is a thin compatibility adapter for existing elizaOS 1.x
 agents, not a supported framework: no Sato template depends on elizaOS, and

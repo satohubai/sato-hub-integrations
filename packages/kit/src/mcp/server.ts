@@ -42,7 +42,7 @@ import {
   toolDefinitions,
 } from "../surface/index.js";
 import type { KitMode, ToolDef, Toolsets } from "../surface/index.js";
-import { paymentWords, statusPayment } from "../surface/status.js";
+import { lookAtPayment, paymentWords } from "../surface/payment.js";
 import { doorMessage, sendErrorDetails } from "../send-errors.js";
 import { chosenModules, loadKitFromEnv, modeFromEnv } from "../config/index.js";
 import type { LoadKitOptions } from "../config/index.js";
@@ -156,7 +156,7 @@ function toMcpTool(d: ToolDef): Tool {
     description: d.description,
     inputSchema: d.inputSchema as Tool["inputSchema"],
     outputSchema: d.outputSchema as Tool["outputSchema"],
-    annotations: { title: d.title, ...d.annotations, openWorldHint: d.kind !== "meta" },
+    annotations: { title: d.title, ...d.annotations, openWorldHint: d.kind !== "meta" || d.name === "payment" },
     _meta: { ...d._meta },
   };
 }
@@ -199,7 +199,7 @@ export function createKitMcpServer(kit: Kit, opts: KitMcpServerOptions = {}): Se
 
   function instructionsFor(): string {
     if (mode === "research" && (!modules || hasGrant(modules))) return RESEARCH_INSTRUCTIONS; // the mode is the narrower of the two
-    return modules ? moduleInstructions(modules) : SERVER_INSTRUCTIONS;
+    return modules ? moduleInstructions(modules, byName.get("payment")?.kind === "meta") : SERVER_INSTRUCTIONS;
   }
 
   const server = new Server(
@@ -232,7 +232,7 @@ export function createKitMcpServer(kit: Kit, opts: KitMcpServerOptions = {}): Se
         case "execute": {
           const { intent_id } = args as { intent_id: string };
           const receipt = await kit.execute({ intent_id });
-          return ok(`execute: ${receipt.status}${receipt.tx_hash ? ` ${receipt.tx_hash}` : ""}${paymentWords(receipt.payment)}`, receipt as unknown as Record<string, unknown>);
+          return ok(`execute: ${receipt.status}${receipt.tx_hash ? ` ${receipt.tx_hash}` : ""}${receipt.payment ? `; ${paymentWords(receipt.payment)}` : ""}`, receipt as unknown as Record<string, unknown>);
         }
         case "meta":
           return await meta(d.name, args as Record<string, unknown>);
@@ -244,11 +244,14 @@ export function createKitMcpServer(kit: Kit, opts: KitMcpServerOptions = {}): Se
   });
 
   async function meta(name: string, args: Record<string, unknown>): Promise<CallToolResult> {
+    if (name === "payment") {
+      const p = await lookAtPayment(kit, args);
+      return ok(`${paymentWords(p)}. ${p.next}`, p as unknown as Record<string, unknown>);
+    }
     if (name === "status") {
-      const payment = await statusPayment(kit, args);
       const doc = await fetchActionsStatus(fetchImpl, statusUrl);
-      const s = { ...buildStatus({ policy, tools: defs, signerKind: opts.signerKind ?? null, actionsStatus: doc, mode, modules, stop: await kit.stopState?.() }), ...payment };
-      return ok(`status: ${s.stopped ? "STOPPED (prepare and execute refuse; ending the stop is the owner's decision), " : ""}kit ${s.kit_version}, ${s.mode ? `mode ${s.mode}, ` : ""}${s.modules ? `modules ${s.modules.join(" + ")}, ` : ""}network ${s.network}, signer ${s.signer}, Sato Status ${s.status_source}${paymentWords(s.payment)}`, s as unknown as Record<string, unknown>);
+      const s = buildStatus({ policy, tools: defs, signerKind: opts.signerKind ?? null, actionsStatus: doc, mode, modules, stop: await kit.stopState?.() });
+      return ok(`status: ${s.stopped ? "STOPPED (prepare and execute refuse; ending the stop is the owner's decision), " : ""}kit ${s.kit_version}, ${s.mode ? `mode ${s.mode}, ` : ""}${s.modules ? `modules ${s.modules.join(" + ")}, ` : ""}network ${s.network}, signer ${s.signer}, Sato Status ${s.status_source}`, s as unknown as Record<string, unknown>);
     }
     if (name === "actions_search") {
       const q = typeof args.query === "string" ? args.query : "";

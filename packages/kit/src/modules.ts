@@ -247,7 +247,8 @@ export function moduleGate(modules: readonly KitModule[], actions: readonly AnyA
     refusalForName(name) {
       const q = String(name).trim();
       if (q.toLowerCase() === "execute") return hasGrant(modules) ? null : nothingToExecute(modules);
-      const id = names.get(q) ?? names.get(q.toLowerCase());
+      const id = names.get(q) ?? names.get(q.toLowerCase())
+        ?? (q.toLowerCase() === "payment" ? "x402.prepare" : undefined); // the tool that looks at what that action made
       return id === undefined ? null : refusal(id);
     },
     allows: (a) => refusal(a.descriptor.id) === null,

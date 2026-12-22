@@ -53,10 +53,11 @@ export function satoKitSdkTools(kit: Kit, opts: SatoKitSdkServerOptions = {}): S
 }
 
 export function createSatoKitSdkServer(kit: Kit, opts: SatoKitSdkServerOptions = {}): McpSdkServerConfigWithInstance {
+  const payment = kitSurface(kit, opts).get("payment")?.kind === "meta";
   return createSdkMcpServer({
     name: opts.name ?? SATO_KIT_SERVER_NAME,
     version: KIT_VERSION,
-    instructions: kit.modules ? moduleInstructions(kit.modules) : SERVER_INSTRUCTIONS,
+    instructions: kit.modules ? moduleInstructions(kit.modules, payment) : SERVER_INSTRUCTIONS,
     tools: satoKitSdkTools(kit, opts),
   });
 }

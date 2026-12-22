@@ -303,11 +303,11 @@ const READS = ["chain_read", "swap_quote", "swap_preview"];
 test("MCP: a chosen set decides what is listed, found, described and run, and a refusal names the module", async () => {
   const cases = [
     [["research"], [...READS, ...META]],
-    [["payments"], [...READS, "x402_prepare", "solana_transfer", "execute", ...META]],
+    [["payments"], [...READS, "x402_prepare", "solana_transfer", "execute", "payment", ...META]],
     [["identity"], [...READS, "erc8004_register", "execute", ...META]],
     [["automation"], [...READS, ...META]],
     [["trading"], [...READS, "swap_prepare", "token_approvals_revoke", "bridge_prepare", "safe_info", "solana_swap_prepare", "execute", ...META]],
-    [["trading", "payments", "identity"], [...READS, "swap_prepare", "x402_prepare", "token_approvals_revoke", "erc8004_register", "bridge_prepare", "safe_info", "safe_propose", "solana_transfer", "solana_swap_prepare", "execute", ...META]],
+    [["trading", "payments", "identity"], [...READS, "swap_prepare", "x402_prepare", "token_approvals_revoke", "erc8004_register", "bridge_prepare", "safe_info", "safe_propose", "solana_transfer", "solana_swap_prepare", "execute", "payment", ...META]],
   ] as const;
   for (const [modules, names] of cases) {
     const kit = kitWith({ modules: [...modules] });
@@ -356,6 +356,30 @@ test("MCP: a stale intent id is refused by name of its module, and no tool or ar
   assert.match(textOf(await c.call("status", { modules: "trading" })), /invalid arguments/);
   assert.deepEqual(sent, []);
   for (const t of (await c.client.listTools()).tools) assert.ok(!Object.keys(t.inputSchema.properties ?? {}).some((k) => /^modules?$/.test(k)), t.name);
+  await c.close();
+});
+
+test("payment is hidden and refused like any tool of the payments module, at every door", async () => {
+  const args = { intent_id: ID };
+  for (const modules of [["research"], ["trading"], ["identity"]] as KitModule[][]) {
+    const c = await connect(kitWith({ modules }), { actions, toolsets: "all" });
+    assert.ok(!c.names.includes("payment"));
+    assert.doesNotMatch(c.client.getInstructions() ?? "", /\bpayment\b/);
+    for (const name of ["payment", " payment ", "PAYMENT"]) {
+      for (const r of [await c.call(name, args), await c.call("actions_describe", { action: name.trim().toLowerCase() })]) {
+        assert.equal(r.isError, true, modules.join());
+        assert.match(textOf(r), /payments/);
+        assert.equal((r._meta as any)["ai.satohub/error"].code, "module_not_enabled");
+        assert.equal((r._meta as any)["ai.satohub/error"].module, "payments");
+      }
+    }
+    await c.close();
+    const s = kitSurface(kitWith({ modules }), { toolsets: "all", policy });
+    const r = await s.call("payment", args);
+    assert.equal(!r.ok && r.error.code, "module_not_enabled");
+  }
+  const c = await connect(kitWith({ modules: ["payments"] }), { actions });
+  assert.match(c.client.getInstructions() ?? "", /call payment with its intent_id/);
   await c.close();
 });
 

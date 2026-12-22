@@ -289,9 +289,11 @@ export type ExecuteResult = Receipt & { payment?: PaymentState };
 export type PaymentOptions = {
   /**
    * Ask the seller for the resource again, with the SAME stored authorization.
-   * Nothing is signed. `true`: also when the payment is not known to have settled,
-   * and the seller may then settle it (once at most: it is one authorization).
-   * "if_settled": only when the chain shows that it settled, so no money moves.
+   * Nothing new is signed, and the amount and the payee cannot change. `true`: also
+   * when the payment is not known to have settled, and the seller may then settle
+   * it (once at most: it is one authorization). "if_settled": only when the chain
+   * shows that it settled. That can rest on a block that is not final yet, or on a
+   * wrong answer of the RPC; the seller could then still settle it, once.
    */
   ask_again?: boolean | "if_settled";
 };
@@ -479,8 +481,10 @@ export type Kit = {
   /**
    * Where an executed x402 payment stands: signed, sent, settled and delivered,
    * each on its own. Reads the stored record, and the chain when the kit has an
-   * `rpc` and the policy network is not fork. It never signs. What the chain
-   * proves is kept: a payment that ran out unused leaves the daily USD total.
+   * `rpc` and the policy network is not fork. It never signs; with `ask_again` it
+   * sends the authorization that was already signed to the seller again. What the
+   * chain shows is written to the stored record: a payment that is shown to have
+   * run out unused leaves the daily USD total.
    */
   payment(intent_id: string, opts?: PaymentOptions): Promise<PaymentState>;
   describe(id: string): ActionDescriptor;

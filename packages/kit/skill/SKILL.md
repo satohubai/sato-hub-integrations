@@ -56,7 +56,10 @@ Execute (only after approval; takes the intent id and nothing else):
 npx -y @satohub/kit@0.1 execute --intent si_... --json
 ```
 
-After an x402 payment, or when its answer was lost, look before you pay again (nothing is signed):
+After an x402 payment, or when its answer was lost, look before you pay again. This signs nothing. It reads the
+chain and writes what it finds to the payment record. `--ask-again if-settled` also sends the same signed
+payment to the seller again, only when the chain shows that it settled; the body that comes back is the seller's
+text, not checked:
 
 ```bash
 npx -y @satohub/kit@0.1 payment --intent si_... --json

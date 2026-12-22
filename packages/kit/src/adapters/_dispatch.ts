@@ -20,7 +20,7 @@
 // `approve` callback); `requiresApproval(def)` is the single test all three use.
 import { readActionsStatusDoc, type StatusFetch, buildStatus, resolveTool, toolDefinitions } from "../surface/index.js";
 import type { ToolDef, Toolsets } from "../surface/index.js";
-import { statusPayment } from "../surface/status.js";
+import { lookAtPayment } from "../surface/payment.js";
 import { coreActions } from "../actions/registry.js";
 import { approvalHints } from "../spec/index.js";
 import type { PreparedIntent, Refusal, SatoPolicy } from "../spec/index.js";
@@ -77,6 +77,11 @@ export type KitSurface = {
 /** True when a person must approve each call of this tool (from its effects, via the surface). */
 export function requiresApproval(def: ToolDef): boolean {
   return def._meta["anthropic/requiresUserInteraction"] === true;
+}
+
+/** The tools an adapter without an approval step of its host refuses when it was given no `approve`: they send something signed. */
+export function refusedUnapproved(def: ToolDef): boolean {
+  return def.kind === "execute" || (def.kind === "meta" && requiresApproval(def));
 }
 
 function isObj(v: unknown): v is Record<string, unknown> {
@@ -194,10 +199,10 @@ export function kitSurface(kit: Kit, opts: AdapterOptions = {}): KitSurface {
       if (!opts.policy) {
         return { ok: false, tool: name, error: { code: "not_configured", message: "status needs the kit's policy; pass { policy } to the adapter" } };
       }
-      const payment = await statusPayment(kit, input);
       const actionsStatus = await readActionsStatus(opts);
-      return { ok: true, tool: name, result: { ...buildStatus({ policy: opts.policy, tools: defs, signerKind: opts.signerKind ?? null, actionsStatus, modules, stop: await kit.stopState?.() }), ...payment } };
+      return { ok: true, tool: name, result: buildStatus({ policy: opts.policy, tools: defs, signerKind: opts.signerKind ?? null, actionsStatus, modules, stop: await kit.stopState?.() }) };
     }
+    if (name === "payment") return { ok: true, tool: name, result: await lookAtPayment(kit, input) };
     return { ok: false, tool: name, error: { code: "unknown_tool", message: `no handler for meta tool "${name}"` } };
   }
 

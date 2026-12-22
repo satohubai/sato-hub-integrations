@@ -11,14 +11,14 @@ const actions = coreActions();
 const def = toolDefinitions({ actions });
 const all = toolDefinitions({ actions, toolsets: "all" });
 
-test("default profile is exactly the eight tools, in order", () => {
+test("default profile is exactly the nine tools, in order", () => {
   assert.deepEqual(def.map((t) => t.name), [...DEFAULT_TOOL_NAMES]);
-  assert.equal(def.length, 8);
+  assert.equal(def.length, 9);
   assert.deepEqual(toolDefinitions({ actions, toolsets: "default" }).map((t) => t.name), [...DEFAULT_TOOL_NAMES]);
 });
 
-// swap_preview is new and listed on purpose: under "all" only, because its Sato Hub endpoint is not live yet, so the default eight stay.
-test("all adds erc8004_lookup and tx_simulate after the default eight", () => {
+// swap_preview is new and listed on purpose: under "all" only, because its Sato Hub endpoint is not live yet, so the default nine stay.
+test("all adds erc8004_lookup and tx_simulate after the default nine", () => {
   assert.deepEqual(all.map((t) => t.name), [...DEFAULT_TOOL_NAMES, "erc8004_lookup", "tx_simulate", "token_approvals_list", "token_approvals_revoke", "erc8004_register", "bridge_quote", "bridge_prepare", "safe_info", "safe_propose", "swap_preview", "solana_read", "solana_transfer", "solana_swap_quote", "solana_swap_prepare"]);
 });
 
@@ -51,6 +51,36 @@ test("execute accepts only intent_id", () => {
   assert.equal(ex._meta["anthropic/requiresUserInteraction"], true);
 });
 
+test("payment takes an intent_id and ask_again, is not read-only, and says what it does", () => {
+  const p = def.find((t) => t.name === "payment")!;
+  assert.equal(p.kind, "meta");
+  assert.equal(p.oda_id, null);
+  const s = p.inputSchema as any;
+  assert.deepEqual(Object.keys(s.properties), ["intent_id", "ask_again"]);
+  assert.deepEqual(s.required, ["intent_id"]);
+  assert.equal(s.additionalProperties, false);
+  assert.equal(s.properties.intent_id.pattern, INTENT_ID_RE.source);
+  assert.deepEqual(p._meta["sato/effects"], ["read", "pay"]);
+  assert.deepEqual(p.annotations, { readOnlyHint: false, idempotentHint: false, destructiveHint: true });
+  assert.match(p.description, /signs nothing new.*reads the chain.*writes what it finds.*stops counting.*sends the same authorization/s);
+  assert.doesNotMatch(p.description, /changes nothing/);
+});
+
+test("payment is offered only with x402_prepare, never in research mode, and its name is taken only then", () => {
+  const named = (o: Parameters<typeof toolDefinitions>[0]) => toolDefinitions(o).map((t) => t.name).includes("payment");
+  for (const toolsets of ["default", "all"] as const) {
+    assert.equal(named({ actions, toolsets }), true);
+    assert.equal(named({ actions, toolsets, modules: ["payments"] }), true);
+    assert.equal(named({ actions, toolsets, mode: "research" }), false);
+    assert.equal(named({ actions, toolsets, mode: "research", modules: ["payments"] }), false);
+    for (const m of ["research", "trading", "identity", "automation"] as const) assert.equal(named({ actions, toolsets, modules: [m] }), false, m);
+  }
+  const x402 = actions.find((a) => a.descriptor.name === "x402_prepare")!;
+  const own = { descriptor: { ...actions[0]!.descriptor, id: "x.payment", name: "payment" }, run: async () => null } as any;
+  assert.throws(() => toolDefinitions({ actions: [x402, own] }), /collides with the meta tool "payment"/);
+  assert.equal(toolDefinitions({ actions: [own], toolsets: "all" }).find((t) => t.name === "payment")?.oda_id, "x.payment");
+});
+
 test("approval mapping follows effects", () => {
   for (const t of all) {
     const h = approvalHints(t._meta["sato/effects"]);
@@ -66,7 +96,7 @@ test("approval mapping follows effects", () => {
     assert.equal(by(n).annotations.idempotentHint, true, n);
     assert.equal(by(n).annotations.destructiveHint, false, n);
   }
-  for (const n of ["swap_prepare", "x402_prepare", "execute"]) {
+  for (const n of ["swap_prepare", "x402_prepare", "execute", "payment"]) {
     assert.equal(by(n).annotations.destructiveHint, true, n);
     assert.equal(by(n)._meta["anthropic/requiresUserInteraction"], true, n);
   }

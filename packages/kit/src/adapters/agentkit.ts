@@ -4,7 +4,7 @@
 // @CreateAction decorator, because the tool list is data, not methods.
 //
 // AgentKit has no native approval step. So:
-//   - execute is REFUSED unless the provider was constructed with
+//   - execute and payment are REFUSED unless the provider was constructed with
 //     { approve: async (summary) => boolean } and that callback returns true;
 //   - other tools that need a person (prepare tools that would sign, pay or
 //     broadcast) also go through `approve` when one is given.
@@ -16,7 +16,7 @@
 import { ActionProvider } from "@coinbase/agentkit";
 import type { Action, Network, WalletProvider } from "@coinbase/agentkit";
 import { z } from "zod";
-import { approvalSummary, kitSurface, requiresApproval } from "./_dispatch.js";
+import { approvalSummary, kitSurface, refusedUnapproved, requiresApproval } from "./_dispatch.js";
 import type { AdapterOptions, KitSurface, ToolEnvelope } from "./_dispatch.js";
 import type { Kit } from "../types.js";
 
@@ -51,7 +51,7 @@ export class SatoKitActionProvider extends ActionProvider<WalletProvider> {
     const def = this.surface.get(name);
     if (def && requiresApproval(def)) {
       if (!this.#approve) {
-        if (def.kind === "execute") {
+        if (refusedUnapproved(def)) {
           return { ok: false, tool: name, error: { code: "approval_required", message: `${name} needs a person's approval; construct satoKitActionProvider(kit, { approve }) to allow it` } };
         }
       } else {

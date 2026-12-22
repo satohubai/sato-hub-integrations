@@ -6,13 +6,13 @@
 // as a JSON string, the content a LangChain ToolMessage carries.
 //
 // LangChain has no native approval step. So, as in the AgentKit adapter:
-//   - execute is REFUSED unless the tools were built with
+//   - execute and payment are REFUSED unless the tools were built with
 //     { approve: async (summary) => boolean } and that callback returns true;
 //   - other tools that need a person (prepare tools that would sign, pay or
 //     broadcast) also go through `approve` when one is given.
 // Each such tool's description says it requires approval.
 import { DynamicStructuredTool } from "@langchain/core/tools";
-import { approvalSummary, kitSurface, requiresApproval } from "./_dispatch.js";
+import { approvalSummary, kitSurface, refusedUnapproved, requiresApproval } from "./_dispatch.js";
 import type { AdapterOptions, KitSurface, ToolEnvelope } from "./_dispatch.js";
 import type { Kit } from "../types.js";
 
@@ -30,7 +30,7 @@ export function langChainRunner(surface: KitSurface, approve: SatoKitLangChainAp
     const def = surface.get(name);
     if (def && requiresApproval(def)) {
       if (!approve) {
-        if (def.kind === "execute") {
+        if (refusedUnapproved(def)) {
           return { ok: false, tool: name, error: { code: "approval_required", message: `${name} needs a person's approval; build the tools with satoKitLangChainTools(kit, { approve }) to allow it` } };
         }
       } else {

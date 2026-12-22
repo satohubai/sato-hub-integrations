@@ -30,7 +30,7 @@ async function connect(toolsets?: "default" | "all") {
   return { client, server };
 }
 
-test("tools/list default profile = the eight names, each with outputSchema + annotations", async () => {
+test("tools/list default profile = the nine names, each with outputSchema + annotations", async () => {
   const { client, server } = await connect();
   assert.equal(client.getInstructions(), SERVER_INSTRUCTIONS);
   const { tools } = await client.listTools();

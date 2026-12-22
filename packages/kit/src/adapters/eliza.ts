@@ -12,9 +12,9 @@
 // else {}. Action names are the surface names upper-cased with a SATO_KIT_
 // prefix (elizaOS convention); `sato_tool` on each action carries the surface name.
 //
-// elizaOS has no approval hook. So, like /agentkit: execute is REFUSED unless
-// the plugin was built with { approve: async (summary) => boolean } and it
-// returns true; other tools that need a person also go through `approve` when
+// elizaOS has no approval hook. So, like /agentkit: execute and payment are
+// REFUSED unless the plugin was built with { approve: async (summary) => boolean }
+// and it returns true; other tools that need a person also go through `approve` when
 // one is given.
 //
 // Types: @elizaos/core 1.x ships extensionless re-exports that NodeNext
@@ -22,7 +22,7 @@
 // declared here structurally (copied from its types/components.d.ts and
 // types/plugin.d.ts) and nothing is imported from it at runtime or compile
 // time. The test checks the plugin with elizaOS's own validatePlugin.
-import { approvalSummary, kitSurface, requiresApproval } from "./_dispatch.js";
+import { approvalSummary, kitSurface, refusedUnapproved, requiresApproval } from "./_dispatch.js";
 import type { AdapterOptions, KitSurface, ToolEnvelope } from "./_dispatch.js";
 import type { Kit } from "../types.js";
 
@@ -63,7 +63,7 @@ async function gated(surface: KitSurface, approve: SatoKitElizaApprove | undefin
   const def = surface.get(name);
   if (def && requiresApproval(def)) {
     if (!approve) {
-      if (def.kind === "execute") {
+      if (refusedUnapproved(def)) {
         return { ok: false, tool: name, error: { code: "approval_required", message: `${name} needs a person's approval; build satoKitElizaPlugin(kit, { approve }) to allow it` } };
       }
     } else if (!(await approve(approvalSummary(def, args), { tool: name, args }))) {
