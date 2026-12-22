@@ -221,8 +221,8 @@ export async function loadKitFromEnv(opts: LoadKitOptions): Promise<LoadedKit> {
   return { ...(await loadGrantKit(parts, { env, network, satoDir })), ...rest };
 }
 
-/** The owner's file of outside descriptors. One that is refused stops the start, as a damaged policy file does. */
-async function outsideFrom(path: string, cwd: string) {
+/** The owner's file of outside descriptors. One that is refused stops the start, as a damaged policy file does. The doctor calls it by itself. */
+export async function outsideFrom(path: string, cwd: string) {
   const { readOutsideFile, refusedLines } = await import("../outside/file.js");
   try {
     const catalog = await readOutsideFile(path, cwd);

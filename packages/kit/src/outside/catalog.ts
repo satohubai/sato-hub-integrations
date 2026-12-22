@@ -3,7 +3,7 @@
 // from a descriptor, resolves no package and calls nothing.
 import { types } from "node:util";
 import type { OutsideDescriptor } from "./descriptor.js";
-import { outsideDigest, validateOutsideAction } from "./descriptor.js";
+import { OUTSIDE_LIMITS, outsideDigest, validateOutsideAction } from "./descriptor.js";
 import { OutsideActionError } from "./errors.js";
 import { lookAlike } from "./names.js";
 import { cleanDeep, cleanText } from "./plain.js";
@@ -74,13 +74,13 @@ export function outsideCatalog(supplied: unknown): OutsideCatalog {
       return [...entries.values()].map((x) => x.entry).filter((x) => !q || x.id.includes(q) || x.title.toLowerCase().includes(q));
     },
     describe(id: string) {
-      const x = entries.get(lookAlike(id));
-      if (!x || x.d.id !== id) return null;
+      const x = [...entries.values()].find((entry) => entry.d.id === id);
+      if (!x) return null;
       const { fixtures, ...rest } = x.d;
-      return { ...x.entry, stated_by_author: { ...(cleanDeep(rest, 1000) as typeof rest), fixture_names: fixtures.map((f) => f.name) } };
+      return { ...x.entry, stated_by_author: { ...(cleanDeep(rest, OUTSIDE_LIMITS.shown) as typeof rest), fixture_names: fixtures.map((f) => f.name) } };
     },
     refusal(name: string) {
-      const x = entries.get(lookAlike(String(name)));
+      const x = typeof name === "string" ? entries.get(lookAlike(name)) : undefined; // a caller in plain JavaScript can pass anything
       return x ? new OutsideActionError(x.d.id) : null;
     },
   });

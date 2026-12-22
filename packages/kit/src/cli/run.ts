@@ -47,6 +47,7 @@ export const DOCTOR_STATUS_TIMEOUT_MS = 3_000;
 export const DOCTOR_DRIFT_TIMEOUT_MS = 3_000;
 
 export const HELP = `sato-kit ${KIT_VERSION} — prepare -> execute for onchain agent actions
+
 Usage:
   sato-kit read <action> --input '<json>'      run a read-only action
   sato-kit prepare <action> --input '<json>'   build an intent; nothing is signed
@@ -65,10 +66,10 @@ execute. Without --mode it is trade when SATO_SIGNER is set, else research.
   payments    x402 payments, Solana transfers; with trading, bridges to another address
   identity    ERC-8004 registration
   automation  nothing to run yet
-SATO_MODULES holds every command but stop and resume; --modules can only name fewer. A flag holds only the command
+SATO_MODULES holds every command but stop, resume and outside; --modules can only name fewer. A flag holds only the command
 it is given to: with SATO_MODULES unset, execute without --modules runs any prepared intent.
 Options: --json  --policy <file>  --rpc <url>  --modules <list>  --help  --version
-Config: ./policy.json, ./.sato/, SATO_RPC_URL_<CHAIN>, SATO_SIGNER, SATO_MODULES. Fork network by default.
+Config: ./policy.json, ./.sato/, SATO_RPC_URL_<CHAIN>, SATO_SIGNER, SATO_MODULES, SATO_OUTSIDE_ACTIONS. Fork network by default.
 Exit: 0 ok, 2 refused by policy, 1 error.
 `;
 
@@ -342,8 +343,12 @@ async function cmdDoctor(p: Parsed, io: CliIo): Promise<Out> {
   let status: ReturnType<typeof buildStatus> | null = null;
   // Core actions only: the rows Sato Status checks nightly for this kit.
   const defs = toolDefinitions({ actions, toolsets: "all", modules }).filter((d) => d.kind === "read" || d.kind === "prepare");
+  const outside = await doctorOutside(io);
   try {
-    const loaded = await loadKit(p, io);
+    // Without the outside file, which has a line of its own: a wrong one says nothing about the policy or the network.
+    // Laid over the environment and not a copy of it: a copy would read every setting, a signer's key too.
+    const env = Object.create(io.env, { SATO_OUTSIDE_ACTIONS: { value: undefined } }) as CliIo["env"];
+    const loaded = await loadKit(p, { ...io, env });
     policy = { valid: true, path: loaded.policyPath, source: loaded.policyPath ? "file" : "default" };
     network = loaded.network;
     if (loaded.signer) signer = { configured: true, kind: loaded.signer.kind };
@@ -367,6 +372,7 @@ async function cmdDoctor(p: Parsed, io: CliIo): Promise<Out> {
       policy,
       network,
       signer,
+      ...(outside ? { outside } : {}),
       ...(modules ? { modules } : {}),
       status_url: s.url,
       status_source: s.doc ? "reachable" : "unreachable",
@@ -379,6 +385,26 @@ async function cmdDoctor(p: Parsed, io: CliIo): Promise<Out> {
       drift,
     },
   };
+}
+
+type DoctorOutside = { valid: true; entries: number } | { valid: false; error: string };
+
+/** The file SATO_OUTSIDE_ACTIONS names, or null when it is not set. */
+async function doctorOutside(io: CliIo): Promise<DoctorOutside | null> {
+  const file = io.env.SATO_OUTSIDE_ACTIONS;
+  if (file === undefined) return null;
+  const { outsideFrom } = await import("../config/index.js");
+  return outsideFrom(file, io.cwd).then(
+    (catalog) => ({ valid: true as const, entries: catalog.list().length }),
+    (e: unknown) => ({ valid: false as const, error: doorMessage(e) }),
+  );
+}
+
+function outsideLine(o: DoctorOutside | undefined): string[] {
+  if (!o) return [];
+  return [o.valid
+    ? `outside actions: ${o.entries} described, none of them can run`
+    : `outside actions: INVALID, so read, prepare, execute and mcp do not start until the file is corrected or SATO_OUTSIDE_ACTIONS is unset — ${o.error}`];
 }
 
 /** `note` only when this user cannot look into the folder: a kit it runs counts as stopped, one that another user runs may not be. */
@@ -413,6 +439,7 @@ function human(command: Command, out: Out): string {
       `policy: ${pol.valid ? (pol.path ?? "default (no policy.json)") : `INVALID — ${pol.error}`}`,
       `network: ${r.network ?? "unknown"}`,
       `signer: ${sig.configured ? sig.kind : noSigner}`,
+      ...outsideLine(r.outside as DoctorOutside | undefined),
       `Sato Status: ${r.status_source}${r.status_reason ? ` — ${r.status_reason}` : ""}`,
     ];
     for (const a of r.actions) {

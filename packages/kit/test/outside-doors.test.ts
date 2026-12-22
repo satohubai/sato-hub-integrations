@@ -79,6 +79,20 @@ test("code: an intent prepared earlier for a name that is now outside is refused
   assert.equal((await before.execute({ intent_id })).status, "executed", "the refusal did not use it up");
 });
 
+test("code: a kit that only executes still runs the developer's own action whose name reads like an entry", async () => {
+  const sent: string[] = [];
+  const stores = STORE_KINDS["memory store"]!("");
+  const own = { ...sendAction, descriptor: descriptor("mybot.send", ["sign", "broadcast"]) };
+  const { intent_id } = await kitWith({ actions: [own] as AnyAction[], outside: undefined, ...stores }).prepare("mybot.send", { amount: "1" });
+  const catalog = outsideCatalog(builder({ id: "my_bot.send", author: { id: "my_bot", name: "My Bot" } }));
+  assert.deepEqual(catalog.refused, []);
+  const executor = kitWith({ actions: [], outside: catalog, signer: stubSigner(sent), ...stores });
+  assert.equal((await executor.execute({ intent_id })).status, "executed");
+  assert.equal(sent.length, 1);
+  // Asked for by name, the look-alike is still answered with the entry it reads like.
+  await assert.rejects(executor.prepare("mybot.send", {}), REFUSED);
+});
+
 test("MCP: an outside action is in no tool list and is refused by name, by itself and through actions_describe", async () => {
   for (const mode of ["research", "trade"] as const) {
     await mcp(kitWith({ actions: coreActions() }), mode, async (client) => {
@@ -183,7 +197,7 @@ test("CLI: `outside` names the descriptors it refused, and refuses a wrong use",
   const at = project([outside({ id: "swap.prepare" }), outside({ reviewed: true })]);
   const r = run(["outside", "outside.json"], { at });
   assert.equal(r.code, 0);
-  assert.match(r.out, /No entry\.\ndescriptor 1 was refused:\n(.*\n)*.*reads like "swap\.prepare".*\n(.*\n)*descriptor 2 was refused:\n {2}- reviewed is not a field/);
+  assert.match(r.out, /No entry\.\ndescriptor 1 was refused:\n(.*\n)*.*reads like "swap\.prepare".*\n(.*\n)*descriptor 2 was refused:\n {2}- .*not one of its fields: "reviewed"/);
   for (const [args, why] of [[["outside"], /takes a \.json file/], [["outside", "a.json", "b", "c"], /takes a \.json file/], [["outside", "https://acme.example/a.json"], /is an address/], [["outside", "outside.json", "acme.no"], /no outside entry has exactly the id/]] as const) {
     const bad = run([...args]);
     assert.equal(bad.code, 1);
@@ -206,10 +220,27 @@ test("CLI: read and prepare refuse an outside action with its code, and the MCP 
   assert.match(run(["mcp"], { env, input }).out, /outside_action_not_run/);
 });
 
+test("CLI: one refused descriptor stops read, prepare, execute and the MCP start; stop, resume and outside still work", () => {
+  const at = project([outside(), builder({ signer: "x" })]);
+  const env = { SATO_OUTSIDE_ACTIONS: "outside.json" };
+  // chain.read and a prepared intent have nothing to do with the refused entry.
+  for (const args of [["read", "chain.read", "--input", "{}"], ["prepare", "swap.prepare", "--input", "{}"], ["execute", "--intent", "int_none"], ["mcp"]]) {
+    const r = run(args, { env, at });
+    assert.equal(r.code, 1, args.join(" "));
+    assert.match(r.err, /SATO_OUTSIDE_ACTIONS: descriptor 2: .*"signer"/, args.join(" "));
+    assert.equal(r.out, "", "no protocol message: status is not served either");
+  }
+  const say = (...args: string[]) => { const r = run([...args, "--json"], { env, at }); assert.equal(r.code, 0, r.out + r.err); return JSON.parse(r.out).result; };
+  assert.equal(say("stop").stopped, true);
+  assert.ok(existsSync(join(at.cwd, ".sato/stop.json")));
+  assert.deepEqual([say("resume").stopped, existsSync(join(at.cwd, ".sato/stop.json"))], [false, false]);
+  assert.equal(say("outside", "outside.json").refused.length, 1);
+});
+
 test("SATO_OUTSIDE_ACTIONS: a refused descriptor or an unreadable file stops the start; nothing in the file changes the kit", async () => {
   const cwd = project([outside({ signer: "x" })]).cwd;
   const load = (file: string, at = cwd) => loadKitFromEnv({ cwd: at, env: { SATO_OUTSIDE_ACTIONS: file }, mode: "research" });
-  await assert.rejects(load("outside.json"), (e: Error) => e.name === "KitConfigError" && /descriptor 1: signer is not a field/.test(e.message));
+  await assert.rejects(load("outside.json"), (e: Error) => e.name === "KitConfigError" && /descriptor 1: .*not one of its fields: "signer"/.test(e.message));
   await assert.rejects(load("none.json"), /SATO_OUTSIDE_ACTIONS: .*could not be read/);
   await assert.rejects(load(""), /has no name/);
   const good = project().cwd;

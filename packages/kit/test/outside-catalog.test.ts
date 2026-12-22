@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { OUTSIDE_FILE_MAX_BYTES, OUTSIDE_MAX_ENTRIES, checkFixtures, outsideCatalog, readOutsideFile } from "../src/outside/index.js";
+import { OUTSIDE_FILE_MAX_BYTES, OUTSIDE_LIMITS,OUTSIDE_MAX_ENTRIES, checkFixtures, outsideCatalog, readOutsideFile } from "../src/outside/index.js";
 import { builder, outside } from "./outside-fixtures.js";
 
 const TMP = mkdtempSync(join(tmpdir(), "sato-kit-outside-"));
@@ -35,6 +35,23 @@ test("the author's text is bounded and has no control or direction-changing char
   assert.doesNotMatch(shown, /[\p{Cc}\p{Cf}]|\\u00|\\n|\\r/u);
   assert.doesNotMatch(shown, /b{1001}/);
   assert.equal(c.list()[0]!.title, "Read a pool");
+});
+
+test("one malformed descriptor is refused by itself: the others are still listed, and a name that is not text is no entry", () => {
+  const odd = JSON.parse('{"package":{"toString":1},"version":{"toString":1},"integrity":""}');
+  const c = outsideCatalog([outside(), builder({ dependencies: [odd, odd] })]);
+  assert.deepEqual(c.list().map((x) => x.id), ["acme.pool.read"]);
+  assert.deepEqual(c.refused.map((r) => r.at), [1]);
+  assert.match(c.refused[0]!.reasons.join(), /dependencies\[1\]\.package must be an npm package name; it is a value of type object/);
+  assert.doesNotMatch(c.refused[0]!.reasons.join(), /listed twice/);
+  assert.equal(c.refusal(odd.package), null);
+  assert.equal(c.describe(odd.package), null);
+});
+
+test("describe() shows every property name of a schema as it was written", () => {
+  const properties = { "two words": { type: "string" }, ["n".repeat(OUTSIDE_LIMITS.shown)]: { type: "string" }, "": { type: "string" } };
+  const c = outsideCatalog(outside({ input_schema: { type: "object", properties } }));
+  assert.deepEqual(c.describe("acme.pool.read")!.stated_by_author.input_schema.properties, properties);
 });
 
 test("a second entry whose id reads like the first is left out and named, whatever its version", () => {

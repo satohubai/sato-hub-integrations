@@ -635,8 +635,11 @@ export function createKit(opts: KitOptions): Kit {
           }
           throw new Error(`intent ${id} expired at ${record.intent.expires_at}; prepare a new intent${b.request ? " under a new request_id" : ""}`);
         }
-        const outside = gate?.executeRefusal(record.intent.action, b.params) ?? opts.outside?.refusal(record.intent.action); // both are bound by the HMAC
+        const outside = gate?.executeRefusal(record.intent.action, b.params); // both are bound by the HMAC
         if (outside) throw outside;
+        // By the exact id: nobody typed this name, and an action that only reads like an entry is the developer's own.
+        const described = opts.outside?.refusal(record.intent.action);
+        if (described?.action === record.intent.action) throw described;
         const signer = assertExecutable(record, b);
         const now = judge(b.unsigned, b.facts, b.simulation, null, await usdSpentToday(), b.ttl_s);
         if (!now.ok) {

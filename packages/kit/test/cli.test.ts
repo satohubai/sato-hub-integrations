@@ -10,6 +10,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { outside } from "./outside-fixtures.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url)); // .test-build/test
 const MAIN = resolve(HERE, "../src/cli/main.js");
@@ -99,7 +100,10 @@ test("--help exits 0 in under 10 s, and is short", () => {
   assert.ok(r.ms < 10_000, `cold start took ${r.ms} ms`);
   assert.match(r.stdout, /sato-kit read <action>/);
   assert.match(r.stdout, /execute --intent <intent_id>/);
-  assert.ok(r.stdout.split("\n").length <= 25, "help stays short");
+  assert.ok(r.stdout.split("\n").length <= 26, "help stays short");
+  assert.match(r.stdout, /agent actions\n\nUsage:\n/);
+  assert.match(r.stdout, /SATO_MODULES holds every command but stop, resume and outside;/);
+  assert.match(r.stdout, /^Config: .*SATO_OUTSIDE_ACTIONS/m);
   assert.doesNotMatch(r.stdout, /\b(safe|secure|guaranteed|best)\b/i);
 });
 
@@ -229,6 +233,29 @@ test("doctor: an invalid policy.json is reported, not replaced by the default", 
   assert.equal(d.policy.valid, false);
   assert.match(d.policy.error, /not valid JSON/);
   assert.equal(d.network, null);
+});
+
+test("doctor: a wrong file of outside actions has a line of its own, and the policy and network are still reported", () => {
+  const cwd = mkdtempSync(join(TMP, "outside-"));
+  const write = (d: unknown) => writeFileSync(join(cwd, "outside.json"), JSON.stringify(d));
+  const env = { SATO_OUTSIDE_ACTIONS: "outside.json" };
+  write([outside(), outside({ id: "acme.other", signer: "x" })]);
+  const r = run(["doctor", "--json"], { cwd, env });
+  assert.equal(r.code, 0, r.stderr);
+  const d = json(r.stdout).result;
+  assert.deepEqual([d.policy.valid, d.network, d.outside.valid], [true, "fork", false]);
+  assert.match(d.outside.error, /SATO_OUTSIDE_ACTIONS: descriptor 2: .*"signer"/);
+  const human = run(["doctor"], { cwd, env }).stdout;
+  assert.match(human, /^policy: default/m);
+  assert.match(human, /^network: fork$/m);
+  assert.match(human, /^outside actions: INVALID, so read, prepare, execute and mcp do not start until .* — SATO_OUTSIDE_ACTIONS: descriptor 2/m);
+  // The other way round too.
+  write(outside());
+  writeFileSync(join(cwd, "policy.json"), "{ not json");
+  const other = json(run(["doctor", "--json"], { cwd, env }).stdout).result;
+  assert.deepEqual([other.policy.valid, other.outside], [false, { valid: true, entries: 1 }]);
+  assert.match(run(["doctor"], { cwd, env }).stdout, /^outside actions: 1 described, none of them can run$/m);
+  assert.equal("outside" in json(run(["doctor", "--json"], { cwd }).stdout).result, false, "nothing is said when the variable is not set");
 });
 
 function generatedRepo(): string {

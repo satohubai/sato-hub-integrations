@@ -11,12 +11,7 @@ import { types } from "node:util";
  * and paragraph separators, and the blank braille cell.
  */
 const HIDDEN = "[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Co}\\p{Cn}\\p{Zl}\\p{Zp}\\p{Default_Ignorable_Code_Point}\\u2800]";
-const HIDDEN_RE = new RegExp(HIDDEN, "u");
 const HIDDEN_RUNS_RE = new RegExp(`(?:${HIDDEN}|\\s)+`, "gu");
-
-export function hasHidden(s: string): boolean {
-  return HIDDEN_RE.test(s);
-}
 
 /** `s` with the hidden characters taken out and nothing in their place: what a word split by them would read as. */
 export function withoutHidden(s: string): string {
@@ -53,7 +48,12 @@ export const PLAIN_MAX_CHARS = 262_144;
 
 export type Plain = { ok: true; value: unknown } | { ok: false; reason: string };
 
-class NotPlain extends Error {}
+/** `at` is made of property names from outside, so it is quoted, cut and put after the reason. */
+class NotPlain extends Error {
+  constructor(reason: string, at?: string) {
+    super(at === undefined ? reason : `${reason}: ${quoted(at, 80)}`);
+  }
+}
 
 /** A frozen copy that holds only what JSON can, or the reason there is none. */
 export function plainCopy(value: unknown): Plain {
@@ -61,41 +61,41 @@ export function plainCopy(value: unknown): Plain {
   let chars = 0;
   const text = (s: string, at: string) => {
     chars += s.length;
-    if (chars > PLAIN_MAX_CHARS) throw new NotPlain(`${at}: more than ${PLAIN_MAX_CHARS} characters of text in all`);
+    if (chars > PLAIN_MAX_CHARS) throw new NotPlain(`more than ${PLAIN_MAX_CHARS} characters of text in all`, at);
     return s;
   };
   const copy = (v: unknown, at: string, depth: number): unknown => {
     if (++values > PLAIN_MAX_VALUES) throw new NotPlain(`more than ${PLAIN_MAX_VALUES} values in all`);
-    if (depth > PLAIN_MAX_DEPTH) throw new NotPlain(`${at}: nested more than ${PLAIN_MAX_DEPTH} levels deep`);
+    if (depth > PLAIN_MAX_DEPTH) throw new NotPlain(`nested more than ${PLAIN_MAX_DEPTH} levels deep`, at);
     if (v === null || typeof v === "boolean") return v;
     if (typeof v === "string") return text(v, at);
     if (typeof v === "number") {
-      if (!Number.isFinite(v)) throw new NotPlain(`${at}: not a finite number`);
+      if (!Number.isFinite(v)) throw new NotPlain("not a finite number", at);
       return v;
     }
-    if (typeof v !== "object") throw new NotPlain(`${at}: ${typeof v} is not plain data`);
+    if (typeof v !== "object") throw new NotPlain(`${typeof v} is not plain data`, at);
     // Before anything is asked of the object: every question to a proxy runs its code.
-    if (types.isProxy(v)) throw new NotPlain(`${at}: a proxy is not plain data`);
+    if (types.isProxy(v)) throw new NotPlain("a proxy is not plain data", at);
     const own = (key: string | number, where: string): unknown => {
       const d = Object.getOwnPropertyDescriptor(v, key);
-      if (!d) throw new NotPlain(`${where}: missing from its list`);
-      if (!("value" in d) || !d.enumerable) throw new NotPlain(`${where}: a computed or hidden property is not plain data`);
+      if (!d) throw new NotPlain("missing from its list", where);
+      if (!("value" in d) || !d.enumerable) throw new NotPlain("a computed or hidden property is not plain data", where);
       return d.value;
     };
     const proto: unknown = Object.getPrototypeOf(v);
     if (Array.isArray(v)) {
-      if (proto !== Array.prototype) throw new NotPlain(`${at}: not a plain list`);
+      if (proto !== Array.prototype) throw new NotPlain("not a plain list", at);
       const out: unknown[] = [];
       for (let i = 0; i < v.length; i++) out.push(copy(own(i, `${at}[${i}]`), `${at}[${i}]`, depth + 1));
-      if (Reflect.ownKeys(v).length !== v.length + 1) throw new NotPlain(`${at}: a list with properties of its own is not plain data`);
+      if (Reflect.ownKeys(v).length !== v.length + 1) throw new NotPlain("a list with properties of its own is not plain data", at);
       return Object.freeze(out);
     }
-    if (proto !== Object.prototype && proto !== null) throw new NotPlain(`${at}: not a plain object`);
+    if (proto !== Object.prototype && proto !== null) throw new NotPlain("not a plain object", at);
     const entries: [string, unknown][] = [];
     for (const key of Reflect.ownKeys(v)) {
-      if (typeof key !== "string") throw new NotPlain(`${at}: a symbol key is not plain data`);
+      if (typeof key !== "string") throw new NotPlain("a symbol key is not plain data", at);
       const where = `${at}.${cleanText(key, 40)}`;
-      if (key === "__proto__") throw new NotPlain(`${where}: this property name is not accepted`);
+      if (key === "__proto__") throw new NotPlain("this property name is not accepted", where);
       entries.push([text(key, where), copy(own(key, where), where, depth + 1)]);
     }
     return Object.freeze(Object.fromEntries(entries));

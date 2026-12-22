@@ -128,6 +128,7 @@ function ok(header: string, structured: Record<string, unknown>): CallToolResult
  * `intent_id`, `receipt` and any hash or signature. A call that needs a module
  * this server was not started with has `code` "module_not_enabled" and `module`.
  * One refused by the owner's stop has `code` "kit_stopped". No tool here ends a stop.
+ * One that names an outside action has `code` "outside_action_not_run", `action` and `next`.
  */
 export const ERROR_META_KEY = "ai.satohub/error";
 

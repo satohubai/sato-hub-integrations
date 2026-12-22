@@ -19,7 +19,7 @@ import { EXACT_VERSION_RE, SEMVER_RE, canonicalJson, isOdaId, lintDescription, l
 import type { JsonSchemaObject, Validation } from "../spec/index.js";
 import { GRANT_MODULES, KIT_MODULES } from "../modules.js";
 import type { KitModule } from "../modules.js";
-import { cleanText, hasHidden, plainCopy, quoted, withoutHidden } from "./plain.js";
+import { cleanText, plainCopy, quoted, withoutHidden } from "./plain.js";
 import { asLatin, lookAlike, ownFamilyLike, ownNameLike, readsAsSato } from "./names.js";
 
 export const OUTSIDE_SCHEMA_ID = "sato.outside-action/v1" as const;
@@ -84,6 +84,8 @@ export type OutsideDescriptor = {
 export const OUTSIDE_LIMITS = Object.freeze({
   author_id: 20, author_name: 80, title: 120, description: 1000, package: 214, entry: 200, repository: 300,
   dependencies: 200, network: 20, fixtures: 20, schema_chars: 8_000, descriptor_chars: 131_072, reasons: 20,
+  /** The longest text or property name describe() shows whole. */
+  shown: 1000,
 });
 
 const AUTHOR_ID = "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$";
@@ -109,7 +111,9 @@ const RE = Object.fromEntries(
 const LOCAL_HOST_RE = /(?:^|\.)(?:localhost|local|localdomain|internal|intranet|lan|home|corp|private|arpa|test|invalid|onion)$/;
 
 /** Words by which a descriptor would say what only this package's own list can. */
-const REVIEW_CLAIM_RE = /\b(?:reviewed|verified|audited|approved|certified|endorsed|official(?:ly)?|trusted|trustworthy|vetted)\b/i;
+const REVIEW_CLAIMS = ["reviewed", "verified", "audited", "approved", "certified", "endorsed", "official", "officially", "trusted", "trustworthy", "vetted"];
+const REVIEW_CLAIM_RE = new RegExp(`\\b(?:${REVIEW_CLAIMS.join("|")})\\b`, "i");
+const REVIEW_CLAIMS_LIKE = new Map(REVIEW_CLAIMS.map((w) => [lookAlike(w), w]));
 
 const closed = (properties: Record<string, unknown>, optional: string[] = []) =>
   ({ type: "object", properties, required: Object.keys(properties).filter((k) => !optional.includes(k)), additionalProperties: false });
@@ -177,7 +181,7 @@ export function validateOutsideAction(input: unknown, also: readonly string[] = 
   network(d.network, e);
   schemas(d, e);
   fixtures(d.fixtures, e);
-  hiddenKeys(d, "", e);
+  changedKeys(d, "", e);
   if (canonicalJson(d).length > OUTSIDE_LIMITS.descriptor_chars) e.push(`the descriptor is longer than ${OUTSIDE_LIMITS.descriptor_chars} characters`);
 
   if (e.length === 0) return { ok: true, value: d as unknown as OutsideDescriptor };
@@ -190,23 +194,47 @@ function fields(o: Obj, keys: readonly string[], where: string, e: string[]): vo
   const at = where ? `${where}.` : "";
   for (const k of keys) if (!Object.hasOwn(o, k)) e.push(`${at}${k} is required`);
   for (const k of Object.keys(o)) {
-    if (!keys.includes(k)) e.push(`${at}${cleanText(k, 40)} is not a field of a descriptor. A descriptor only states what its action needs: it cannot turn on a module, raise a limit, name a signer, change the policy or mark itself reviewed`);
+    if (!keys.includes(k)) e.push(misplaced("a descriptor only states what its action needs: it cannot turn on a module, raise a limit, name a signer, change the policy or mark itself reviewed. This is not one of its fields", `${at}${k}`));
   }
 }
+
+/** A reason about a place whose name the author chose: the kit's words first, so that a long name cannot push them out. */
+const misplaced = (reason: string, place: string): string => `${reason}: ${quoted(place, 80)}`;
 
 function words(v: unknown, field: string, max: number, e: string[]): void {
   if (typeof v !== "string" || !cleanText(v, max) || v.length > max) {
     e.push(`${field} must be 1 to ${max} characters that can be seen`);
     return;
   }
-  const seen = cleanText(v, max).normalize("NFKC");
-  for (const issue of lintDescription(seen, field)) e.push(`${field}: ${issue.message}`);
-  noReviewClaim(v, field, e);
+  const issues = lintDescription(cleanText(v, max).normalize("NFKC"), field);
+  // Only the claims in the other readings: counts and prices are told apart by their capitals and spaces.
+  for (const text of readings(v, max)) issues.push(...lintDescription(text, field).filter((i) => i.rule === "description_claim"));
+  e.push(...new Set(issues.map((i) => `${field}: ${i.message}`)));
+  noReviewClaim(v, field, max, e);
 }
 
-function noReviewClaim(text: string, field: string, e: string[]): void {
-  const claim = REVIEW_CLAIM_RE.exec(asLatin(withoutHidden(text)));
-  if (claim) e.push(`${field} says ${quoted(claim[0])}: whether an entry was reviewed comes only from the list inside this package, never from its own text`);
+/**
+ * What a text can be read as, with look-alike letters folded: as it is shown,
+ * where a hidden character is a space; with those characters taken out, which
+ * joins a word they split; and with them taken out but white space kept.
+ */
+const readings = (text: string, max: number): string[] =>
+  [cleanText(text, max), withoutHidden(text), withoutHidden(text.replace(/\s+/g, " "))].map(asLatin);
+
+function noReviewClaim(text: string, field: string, max: number, e: string[]): void {
+  for (const reading of readings(text, max)) {
+    const claim = REVIEW_CLAIM_RE.exec(reading);
+    if (claim) { e.push(reviewClaim(field, claim[0])); return; }
+  }
+}
+
+const reviewClaim = (field: string, word: string): string =>
+  `${field} says ${quoted(word)}: whether an entry was reviewed comes only from the list inside this package, never from its own text`;
+
+/** The same for a name: each part between dots, whole and split at its underscores. */
+function noReviewClaimInName(name: string, field: string, e: string[]): void {
+  const claim = name.split(".").flatMap((part) => [part, ...part.split("_")]).map((part) => REVIEW_CLAIMS_LIKE.get(lookAlike(part))).find(Boolean);
+  if (claim) e.push(reviewClaim(field, claim));
 }
 
 function naming(d: Obj, also: readonly string[], e: string[]): void {
@@ -221,11 +249,12 @@ function naming(d: Obj, also: readonly string[], e: string[]): void {
       author = a.id;
       const like = ownFamilyLike(a.id);
       if (like) e.push(`author.id ${quoted(a.id)} reads like ${JSON.stringify(like)}, a name this package uses itself`);
+      else noReviewClaimInName(a.id, "author.id", e);
     }
     if (typeof a.name !== "string" || !cleanText(a.name, 1) || a.name.length > OUTSIDE_LIMITS.author_name) e.push(`author.name must be 1 to ${OUTSIDE_LIMITS.author_name} characters that can be seen`);
     else {
       if (readsAsSato(a.name)) e.push("author.name reads like the name of this package's own publisher");
-      noReviewClaim(a.name, "author.name", e);
+      noReviewClaim(a.name, "author.name", OUTSIDE_LIMITS.author_name, e);
     }
   }
 
@@ -242,6 +271,8 @@ function naming(d: Obj, also: readonly string[], e: string[]): void {
     e.push("id must be at most 40 characters");
   }
   if (author !== null && !id.startsWith(`${author}.`)) e.push(`id must start with author.id and a dot, ${JSON.stringify(`${author}.`)}; it is ${quoted(id)}`);
+  // The author's part of the id was looked at above.
+  noReviewClaimInName(author !== null && id.startsWith(`${author}.`) ? id.slice(author.length + 1) : id, "id", e);
   const taken = also.find((n) => lookAlike(n) === lookAlike(id));
   if (taken !== undefined && !like) e.push(`id ${quoted(id)} reads like ${quoted(taken)}, an action this kit was already given`);
 }
@@ -285,7 +316,9 @@ function dependencies(list: unknown, e: string[]): void {
     fields(x, ["package", "version", "integrity"], where, e);
     pinned(x, where, e);
     integrity(x, where, e);
-    const key = `${String(x.package)}@${String(x.version)}`;
+    // Refused above when either is not text. Making text of it here could throw.
+    if (typeof x.package !== "string" || typeof x.version !== "string") return;
+    const key = `${x.package}@${x.version}`;
     if (seen.has(key)) e.push(`${where}: ${quoted(key)} is listed twice`);
     seen.add(key);
   });
@@ -299,7 +332,7 @@ function behaviour(d: Obj, e: string[]): void {
   if (!Array.isArray(effects) || effects.length === 0) e.push(`effects must name at least one of ${OUTSIDE_EFFECTS.join(", ")}`);
   else {
     const unknown = effects.filter((x) => !has(OUTSIDE_EFFECTS, x));
-    if (unknown.length) e.push(`effects: ${unknown.slice(0, 5).map((x) => quoted(x)).join(", ")} is not allowed. An outside action may state ${OUTSIDE_EFFECTS.join(", ")}; signing, sending and paying are never outside code's to do`);
+    if (unknown.length) e.push(`effects: an outside action may state only ${OUTSIDE_EFFECTS.join(", ")}; signing, sending and paying are never outside code's to do. Not allowed: ${unknown.slice(0, 5).map((x) => quoted(x)).join(", ")}`);
     if (new Set(effects).size !== effects.length) e.push("effects names one twice");
     if (kind === "read" && effects.includes("build_unsigned")) e.push('kind is read, so effects cannot have "build_unsigned"');
     if (kind === "unsigned_builder" && !effects.includes("build_unsigned")) e.push('kind is unsigned_builder, so effects must have "build_unsigned"');
@@ -328,9 +361,19 @@ function schemas(d: Obj, e: string[]): void {
   for (const field of ["input_schema", "output_schema"] as const) {
     const s = d[field];
     if (!isObj(s)) { e.push(`${field} must be an object`); continue; }
-    if (canonicalJson(s).length > OUTSIDE_LIMITS.schema_chars) e.push(`${field} is longer than ${OUTSIDE_LIMITS.schema_chars} characters`);
-    for (const issue of lintPortableSchema(s, field)) e.push(`${issue.path}: ${issue.message}`);
+    if (canonicalJson(s).length > OUTSIDE_LIMITS.schema_chars) { e.push(`${field} is longer than ${OUTSIDE_LIMITS.schema_chars} characters`); continue; }
+    for (const issue of lintPortableSchema(s, field)) e.push(misplaced(withoutName(issue), issue.path));
   }
+}
+
+/** The lint's message without the property name some of them start with: the author chose it, at any length, and the place names it. */
+function withoutName({ path, message }: { path: string; message: string }): string {
+  const at = ".properties.";
+  for (let i = path.indexOf(at); i >= 0; i = path.indexOf(at, i + 1)) {
+    const name = path.slice(i + at.length);
+    if (message.startsWith(`${name} `)) return `a property of this name${message.slice(name.length)}`;
+  }
+  return message;
 }
 
 function fixtures(list: unknown, e: string[]): void {
@@ -349,14 +392,20 @@ function fixtures(list: unknown, e: string[]): void {
   });
 }
 
-/** Text is cleaned where it is shown. A property name is refused instead: cleaned, two different ones could become the same. */
-function hiddenKeys(v: unknown, at: string, e: string[]): void {
-  if (Array.isArray(v)) v.forEach((x, i) => hiddenKeys(x, `${at}[${i}]`, e));
+/**
+ * Text is cleaned where it is shown. A property name that cleaning would change
+ * is refused instead, so describe() shows every name as it was written and two
+ * different ones never become the same.
+ */
+function changedKeys(v: unknown, at: string, e: string[]): void {
+  if (Array.isArray(v)) v.forEach((x, i) => changedKeys(x, `${at}[${i}]`, e));
   else if (isObj(v)) {
     for (const [k, x] of Object.entries(v)) {
       const where = at ? `${at}.${cleanText(k, 40)}` : cleanText(k, 40);
-      if (hasHidden(k)) e.push(`${where}: a property name has a character that cannot be seen`);
-      hiddenKeys(x, where, e);
+      if (cleanText(k, OUTSIDE_LIMITS.shown) !== k) {
+        e.push(misplaced(`a property name may have no character that cannot be seen, no white space but one space between words, and at most ${OUTSIDE_LIMITS.shown} characters`, where));
+      }
+      changedKeys(x, where, e);
     }
   }
 }

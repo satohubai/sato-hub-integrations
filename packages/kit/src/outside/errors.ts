@@ -19,7 +19,7 @@ export type OutsideErrorDetails = { code: "outside_action_not_run"; action: stri
 /** { code, action, next } of that refusal, for a door that reports codes; null for any other error. By shape: a host can hold two copies of this package. */
 export function outsideErrorDetails(e: unknown): OutsideErrorDetails | null {
   const x = e as { name?: unknown; code?: unknown; action?: unknown } | null | undefined;
-  return x?.name === "OutsideActionError" && x.code === "outside_action_not_run" ? { code: x.code, action: String(x.action), next: OUTSIDE_NEXT_STEP } : null;
+  return x?.name === "OutsideActionError" && x.code === "outside_action_not_run" && typeof x.action === "string" ? { code: x.code, action: x.action, next: OUTSIDE_NEXT_STEP } : null;
 }
 
 /** Throws when an action a kit was given is an outside entry, or reads like one of `outside`: a kit runs what it is given. */

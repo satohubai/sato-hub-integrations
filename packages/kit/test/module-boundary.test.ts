@@ -579,7 +579,7 @@ test("CLI: stopped under SATO_MODULES, each refusal has its own code; stop and r
   const help = cli(cwd, ["--help"]).stdout;
   assert.match(help, /sato-kit stop \| resume /);
   assert.match(help, /--modules <list> holds the command to these/);
-  assert.match(help, /SATO_MODULES holds every command but stop and resume/);
+  assert.match(help, /SATO_MODULES holds every command but stop, resume and outside;/);
 }));
 
 // ── A signer whose account is not known, without the payments module ────────

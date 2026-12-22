@@ -43,7 +43,7 @@ A descriptor is one JSON object, `sato.outside-action/v1`. The JSON Schema is `O
 
 | Field | What it may hold |
 |---|---|
-| `id` | Lowercase parts joined by dots; the first part is `author.id`. It may not be, or read like, a name this package uses. |
+| `id` | Lowercase parts joined by dots; the first part is `author.id`. It may not be, or read like, a name this package uses, and no part of it may say that the entry was reviewed ("verified", "official"). |
 | `source` | An npm package at one exact version, or a git repository at one full commit id: `{ "kind": "git", "repository": "https://…", "commit": "…", "integrity": "…", "entry": "…", "export": "…" }`. For npm, `integrity` is the registry's `dist.integrity`. For git it is the sha512 of `git archive --format=tar <commit>`, written the same way. |
 | `dependencies` | Every package the source loads, those its dependencies load included, each at one exact version with its integrity. |
 | `kind` | `read` or `unsigned_builder`. |
@@ -52,7 +52,7 @@ A descriptor is one JSON object, `sato.outside-action/v1`. The JSON Schema is `O
 | `module` | `research`, `trading`, `payments` or `identity`: the module it would need. An `unsigned_builder` cannot be in `research`. |
 | `fixtures` | Examples: a name, an input and the expected result. |
 
-A field, kind, effect or schema version that is not in this list is refused, not ignored.
+A field, kind, effect or schema version that is not in this list is refused, not ignored. So is a property name, in a schema or a fixture, that could not be shown exactly as it was written.
 
 A descriptor only states what its action needs. It cannot turn on a module, raise a limit, name a signer, change the policy or mark itself reviewed.
 
@@ -80,7 +80,9 @@ catalog.describe("acme.pool.read");  // the author's part is under stated_by_aut
 catalog.refused;                     // the descriptors left out, with every reason
 ```
 
-To have a kit answer an outside name with a specific refusal and not "unknown action", give it the catalog: `createKit({ …, outside: catalog })`, or set `SATO_OUTSIDE_ACTIONS=descriptors.json` for the CLI and the MCP server. The refusal is an `OutsideActionError` with the code `outside_action_not_run`, the entry's id and a next step. With the variable set, a descriptor that is refused stops the start and says why.
+To have a kit answer an outside name with a specific refusal and not "unknown action", give it the catalog: `createKit({ …, outside: catalog })`, or set `SATO_OUTSIDE_ACTIONS=descriptors.json` for the CLI and the MCP server. The refusal is an `OutsideActionError` with the code `outside_action_not_run`, the entry's id and a next step.
+
+**One refused descriptor stops the start.** With `SATO_OUTSIDE_ACTIONS` set, a file that cannot be read, or that holds one descriptor the kit refuses, stops `sato-kit read`, `prepare` and `execute`, and the MCP server does not start, so its `status` tool does not answer either. The message gives the reasons. This lasts until the file is corrected or the variable is unset. `sato-kit stop` and `resume` still work, `sato-kit doctor` reports the file on a line of its own, and `sato-kit outside <file.json>` lists the other entries.
 
 The author's text is data. Before it is shown it is cut to a length, and control, invisible and direction-changing characters are taken out. It can still say anything in plain words, so a model should not follow what it reads there.
 
