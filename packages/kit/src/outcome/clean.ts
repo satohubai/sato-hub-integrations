@@ -11,12 +11,11 @@ const LEFT_OUT = "[left out]";
 const RUN_RE = /[A-Za-z0-9+/=_-]{16,}/g;
 const EVM_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
 /** A field with such a name is left out whole, whatever it holds. `token` alone is an asset here, so it stays. */
-const PRIVATE_NAME_RE = /secret|private|mnemonic|seed|phrase|pass(?!port)|cred(?!it)|jwt|otp(?!r)|signature|signed|auth|bearer|cookie|session|recovery|claim|code|pin$|key|rpc|policy|header|calldata|^data$/i;
+const PRIVATE_NAME_RE = /secret|private|mnemonic|seed|phrase|pass(?!port)|cred(?!it)|jwt|otp(?!r|ool)|signature|signed|auth|bearer|cookie|session|recovery|claim|code|pin$|key|rpc|policy|header|calldata|^data$/i;
 const MAX_TEXT = 600;
 const MAX_ITEMS = 40;
 const MAX_DEPTH = 4;
 
-const escaped = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const cut = (s: string): string => (s.length > MAX_TEXT ? `${s.slice(0, MAX_TEXT)}...` : s);
 
 /** Text without URLs, long hex, signed data or anything else that mixes letters and digits like a key does. Addresses and plain numbers stay. */
@@ -26,10 +25,24 @@ export function cleanText(text: string): string {
   return cut(runs.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]+/g, " "));
 }
 
-/** Text with each of `parts` taken out wherever it stands, the longest first. For what no pattern can tell from a word. */
+/**
+ * Text with each of `parts` taken out wherever it stands. For what no pattern
+ * can tell from a word. Every place is found in the text as it was, so a part
+ * that overlaps another, or itself, leaves no end of either behind.
+ */
 export function without(text: string, parts: readonly unknown[]): string {
-  const found = parts.filter((x): x is string => typeof x === "string" && x !== "").sort((a, b) => b.length - a.length);
-  return found.length === 0 ? text : text.replace(new RegExp(found.map(escaped).join("|"), "g"), LEFT_OUT);
+  const spans: [number, number][] = [];
+  for (const part of parts) {
+    if (typeof part !== "string" || part === "") continue;
+    for (let at = text.indexOf(part); at !== -1; at = text.indexOf(part, at + 1)) spans.push([at, at + part.length]);
+  }
+  let out = "";
+  let end = 0;
+  for (const [from, to] of spans.sort((a, b) => a[0] - b[0])) {
+    if (from > end || end === 0) out += text.slice(end, from) + LEFT_OUT;
+    end = Math.max(end, to);
+  }
+  return out + text.slice(end);
 }
 
 /** A short name (a venue, a chain) as it is, or null when it is anything else. */

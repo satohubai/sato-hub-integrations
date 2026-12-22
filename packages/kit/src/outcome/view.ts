@@ -182,7 +182,7 @@ export function outcomeOf(p: OutcomeParts): ActionOutcome {
     // Used with no transaction found: a cancellation by the paying account looks the same, so it proves no payment.
     const usedOnly = payment.settled === "yes" && payment.chain.settled_tx === null;
     signed = by(payment.signed, step?.returned_at ?? null, "The signer returned an authorization, and it was checked.", "Nothing was signed.",
-      payment.valid_before === null ? "No authorization is on record, and nothing says whether one was signed." : "An authorization was made for the signer, and nothing says whether it was signed.");
+      payment.valid_before === null ? "No authorization is on record." : "An authorization was made for the signer, and nothing says whether it was signed.");
     sent = by(payment.sent, step?.sending_at ?? null, "The seller answered the paid request.", "The execute that made the authorization says that it did not send it.", "Nothing proves whether the paid request reached the seller.");
     confirmed = usedOnly
       ? unknown("The chain shows this authorization as used, and no transaction was checked. A cancellation by the paying account would look the same.")

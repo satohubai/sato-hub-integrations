@@ -504,7 +504,8 @@ up. It reads files only. It signs nothing, writes nothing and asks no chain, sel
   `from: "seller"` is a claim that nobody checked.
 - **What it leaves out:** signatures of typed data, authorizations, URLs with a path, the resource an x402
   seller names, and the limits in your policy. A Solana transaction's id is its first signature and is public,
-  so it is shown. `[left out]` marks what was taken out, and lists longer than 40.
+  so it is shown. `[left out]` or `[... removed]` marks what was taken out. A list stops after 40 items, and
+  `[left out]` stands for the rest.
 - **Keys are removed by pattern,** by the name of a field and by long runs that mix letters and digits. What can
   still get through: a very short key, a key of only letters or only digits, a key inside a host name, a base58
   seed that looks like a public key, and a secret made of plain words. Read a record before you publish it.

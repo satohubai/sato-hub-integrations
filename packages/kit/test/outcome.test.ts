@@ -16,7 +16,7 @@ import { loadOrCreateIntentSecret, fileIntentStore } from "../src/intent/index.j
 import { fileStop, setStop } from "../src/intent/stop-file.js";
 import { createKit } from "../src/kit.js";
 import { createReadOnlyKit } from "../src/read-only-kit.js";
-import { cleanTerms } from "../src/outcome/clean.js";
+import { cleanTerms, without } from "../src/outcome/clean.js";
 import { fileReceiptLog, sealReceipt } from "../src/receipts/index.js";
 import { ApprovalRefusedError } from "../src/signers/index.js";
 import type { SatoPolicy } from "../src/spec/index.js";
@@ -338,7 +338,7 @@ test("outcome: what is over a limit or has a private name is marked, never dropp
   for (const name of ["pass", "db_pass", "userPassword", "cred", "aws_creds", "jwt", "otp", "otp_value"]) {
     assert.deepEqual(cleanTerms({ [name]: "abc" }), { [name]: "[left out]" }, name);
   }
-  for (const name of ["passport_id", "credit", "hotPrice", "token", "amount"]) assert.deepEqual(cleanTerms({ [name]: "abc" }), { [name]: "abc" }, name);
+  for (const name of ["passport_id", "credit", "hotPrice", "spotPool", "token", "amount"]) assert.deepEqual(cleanTerms({ [name]: "abc" }), { [name]: "abc" }, name);
 });
 
 test("outcome: an intent file edited after it was made is not shown", async () => {
@@ -562,6 +562,34 @@ test("outcome: a paid path does not come out through a seller's bare name for it
     assert.equal(out.asked!.seller, w.seller.url);
     if (resource.length > 1) assert.match(out.asked!.summary!, /^Pay 60000000 base units of 0x\w{40} on eip155:84532 to 0x\w{40} for \[left out\] \(x402 v2/);
   }
+});
+
+test("outcome: a resource made to overlap the paid URL in the summary leaves no part of either", async (t) => {
+  const w = await world(t);
+  const kit = kitOn(w);
+  const path = "/private/room";
+  const url = w.seller.url + path;
+  const tail = "Q.";
+  for (const [resource, left] of [
+    [`to ${url.slice(0, 9)}`, "The request goes [left out], which"], // into the start of the URL
+    [`goes to ${url.slice(0, -4)}`, "The request [left out], which"],
+    ["room, which names", "goes to [left out] the resource"], // out of its end
+    ["/room, which names the resource above.", `goes to [left out]`],
+    ["e", null], // many places, some inside the URL
+    [`${url}/room`, null], // the URL is inside it
+    [url, null], // the other summary text, which names it once
+  ] as const) {
+    w.seller.doc = { resource: { url: resource, description: "d", mimeType: "application/json" } };
+    const { intent_id } = await kit.prepare("x402.prepare", paidInput(w, path));
+    const { summary } = (await kit.outcome(intent_id)).asked!;
+    if (left) assert.ok(summary!.includes(left), `${resource}: ${summary}`);
+    for (const v of ["private", "room", w.seller.url.slice(8)]) assert.ok(!summary!.includes(v), `${resource}: ${summary}`);
+  }
+  // In plain words, so that no later pattern hides a piece.
+  assert.equal(without(`goes to abcabcab, which${tail}`, ["abcab", "to abc", "b, wh"]), `goes [left out]ich${tail}`);
+  assert.equal(without("aaaa b", ["aaa"]), "[left out] b");
+  assert.equal(without("ab", ["b", "a", "", null]), "[left out]");
+  assert.equal(without("a b", ["x"]), "a b");
 });
 
 test("outcome: research mode, modules without a grant and unknown ids are refused", async () => {
