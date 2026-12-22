@@ -139,6 +139,20 @@ function refusal(rule: Refusal["rule"], limit: string, observed: string, message
   return { rule, limit, observed, message };
 }
 
+/**
+ * One entry of the evaluator's list, read once into a plain copy whose four
+ * fields are text. An entry that names no rule still counts as a refusal.
+ */
+function readRefusal(entry: unknown): Refusal {
+  const { rule, limit, observed, message } = (entry ?? {}) as Record<string, unknown>;
+  if (typeof entry !== "object" || typeof rule !== "string") {
+    return refusal("unknown_verdict", "allowed", "a refusal that names no rule",
+      "The policy check listed a refusal that names no rule. The policy's unknown_verdict setting does not change that.");
+  }
+  const text = (v: unknown) => (typeof v === "string" ? v : v === undefined || v === null ? "not given" : String(v));
+  return { ...entry, ...refusal(rule as Refusal["rule"], text(limit), text(observed), text(message)) };
+}
+
 export function createKit(opts: KitOptions): Kit {
   const secret = opts.secret ?? opts.intentSecret ?? randomIntentSecret();
   const store = opts.intents ?? opts.intentStore ?? memoryIntentStore();
@@ -363,18 +377,22 @@ export function createKit(opts: KitOptions): Kit {
   ): { ok: boolean; refusals: Refusal[] } {
     // evm_tx and solana_tx move funds when sent, so both must simulate and succeed.
     const mustSimulate = unsigned.kind === "evm_tx" || unsigned.kind === "solana_tx";
-    // A copy: the evaluator can be the caller's own, and the rules below read the facts and the simulation again.
-    const verdict = evaluate(policy, structuredClone({ ...facts, usd_spent_today, simulation, ttl_s }));
+    // Copies: the evaluator can be the caller's own, and the rules below read the policy, the facts and the simulation again.
+    const answer = evaluate(structuredClone(policy), structuredClone({ ...facts, usd_spent_today, simulation, ttl_s }));
+    // The answer is read once, here: one that reads differently a second time must not get past the checks below.
+    const { ok, refusals: given } = (answer ?? {}) as Partial<ReturnType<EvaluatePreflight>>;
     // Not a list of refusals (a promise, a Set): no verdict to act on, and a copy of it could come out empty.
-    if (!Array.isArray(verdict.refusals)) throw new TypeError("the policy check (`evaluate`) did not return { ok, refusals } with an array of refusals, and it cannot be async. Without that, nothing is allowed");
-    // Read from the evaluator's own list, before the filter below: a refusal by those rules alone does have a reason.
-    const noReason = verdict.ok !== true && verdict.refusals.length === 0;
+    if (!Array.isArray(given)) throw new TypeError("the policy check (`evaluate`) did not return { ok, refusals } with an array of refusals, and it cannot be async. Without that, nothing is allowed");
+    // The spread makes a gap in the list an entry too; a filter would skip it.
+    const listed = [...given].map(readRefusal);
+    // Decided before the filter below: a refusal by those rules alone does have a reason.
+    const noReason = ok !== true && listed.length === 0;
     // simulation_required applies to EVM transactions; an x402 payment is a signed
     // authorization with no transaction to simulate, so those rules do not apply.
     // typed_data likewise has no on-chain effect until the Safe's owners execute.
     const refusals = mustSimulate
-      ? [...verdict.refusals]
-      : verdict.refusals.filter((x) => !EVM_ONLY_RULES.has(x.rule));
+      ? listed
+      : listed.filter((x) => !EVM_ONLY_RULES.has(x.rule));
     if (noReason) {
       refusals.push(refusal("unknown_verdict", "allowed", "refused without a reason",
         "The policy check refused this and gave no reason. The policy's unknown_verdict setting does not change that."));
@@ -924,7 +942,14 @@ export function createKit(opts: KitOptions): Kit {
     const refused = notThisKits(record.intent.action, bound.params);
     if (refused) throw notAskedAgain(id, refused, state.next);
     const barred = policyNetworkRefusal(bound);
-    const refusals = barred ? [barred] : [...judge(bound.unsigned, bound.facts, bound.simulation, null, 0, bound.ttl_s).refusals];
+    let refusals: Refusal[];
+    try {
+      refusals = barred ? [barred] : judge(bound.unsigned, bound.facts, bound.simulation, null, 0, bound.ttl_s).refusals;
+    } catch (e) {
+      // The evaluator threw or gave no list. A payment may be out, so its state goes with the error.
+      const next = `Until the policy check gives an answer, the kit does not ask again. ${state.next}`;
+      throw new Error(notAskedText(id, `the policy check gave no answer (${publicMessage(e)})`, next), { cause: e });
+    }
     if (refusals.length > 0) {
       const next = `The policy is its owner's to change; while it stands, the kit does not ask again. ${state.next}`;
       throw Object.assign(new Error(notAskedText(id, `the current policy refuses it: ${refusalList(refusals)}`, next)), { refusals });

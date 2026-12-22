@@ -55,9 +55,19 @@ if you use its subpath.
   - Chain id 31337 names no chain, so a local fork can keep the name of the chain it forked.
   - A typed-data signature that names no chain id is not tied to any chain, so the chain rule cannot
     see which chain it will be used on. This includes data that carries the chain only in `domain.salt`.
-- **An `evaluate` of your own has to say yes.** An answer without `ok: true` and with an empty `refusals`
-  list is a refusal, listed under `unknown_verdict` whatever the policy's `unknown_verdict` setting is. An
-  answer whose `refusals` is not an array, such as a promise, makes the call throw before anything is signed.
+- **When an `evaluate` of your own says no, list a refusal under a rule that applies to the payload.** The kit
+  goes by that list, not by `ok` alone.
+  - An answer without `ok: true` and with an empty `refusals` list is a refusal, listed under
+    `unknown_verdict` whatever the policy's `unknown_verdict` setting is. So is an entry in the list that
+    is not an object with a `rule`.
+  - **For x402 payments and typed data, `ok: false` with only `simulation_required` or `simulation_failed`
+    in the list is allowed.** They have no transaction to simulate, so the kit sets those two rules aside.
+    Its own check answers this way for an x402 payment it has nothing else against, and the kit cannot tell
+    your `ok: false` from that. This matters if your `evaluate` wraps the kit's own check and changes only
+    `ok`: add a refusal under another rule.
+  - An answer whose `refusals` is not an array, such as a promise, makes the call throw. That call signs
+    nothing. If it was asking again for a payment made earlier, that payment may already be out: the error
+    says where it stands.
 - **What the mainnet refusal at `execute` reads.** Unless the policy's `network` is `mainnet`,
   `execute` refuses a payload for a mainnet (`network_mainnet_not_enabled`), signs nothing and leaves
   the intent unused. It reads the payload: the chain name and chain id of a transaction, and for typed

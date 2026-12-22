@@ -171,6 +171,37 @@ for (const [what, answer] of NO_VERDICT) {
   });
 }
 
+const UNNAMED = { rule: "unknown_verdict", limit: "allowed", observed: "a refusal that names no rule", message: "The policy check listed a refusal that names no rule. The policy's unknown_verdict setting does not change that." };
+const LIMIT = { rule: "max_usd_per_trade", limit: "0", observed: "1", message: "Trade over the per-trade limit." };
+const LISTED: Array<[string, () => unknown, object[]]> = [
+  ["a gap", () => ({ ok: false, refusals: new Array(1) }), [UNNAMED]],
+  ["null, a text, a number, an empty object and a rule that is no text", () => ({ ok: false, refusals: [null, "no", 1, {}, { rule: 5 }] }), [UNNAMED, UNNAMED, UNNAMED, UNNAMED, UNNAMED]],
+  ["null, with ok: true", () => ({ ok: true, refusals: [null] }), [UNNAMED]],
+  ["null beside a real refusal", () => ({ ok: false, refusals: [LIMIT, null] }), [LIMIT, UNNAMED]],
+  ["a rule and nothing else", () => ({ ok: false, refusals: [{ rule: "chain_allowlist" }] }), [{ rule: "chain_allowlist", limit: "not given", observed: "not given", message: "not given" }]],
+  ["a number as the limit", () => ({ ok: false, refusals: [{ ...LIMIT, limit: 0 }] }), [LIMIT]],
+  ["a refusal on the first two reads only", () => { let reads = 0; return { ok: false, get refusals() { return reads++ < 2 ? [LIMIT] : []; } }; }, [LIMIT]],
+];
+for (const [what, answer, refusals] of LISTED) {
+  test(`an evaluator that lists ${what} refuses, at prepare and at execute`, async () => {
+    const { kit, now, sent, receipts } = answering(YES);
+    const allowed = await kit.prepare("test.send", { amount: "5" });
+    now.answer = answer();
+    const refused = await kit.prepare("test.send", { amount: "5" });
+    assert.deepEqual(refused.policy, { ok: false, refusals });
+    for (const [id, by] of [[refused.intent_id, "the policy pre-flight"], [allowed.intent_id, "the current policy at execute"]] as const) {
+      now.answer = answer();
+      await assert.rejects(kit.execute({ intent_id: id }), (e: Error & { refusals?: unknown }) => {
+        const list = (refusals as Array<typeof LIMIT>).map((r) => `${r.rule} (limit ${r.limit}, observed ${r.observed})`).join("; ");
+        assert.equal(e.message, `intent ${id} was refused by ${by}: ${list}`);
+        assert.deepEqual(e.refusals, refusals);
+        return true;
+      });
+    }
+    assert.deepEqual([sent.length, (await receipts.read()).some((r) => r.status === "executed")], [0, false]);
+  });
+}
+
 test("no signer -> execute rejected; unknown ids name themselves", async () => {
   const kit = createKit({ policy, rpc, actions: [sendAction, readAction], evaluate: () => ({ ok: true, refusals: [] }), simulate: async () => okSim });
   const p = await kit.prepare("test.send", { amount: "5" });

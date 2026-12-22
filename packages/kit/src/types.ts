@@ -217,7 +217,10 @@ export type PreflightResult = { ok: boolean; refusals: Refusal[] };
 /**
  * Pure: same policy + facts -> same result. Implemented in src/policy/preflight.ts.
  * Not async. An answer without `ok: true` and with no refusals is a refusal: the
- * kit lists it under `unknown_verdict`.
+ * kit lists it under `unknown_verdict`, and does the same with an entry that
+ * names no rule. For an x402 payment and typed data the kit sets
+ * `simulation_required` and `simulation_failed` aside, so there `ok: false` with
+ * only those is allowed. To refuse one, list a refusal under another rule.
  */
 export type EvaluatePreflight = (policy: SatoPolicy, facts: PreflightFacts) => PreflightResult;
 

@@ -2,13 +2,23 @@
 
 ## Unreleased
 
-- **A policy check of your own that says no without a reason is now a refusal (fix).** This concerns only a kit
+- **A policy check of your own that says no with an empty list is now a refusal (fix).** This concerns only a kit
   with its own `evaluate` (`createKit({ evaluate })`). When it returned `ok: false` with an empty `refusals`
-  list, the kit read only the list and went on as if it had said yes, at `prepare` and at `execute`. **0.1.1
-  does this too:** there, put a refusal in the list whenever you return `ok: false`. Now any answer without
-  `ok: true` and with an empty list is refused at `prepare`, at `execute` and when a payment is asked for again,
-  under the rule `unknown_verdict`. An answer whose `refusals` is not an array throws, and nothing is signed.
-  The kit's own check always gives its reasons, so nothing changes for it.
+  list, the kit read only the list and went on as if it had said yes. Now any answer without `ok: true` and with
+  an empty list is refused at `prepare`, at `execute` and when a payment is asked for again, under the rule
+  `unknown_verdict`. So is an entry in the list that is not an object with a `rule`. An answer whose `refusals`
+  is not an array throws, and that call signs nothing. The kit's own check always gives its reasons, so nothing
+  changes for it.
+  - **One "no" is still allowed:** for x402 payments and typed data, `ok: false` with only `simulation_required`
+    or `simulation_failed` in the list. The kit's own check answers this way for an x402 payment it has nothing
+    else against, and the kit cannot tell the two apart. To refuse one, list a refusal under another rule.
+  - **0.1.1 has this fault too.** There, `prepare` reads only the list, and `execute` does not call `evaluate` at
+    all: it goes by the verdict stored at `prepare`. With 0.1.1, whenever you return `ok: false`, put a refusal in
+    the list, under a rule other than the two simulation rules.
+  - Your `evaluate` now gets a copy of the policy. Changing the policy it was handed could switch off rules that
+    the kit applies after it.
+  - When your `evaluate` throws or gives no list while a payment is asked for again, the error now says that the
+    resource was not asked for and where the payment stands. The first error is its `cause`.
 - **Ask what happened to an intent (additive).** `kit.outcome(intent_id)` and `sato-kit outcome --intent <id>` link
   what is stored about it: what was asked, the venue, the policy's decision at `prepare` and at `execute` (rule
   names only), the simulation, the attempts and the ids to look up. `signed`, `sent`, `confirmed` and

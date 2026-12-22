@@ -927,14 +927,79 @@ test("x402: a policy check that says no without a reason stops a payment at exec
   assert.deepEqual([w.asked.length, records(w).length, w.seller.paid.length], [0, 0, 0]);
 });
 
-test("x402: a policy check that says no without a reason, or gives no verdict, stops asking again", async (t) => {
+const UNNAMED = "unknown_verdict (limit allowed, observed a refusal that names no rule)";
+const OVER = { rule: "max_usd_per_trade", limit: "10", observed: "60", message: "Trade over the per-trade limit." };
+const OVER_TEXT = "max_usd_per_trade (limit 10, observed 60)";
+/** Answers of a policy check that must stop a payment, made anew for each call, and the refusal each comes out as. */
+const UNREADABLE: Array<[string, () => unknown, string]> = [
+  ["a gap", () => ({ ok: false, refusals: new Array(1) }), UNNAMED],
+  ["null", () => ({ ok: false, refusals: [null] }), UNNAMED],
+  ["a text, with ok: true", () => ({ ok: true, refusals: ["simulation_required"] }), UNNAMED],
+  ["null beside a rule for EVM transactions", () => ({ ok: false, refusals: [{ ...OVER, rule: "simulation_required" }, null] }), UNNAMED],
+  ["a refusal on the first two reads only", () => { let reads = 0; return { ok: false, get refusals() { return reads++ < 2 ? [OVER] : []; } }; }, OVER_TEXT],
+  ["a rule that reads differently a second time", () => { let reads = 0; return { ok: false, refusals: [{ ...OVER, get rule() { return reads++ < 1 ? OVER.rule : "simulation_required"; } }] }; }, OVER_TEXT],
+];
+for (const [what, answer, refused] of UNREADABLE) {
+  const answers = { evaluate: answer as never };
+
+  test(`x402: a policy check that lists ${what} stops a payment at prepare`, async (t) => {
+    const w = await world(t);
+    const { intent_id, policy } = await prep(kitOn(w, answers), w);
+    assert.equal(policy.ok, false);
+    assert.equal((await thrown(kitOn(w).execute({ intent_id }))).message, `intent ${intent_id} was refused by the policy pre-flight: ${refused}`);
+    assert.deepEqual([w.asked.length, records(w).length, w.seller.paid.length], [0, 0, 0]);
+  });
+
+  test(`x402: a policy check that lists ${what} stops a payment at execute`, async (t) => {
+    const w = await world(t);
+    const { intent_id } = await prep(kitOn(w), w);
+    assert.equal((await thrown(kitOn(w, answers).execute({ intent_id }))).message, `intent ${intent_id} was refused by the current policy at execute: ${refused}`);
+    assert.deepEqual([w.asked.length, records(w).length, w.seller.paid.length], [0, 0, 0]);
+  });
+
+  test(`x402: a policy check that lists ${what} stops asking again`, async (t) => {
+    const w = await world(t);
+    const id = await settledOnly(w, kitOn(w));
+    assert.equal((await thrown(kitOn(w, answers).payment(id, { ask_again: true }))).message, notAsked(id, `the current policy refuses it: ${refused}`, POLICY_NEXT));
+    assert.deepEqual([w.asked.length, w.seller.paid.length], [1, 1]);
+  });
+}
+
+const NO_LIST = "the policy check (`evaluate`) did not return { ok, refusals } with an array of refusals, and it cannot be async. Without that, nothing is allowed";
+const outage = new Error("rules service down at https://rules.example/v1?key=abc");
+const NO_ANSWER: Array<[string, () => unknown, string]> = [
+  ["is async", async () => ({ ok: true, refusals: [] }), NO_LIST],
+  ["returns nothing", () => undefined, NO_LIST],
+  ["throws", () => { throw outage; }, "rules service down at [url removed]"],
+];
+for (const [what, answer, says] of NO_ANSWER) {
+  for (const [known, next] of [["settled", PAID_NEXT], ["not known to have settled", DOUBT_NEXT]] as const) {
+    test(`x402: a policy check that ${what} stops asking again for a payment ${known}, and the error says where it stands`, async (t) => {
+      const w = await world(t);
+      let id: string;
+      if (known === "settled") id = await settledOnly(w, kitOn(w));
+      else {
+        w.seller.answer = (_call, res) => { res.writeHead(503); res.end(); };
+        ({ intent_id: id } = await prep(kitOn(w), w));
+        assert.equal((await thrown<PayError>(kitOn(w).execute({ intent_id: id })) as PayError).send_state, "uncertain");
+      }
+      const e = await thrown(kitOn(w, { evaluate: answer as never }).payment(id, { ask_again: true }));
+      assert.equal(e.message, notAsked(id, `the policy check gave no answer (${says})`, `Until the policy check gives an answer, the kit does not ask again. ${next}`));
+      assert.match(e.message, /Do not pay again/);
+      if (what === "throws") assert.equal(e.cause, outage);
+      else assert.ok(e.cause instanceof TypeError);
+      assert.deepEqual([w.asked.length, w.seller.paid.length], [1, 1]);
+    });
+  }
+}
+
+test("x402: a policy check that says no without a reason stops asking again", async (t) => {
   const w = await world(t);
   const id = await settledOnly(w, kitOn(w));
   for (const ask_again of [true, "if_settled"] as const) {
     const e = await thrown(kitOn(w, { evaluate: () => ({ ok: false, refusals: [] }) }).payment(id, { ask_again }));
     assert.equal(e.message, notAsked(id, "the current policy refuses it: unknown_verdict (limit allowed, observed refused without a reason)", POLICY_NEXT));
   }
-  await assert.rejects(kitOn(w, { evaluate: (async () => ({ ok: true, refusals: [] })) as never }).payment(id, { ask_again: true }), TypeError);
   assert.deepEqual([w.asked.length, w.seller.paid.length], [1, 1]);
 });
 
@@ -951,6 +1016,16 @@ test("x402: a refusal only by a rule for EVM transactions does not stop a paymen
   assert.equal((await kit.execute({ intent_id })).status, "executed");
   assert.deepEqual(told, [["false", "simulation_required"], ["false", "simulation_required"]], "what the kit's own check answered");
   assert.equal(w.seller.paid.length, 1);
+});
+
+test("x402: ok: false with only a rule for EVM transactions is allowed, as the README says; under another rule it is refused", async (t) => {
+  const w = await world(t);
+  const wrapping = (extra: Array<typeof OVER>) => ({ evaluate: ((policy, facts) => {
+    const verdict = evaluatePreflight(policy, facts);
+    return { ok: false, refusals: [...verdict.refusals, ...extra] };
+  }) as KitOptions["evaluate"] });
+  assert.equal((await prep(kitOn(w, wrapping([])), w)).policy.ok, true);
+  assert.deepEqual((await prep(kitOn(w, wrapping([OVER])), w)).policy, { ok: false, refusals: [OVER] });
 });
 
 test("x402: ask_again takes true, false or if_settled", async (t) => {

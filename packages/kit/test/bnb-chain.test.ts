@@ -555,6 +555,18 @@ test("a custom evaluate cannot drop the BNB Chain rule", async () => {
   }
 });
 
+test("a custom evaluate that changes the policy it was given changes nothing for the kit's own rules", async () => {
+  const mine = pol({ network: "mainnet", allow_chains: ["base"] });
+  const evaluate: EvaluatePreflight = (given) => {
+    given.allow_chains = ["bnb"];
+    given.network = "fork";
+    return { ok: true, refusals: [] };
+  };
+  const r = await refusedBothWays(ownAction(mine, evmOn("bnb", 56), "bnb", { evaluate }), "changed policy");
+  assert.deepEqual(r.map((x) => [x.rule, x.limit]), [["chain_allowlist", "base"]]);
+  assert.deepEqual([mine.network, mine.allow_chains], ["mainnet", ["base"]]);
+});
+
 test("a payload that names BNB Chain and another chain is refused also when bnb is listed and reported", async () => {
   // A signer that goes by the name sends on Base; one that goes by the id sends on BNB Chain.
   for (const u of [evmOn("base", 56), evmOn("bnb", 8453), typedOn("base", 8453, 56), typedOn("bnb", 56, 1), typedOn("bnb", 56, "x")]) {
