@@ -150,6 +150,37 @@ for (const network of ["fork", "testnet"] as const) {
   }
 }
 
+for (const network of ["fork", "testnet"] as const) {
+  test(`${network} policy: a network_mainnet_not_enabled refusal at execute leaves the daily total unchanged`, () => inTemp(async (dir) => {
+    // Each intent is worth 1 USD and the day's cap is 2.5, so a prepare is refused with the total it read.
+    let next: UnsignedPayload = evm("base-sepolia", 84532);
+    const act = action(next, network);
+    const start = (log: string[]) => createKit({
+      policy: { ...policy, network, max_usd_per_day: 2.5 }, rpc, secret: SECRET, clock: () => T0, signer: realSigner(log),
+      actions: [{ ...act, async build(i, ctx) { return { ...(await act.build(i, ctx)), unsigned: next }; } } as PrepareAction<object>],
+      intents: fileIntentStore(join(dir, "intents")), receipts: fileReceiptLog(join(dir, "receipts.jsonl")), simulate: async () => okSim,
+    });
+    const log: string[] = [];
+    const kit = start(log);
+    const send = async (k: typeof kit) => (await k.execute({ intent_id: (await k.prepare("test.act", {})).intent_id })).status;
+    assert.equal(await send(kit), "executed"); // the total is 1
+
+    next = evm("base", 8453);
+    const refused = await kit.prepare("test.act", {});
+    assertNetworkRefusal(await thrown(kit.execute({ intent_id: refused.intent_id })), network);
+    assert.deepEqual(log, ["evm_tx"]);
+
+    // Still 1: another send fits. Had the refused one counted, this prepare would read 3 and be refused.
+    next = evm("base-sepolia", 84532);
+    assert.equal(await send(kit), "executed"); // the total is 2
+    // The same kit and one started from the files both read 2, so 3 with this trade.
+    for (const k of [kit, start([])]) {
+      const over = await k.prepare("test.act", {});
+      assert.deepEqual(over.policy.refusals.map((r) => [r.rule, r.observed]), [["max_usd_per_day", "3"]]);
+    }
+  }));
+}
+
 test("a testOnly signer is left to its own checks: a fork intent with a mainnet chain name reaches it", () => inTemp(async (dir) => {
   const log: string[] = [];
   const kit = kitFor(dir, "fork", evm("base", 8453), stubSigner(log));

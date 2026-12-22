@@ -6,12 +6,13 @@ Adds `typescript/examples/langchain-sato-kit-chatbot`, a LangChain chatbot that 
 wallet actions with the Sato Kit (`@satohub/kit`, MIT) through its AgentKit action provider
 (`satoKitActionProvider`).
 
-What the example shows: a prepare -> execute step in front of actions that move funds. `prepare`
-builds the unsigned transaction, checks it against a `policy.json` pre-flight (network, allowlists,
-spend caps, slippage, expiry) and simulates it; `execute` takes only the returned `intent_id`, and
-the person at the terminal approves each signature. A refusal names its rule, limit and observed
-value. The wallet provider (CDP) holds the key and applies its own policies; the pre-flight only
-explains refusals before the wallet is asked.
+What the example shows: the Sato Kit tools move funds in two steps. `prepare` builds the unsigned
+transaction, checks it against a `policy.json` pre-flight (network, allowlists, spend caps, slippage,
+expiry) and simulates it; `execute` takes only the returned `intent_id`, and the person at the
+terminal approves each signature. A refusal names its rule, limit and observed value. The wallet
+provider (CDP) holds the key and applies its own policies; the pre-flight only explains refusals
+before the wallet is asked. AgentKit's own `native_transfer` is also in the toolset and does not go
+through these steps: no Sato policy check and no prompt. The example's README says so.
 
 It is additive: one new directory under `typescript/examples/`, no change to any package.
 

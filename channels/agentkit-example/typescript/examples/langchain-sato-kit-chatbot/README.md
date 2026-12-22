@@ -2,10 +2,10 @@
 
 This example is a terminal chatbot with AgentKit's wallet actions plus the
 [Sato Kit](https://github.com/satohubai/sato-hub-integrations/tree/main/packages/kit) tools. The Sato
-Kit adds a prepare -> execute step in front of every action that moves funds: `prepare` builds the
-unsigned transaction, checks it against `policy.json` (network, chain and token allowlists, spend
-caps, slippage limit, intent expiry) and simulates it; `execute` takes only the returned
-`intent_id`, and the person at the terminal approves each one.
+Kit tools move funds in two steps: `prepare` builds the unsigned transaction, checks it against
+`policy.json` (network, chain and token allowlists, spend caps, slippage limit, intent expiry) and
+simulates it; `execute` takes only the returned `intent_id`, and the person at the terminal approves
+each one. AgentKit's own `native_transfer` does not go through these steps (see "What it does NOT do").
 
 The kit's policy check is a pre-flight: it explains refusals before the wallet is asked. The
 wallet provider (here CDP) holds the key and applies its own policies.
@@ -21,11 +21,19 @@ wallet provider (here CDP) holds the key and applies its own policies.
 
 ## What it does NOT do
 
-- It does not sign without a person: `execute` and the signer both ask at the terminal, and only an
-  explicit `y` approves. There is no autonomous mode.
-- It does not prepare or send mainnet transactions: `policy.json` allows `base-sepolia` only
-  (`allow_chains`), and its `network` is `testnet`. Mainnet needs the person to change both. Reads and
-  quotes can still ask about mainnet chains.
+- It does not check or ask about AgentKit's own `native_transfer`. That tool sends ETH straight from
+  the wallet on the network in `NETWORK_ID` (`base-sepolia` when unset), with no Sato policy check and no
+  prompt at the terminal, and it does not count toward the daily USD cap. If `NETWORK_ID` is a
+  mainnet, it sends real funds. To leave it out, remove `walletActionProvider()` from `sato.ts`.
+- The Sato Kit tools do not sign without a person: `execute` and the signer both ask at the terminal,
+  and only an explicit `y` approves. There is no autonomous mode.
+- The Sato Kit tools do not prepare or send mainnet transactions as shipped: `policy.json` allows
+  `base-sepolia` only, so a Base swap is refused with `chain_allowlist`. That list is what refuses it.
+  On the pinned `@satohub/kit` 0.1.1 the policy's `network` does not: if you add `base` to
+  `allow_chains` or remove the list, a policy whose `network` is `testnet`, `fork` or left out still
+  approves a Base swap within the other limits, and a `y` at the terminal sends it when `NETWORK_ID`
+  is Base mainnet. Kit versions after 0.1.1 refuse it with `network_mainnet_not_enabled` unless
+  `network` is `mainnet`. Reads and quotes can still ask about mainnet chains.
 - It does not treat the pre-flight as enforcement. What enforces is the wallet provider and its
   policies.
 - It does not estimate an unknown USD value: with `unknown_verdict: "refuse"` such a trade is refused.

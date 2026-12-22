@@ -48,11 +48,13 @@ if you use its subpath.
   `execute` refuses a payload for a mainnet (`network_mainnet_not_enabled`), signs nothing and leaves
   the intent unused. It reads the payload: the chain name and chain id of a transaction, and for typed
   data also the `chainId` in its signed domain. A value that is missing, unknown or disagrees with
-  another counts as mainnet. Two things it cannot check:
+  another counts as mainnet. Three limits:
   - `testOnly: true` on a signer is the signer's own claim that it refuses mainnets. The refusal is
     skipped for such a signer, so set it on your own signer only if that is true.
   - A Solana transaction does not say which cluster it is for. The kit goes by the payload's
     `solana` or `solana-devnet` label, so point `solanaRpc` for `solana-devnet` at devnet.
+  - Network fields inside a typed message, for example a chain name in the message body, are not read.
+    Of what a typed-data signature covers, only the signed domain is.
 - **x402 execution scope.** `x402.prepare` reads what an x402 resource asks to be paid and returns a
   priced, policy-checked intent. `execute` does not send x402 payments: it sends EVM transactions,
   EIP-712 typed data (Safe proposals) and Solana transactions only. Pay through your x402 client.
@@ -256,8 +258,8 @@ Also expect:
   - a CDP, OWS, `allowMainnet: true` or custom signer on a mainnet chain, including through
     `humanApprove`, AgentKit or GOAT. If you mean mainnet, set `"network": "mainnet"`;
   - a hosted or local fork that uses such a signer with a mainnet chain name. Use
-    `viemLocalSigner` with `fork: true`, or set `testOnly: true` on a signer of your own that
-    refuses mainnets;
+    `viemLocalSigner` with `fork: true` on a fork that reports chain id 31337, or set
+    `testOnly: true` on a signer of your own that refuses mainnets;
   - a proposal for a mainnet Safe, and typed data with no `chainId` in its signed domain, which
     includes every Safe below 1.3.0, on a testnet as well. A signature with no chain id is not tied to
     a testnet.

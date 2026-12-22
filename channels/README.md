@@ -91,7 +91,8 @@ anywhere.** Every submission below is a step the owner takes, from the account n
 
 - **What:** `typescript/examples/langchain-sato-kit-chatbot/`, laid out exactly as it would land
   in `coinbase/agentkit` (mirrors `langchain-cdp-chatbot`), plus `PR.md`, the PR body written to
-  their template. Chat mode only; every signature needs a `y` at the terminal.
+  their template. Chat mode only; every Sato Kit signature needs a `y` at the terminal. AgentKit's own
+  `native_transfer` is also in the toolset, with no Sato policy check and no prompt.
 - **Verified here:** `sato.ts` typechecked against the local kit and `@coinbase/agentkit@0.10.4`,
   and its signer tested offline (a chain-id mismatch is refused; the exact `to`/`data`/`value` is
   passed through). `chatbot.ts` compiles against npm packages except for one error that comes from
