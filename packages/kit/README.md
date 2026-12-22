@@ -423,7 +423,8 @@ Also expect:
     changes neither what the kit checks and sends nor what is signed after an approval;
   - a signer or an RPC that returns a Solana secret key where a signature belongs, or the account's EVM
     private key where a hash or a typed-data signature belongs: an uncertain send, and the error does not
-    repeat the key. 0.1.1 wrote it on the receipt, except a Solana key from a signer that only signs.
+    repeat the key. 0.1.1 wrote it on the receipt, with two exceptions: for a Safe proposal it posted the
+    key to the Safe service, and it did not read a Solana signature returned by a signer that only signs.
 - **A `simulate` hook that edits the transaction in place no longer changes what is signed.** The hook gets
   a copy. If yours sets the gas or refreshes the blockhash, do it in the action's `build` instead.
 - **An `IntentStore` of your own must return plain objects.** One whose `get` returns class instances with

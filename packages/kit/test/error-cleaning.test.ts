@@ -32,7 +32,8 @@ test("300,000 characters of any shape are cleaned in under a second", () => {
     letters: "a", "scheme characters": "a1+.-", digits: "1", dots: ".", "a colon after each letter": "a:", "colons and slashes": "://", "empty URLs": "a:// ",
     "hex one short of a run": `${"0".repeat(31)}g`, "0x again and again": "0x", "data one short of a run": `${"Z".repeat(99)} `,
     "the address, one short": `${RPC.slice(0, -1)} `, "the host": "rpc.example", "the kept path, one short": "/made-up/policy.jso ", "percent codes": "%41",
-    "base58, 64 bytes each": `${base58Encode(new Uint8Array(64).fill(255))} `, "base58, one long run": "z", "base58, a little too long": `${"z".repeat(91)} `,
+    "base58, 64 bytes each": `${base58Encode(new Uint8Array(64).fill(255))} `, "base58, one long run": "z", "base58, the most places a key can start": `${"2".repeat(99)} `,
+    "base58, between kept strings": `${"2".repeat(99)} /made-up/policy.json `, "base58, zero bytes": `${"1".repeat(99)} `, "base58, one short of a run": `${"z".repeat(79)} `,
   };
   const kept = "/made-up/policy.json";
   for (const [name, shape] of Object.entries(shapes)) {

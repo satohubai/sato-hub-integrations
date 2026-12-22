@@ -22,13 +22,46 @@ export type SendReference = {
 const URL_RE = /(?<![a-z0-9+.-])([0-9+.-]*)([a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+)/gi;
 const HEX_RUN_RE = /(?:0x)?[0-9a-f]{32,}/gi;
 const ADDRESS_RE = /^0x[0-9a-f]{40}$/i;
-const LONG_RUN_RE = /[A-Za-z0-9+/=_-]{100,}/g;
-/** A base58 run as long as 64 bytes are, standing alone: a Solana signature, or a secret key. */
-const BASE58_64_RE = /(?<![1-9A-HJ-NP-Za-km-z])[1-9A-HJ-NP-Za-km-z]{80,90}(?![1-9A-HJ-NP-Za-km-z])/g;
+const LONG_RUN = 100;
+const LONG_RUN_RE = new RegExp(`(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/=_-]{${LONG_RUN},}`, "g");
+/** A whole base58 run that can hold 64 bytes: a Solana signature, or a secret key. */
+const BASE58_RUN_RE = /(?<![1-9A-HJ-NP-Za-km-z])[1-9A-HJ-NP-Za-km-z]{80,}/g;
+/**
+ * How many places in one message are tried for a secret key. Each costs a decode
+ * and a key derivation, and a stranger can fill a message with them. A lone
+ * signature takes about 3, so over a hundred are read. A run that is not read
+ * to its end is removed: it could hold a key.
+ */
+const MAX_KEY_TRIES = 400;
+type Tries = { left: number };
 
-const redactRuns = (text: string): string =>
+/** The most base58 characters n bytes can take. When the first byte is not zero, they take at least as many as n - 1 bytes can. */
+const base58Length = (n: number): number => Math.floor((n * 8) / Math.log2(58)) + 1;
+
+/**
+ * What stands in place of a base58 run. A key pair is looked for at every place
+ * in it, not only in the run as a whole: the letters of an escape before the key
+ * ("\n", "%0A") or a word written against it are base58 as well.
+ */
+function base58Run(run: string, tries: Tries): string {
+  // LONG_RUN_RE would remove it, but HEX_RUN_RE goes first and could cut it into pieces too short for that.
+  if (run.length >= LONG_RUN) return "[data removed]";
+  for (let at = 0; at < run.length; at++) {
+    let zeros = 0; // each leading "1" is a byte of zero
+    while (run[at + zeros] === "1") zeros++;
+    const from = at + zeros;
+    for (let end = from + base58Length(64 - zeros); end >= from + base58Length(63 - zeros); end--) {
+      if (end > run.length) continue;
+      if (tries.left-- <= 0) return "[data removed]";
+      if (isEd25519KeyPair(base58Decode(run.slice(at, end)))) return "[key removed]";
+    }
+  }
+  return run;
+}
+
+const redactRuns = (text: string, tries: Tries): string =>
   text
-    .replace(BASE58_64_RE, (run) => (isEd25519KeyPair(base58Decode(run)) ? "[key removed]" : run))
+    .replace(BASE58_RUN_RE, (run) => base58Run(run, tries))
     .replace(HEX_RUN_RE, (hex) => (ADDRESS_RE.test(hex) ? hex : "[hex removed]"))
     .replace(LONG_RUN_RE, "[data removed]");
 
@@ -50,10 +83,11 @@ export function redactText(text: string, keep: readonly string[] = []): string {
 
 function redacted(text: string, keep: readonly string[]): string {
   const noUrls = text.replace(URL_RE, (_all, before: string, url: string) => before + (keep.includes(url) ? url : "[url removed]"));
-  if (keep.length === 0) return redactRuns(noUrls);
+  const tries = { left: MAX_KEY_TRIES };
+  if (keep.length === 0) return redactRuns(noUrls, tries);
   // Only where it stands alone: a kept string inside a longer run would cut that run into pieces too short to be seen as one.
   const any = [...keep].sort((a, b) => b.length - a.length).map(escaped).join("|");
-  return noUrls.split(new RegExp(`(?<![A-Za-z0-9+/=_-])(${any})(?![A-Za-z0-9+/=_-])`)).map((part, i) => (i % 2 ? part : redactRuns(part))).join("");
+  return noUrls.split(new RegExp(`(?<![A-Za-z0-9+/=_-])(${any})(?![A-Za-z0-9+/=_-])`)).map((part, i) => (i % 2 ? part : redactRuns(part, tries))).join("");
 }
 
 /**
@@ -95,8 +129,8 @@ function ownText(e: unknown): string {
  * often carries its API key in the path), hex runs of 32 characters or more
  * except a 20-byte address (so a 32-byte key goes, and a transaction hash with
  * it), base64/base58 runs of 100 or more (a signed transaction), and a Solana
- * secret key in base58. A Solana signature stays: it is what an owner looks a
- * payment up by. viem's `shortMessage` is used when there is one, because its
+ * secret key in base58, with whatever is written against it. A Solana signature
+ * stays: it is what an owner looks a payment up by. viem's `shortMessage` is used when there is one, because its
  * full message repeats the RPC URL and the request body.
  */
 export function publicMessage(e: unknown): string {

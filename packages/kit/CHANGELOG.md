@@ -68,15 +68,18 @@
   on no error, receipt or log. For a Safe proposal, nothing is sent to the Safe service. 0.1.1 wrote it on
   the receipt as the hash or the signature, or, for a Safe proposal, posted it to that service. A real hash
   gives another address, so it is not refused. `execute` now also reads the signer's account when a transaction's
-  `from` is null, and its `address()` when it states an account. Not covered: a key whose address is none of
-  those accounts, such as the owner key of a contract account when the signer gives only the contract's
-  address.
+  `from` is null, and its `address()` when it states an account. It waits 3 seconds at most for these, and
+  sends without an answer. Not covered: a key whose address is none of those accounts, such as the owner key
+  of a contract account when the signer gives only the contract's address, or any key when `from` is null and
+  the signer gives no account in time.
 - **An error that quotes a Solana secret key no longer repeats it (error texts change).** When a signer or an
   RPC throws an error with a 64-byte secret key in base58 in its text, the message the kit gives reads
-  "[key removed]" there. A Solana signature in the text stays, so a payment can still be looked up. A 32-byte
-  hex value, with or without `0x`, was taken out already. Not recognised: a secret key written in base64 or as
-  a list of numbers, and a 32-byte Solana seed in base58, which looks like an address. An error's `cause` is
-  still the original.
+  "[key removed]" there. Letters written against the key go with it, such as those of an escape (`\n`, `%0A`)
+  or a word. A Solana signature in the text stays, so a payment can still be looked up; in a text with more
+  than about a hundred of them, the rest are removed unread. A 32-byte hex value, with or without `0x`, is
+  taken out too. Not recognised: a Solana or EVM key written in base64 or as a list of numbers, or broken up
+  by spaces or line breaks, and a 32-byte Solana seed in base58, which looks like an address. An error's
+  `cause` is still the original.
 - **The payload's chain must be the one the action reports (stricter).** `prepare` and `execute` refuse a
   payload for one chain reported as another, and a payload that names two chains, with the rule
   `chain_allowlist`. Before, facts saying `base` let a Polygon payload pass `allow_chains: ["base"]`. This

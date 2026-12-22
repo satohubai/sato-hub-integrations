@@ -52,22 +52,42 @@ export const lookupFields = (e: unknown): LookupFields => (e instanceof Unmatche
 
 // ── before the signer is called ─────────────────────────────────────────────────
 
+const ACCOUNT_WAIT_MS = 3_000;
+
+/** An answer the send can do without: null when it fails, or has not come after ACCOUNT_WAIT_MS. */
+async function ifAnswered(answer: Promise<unknown>): Promise<unknown> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), ACCOUNT_WAIT_MS); });
+  try {
+    return await Promise.race([answer, late]);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Refuses a transaction prepared for another account. A signer that states its
  * account is held to it. One that does not is asked for its `address`, and an
  * answer that is no address proves nothing, so it is let through as before.
  *
  * Returns every account known for the signer, for evmHash. All of them are read
- * here, so that nothing is asked of the signer once a transaction is out.
+ * here, so that nothing is asked of the signer once a transaction is out. One
+ * that is not compared with `from` is waited for a few seconds only.
  */
 export async function assertEvmAccount(signer: AnySigner, u: UnsignedEvmTx, intentId: string): Promise<string[]> {
   const chain = u.chain as never;
   const from = u.from ?? null;
-  const stated: unknown = await statedAccount(signer, "evm", chain).catch((e: unknown) => {
-    if (from === null) return null; // there is nothing to compare it with
-    throw e;
-  });
-  const own: unknown = typeof signer.address === "function" ? await Promise.resolve().then(() => signer.address!(chain)).catch(() => null) : null;
+  const askOwn = async (): Promise<unknown> => (typeof signer.address === "function" ? signer.address(chain) : null);
+  let stated: unknown;
+  let own: unknown;
+  if (from === null) {
+    [stated, own] = await Promise.all([ifAnswered(statedAccount(signer, "evm", chain)), ifAnswered(askOwn())]);
+  } else {
+    stated = await statedAccount(signer, "evm", chain);
+    own = await (stated === null ? askOwn().catch(() => null) : ifAnswered(askOwn()));
+  }
   const ownAddress = typeof own === "string" && ADDRESS_RE.test(own) ? own : null;
   const account = stated === null ? ownAddress : stated;
   if (from !== null && account !== null && String(account).toLowerCase() !== from.toLowerCase()) {

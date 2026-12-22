@@ -4,7 +4,7 @@
 // made in the test and thrown away. No network.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { createPrivateKey, randomBytes, sign } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { inspect } from "node:util";
@@ -89,8 +89,8 @@ const proposal = (signer: string): UnsignedTypedData => ({
 });
 
 /** A throwaway Solana key in the 64-byte form wallets export (the seed, then the public key), its account, and what it signs. */
-function solanaKeyPair() {
-  const { privateKey } = generateKeyPairSync("ed25519");
+function solanaKeyPair(seed: Uint8Array = randomBytes(32)) {
+  const privateKey = createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), seed]), format: "der", type: "pkcs8" });
   const { d, x } = privateKey.export({ format: "jwk" });
   const bytes = new Uint8Array(Buffer.concat([Buffer.from(d!, "base64url"), Buffer.from(x!, "base64url")]));
   const signed = (u: UnsignedSolanaTx): SignedSolanaTx => {
@@ -191,6 +191,42 @@ test("the signer's accounts are read before it sends, and one that cannot be rea
   assert.equal(asked.at(-1), "send", "nothing is asked of the signer once the transaction is out");
 }));
 
+test("a signer whose account never answers holds up a send only where the account is compared with `from`", () => inTemp(async (dir) => {
+  const key = generatePrivateKey();
+  const { address } = privateKeyToAccount(key);
+  const own = async () => address;
+  const never = () => new Promise<never>(() => {});
+  /** What became of the send after 5 seconds, longer than the kit waits for an answer it can do without. */
+  const after5s = async (name: string, signer: Signer, from: string | null) => {
+    let timer: ReturnType<typeof setTimeout>;
+    const kit = kitWith(join(dir, name), signer, evmTx(from));
+    const waited = new Promise<string>((r) => { timer = setTimeout(() => r("waiting"), 5_000); });
+    return Promise.race([run(kit).then((r) => r.status, (e: Error) => e.message), waited]).finally(() => clearTimeout(timer));
+  };
+  const results = await Promise.all([
+    after5s("stated", answering(TX_HASH, never, { account: own }), address),
+    after5s("no-from", answering(TX_HASH, never), null),
+    after5s("no-from-stated", answering(TX_HASH, never, { account: never }), null),
+    after5s("no-from-key", answering(key, never, { account: own }), null),
+    // Here the answer decides whether the transaction is the signer's, so the kit waits for it, as it did.
+    after5s("needed", answering(TX_HASH, never), address),
+    after5s("needed-stated", answering(TX_HASH, own, { account: never }), address),
+  ]);
+  assert.deepEqual(results.slice(0, 3), ["executed", "executed", "executed"]);
+  assert.match(results[3]!, /returned its private key/, "the account that did answer is still used");
+  assert.deepEqual(results.slice(4), ["waiting", "waiting"]);
+}));
+
+test("reading an account leaves no timer behind, so the process can exit", () => inTemp(async (dir) => {
+  const timers = () => process.getActiveResourcesInfo().filter((r) => r === "Timeout").length;
+  const before = timers();
+  const { address } = privateKeyToAccount(generatePrivateKey());
+  const own = async () => address;
+  assert.equal((await run(kitWith(join(dir, "a"), answering(TX_HASH, own, { account: own }), evmTx(address)))).status, "executed");
+  assert.equal((await run(kitWith(join(dir, "b"), answering(TX_HASH, async () => { throw new Error("no"); }), evmTx(null)))).status, "executed");
+  assert.equal(timers(), before);
+}));
+
 // ── an error that quotes the signer's own key ───────────────────────────────────
 
 test("a signer or an RPC that throws an error quoting a Solana secret key: the kit does not repeat it", () => inTemp(async (dir) => {
@@ -198,7 +234,7 @@ test("a signer or an RPC that throws an error quoting a Solana secret key: the k
   const secret = base58Encode(bytes);
   assert.equal(isEd25519KeyPair(bytes), true);
   const good = signed(solanaTx(account));
-  const texts = [`cannot sign with ${secret}`, `{"key":"${secret}"}`, `key=${secret}, account ${account}`, secret];
+  const texts = [`cannot sign with ${secret}`, `{"error":"invalid key:\\n${secret}"}`,`{"key":"${secret}"}`, `key=${secret}, account ${account}`, secret];
   const failing = (e: () => Error): Array<[string, SolanaSigner, SolanaRpcProvider | undefined]> => [
     ["a sending signer", { kind: "solana-local", testOnly: true, sendSolanaTransaction: async () => { throw e(); } }, undefined],
     ["a signer that only signs", { kind: "solana-local", testOnly: true, signSolanaTransaction: async () => { throw e(); } }, () => ({ async request() { assert.fail("not used"); } })],
@@ -225,6 +261,56 @@ test("a signer or an RPC that throws an error quoting a Solana secret key: the k
     clean("not sent", [e.message, await kit.receipts.read()]);
   });
 }));
+
+/** A throwaway key pair, written in base58, whose seed starts with these bytes. They decide how long it is. */
+const secretFrom = (...first: number[]): string => base58Encode(solanaKeyPair(Buffer.concat([Buffer.from(first), randomBytes(32 - first.length)])).bytes);
+
+test("a Solana secret key is taken out of an error's text whatever is glued to it", () => {
+  const keys = {
+    "87 characters": secretFrom(1),
+    "88 characters": secretFrom(255),
+    // Each byte of zero in front is a "1", and the rest can take one of three lengths.
+    "a zero byte, 86 characters": secretFrom(0, 1), "a zero byte, 87 characters": secretFrom(0, 100), "a zero byte, 88 characters": secretFrom(0, 255),
+    "three zero bytes": secretFrom(0, 0, 0, 1),
+  };
+  for (const [what, secret] of Object.entries(keys)) assert.ok(!/\d+(?= characters)/.test(what) || secret.length === Number(/\d+(?= characters)/.exec(what)![0]), `${what}: ${secret.length}`);
+  // The letters of an escape are base58 too, so they join the run the key is in.
+  const before = ["\\n", "\\t", "\\r", "\\b", "\\f", "\\u000a", "%0A", "%22", "%3D", "%3A", "key", "secretKey", "1", "111", "x".repeat(11), "x".repeat(12), "x".repeat(40), "abcdef12".repeat(4)];
+  const after = ["\\n", "%22", "n", "end", "x".repeat(11), "x".repeat(12), "x".repeat(40), "abcdef12".repeat(4)];
+  const glued = [["", ""], ...before.map((b) => [b, ""]), ...after.map((a) => ["", a]), ["\\n", "end"], ["\\n", "\\n"], ["%22", "%22"], ["key", "key"]];
+  const failures: string[] = [];
+  for (const [what, secret] of Object.entries(keys)) {
+    const pieces = Array.from({ length: secret.length - 19 }, (_, i) => secret.slice(i, i + 20));
+    for (const [b, a] of glued) {
+      const out = publicMessage(new Error(`{"error":"invalid key:${b}${secret}${a}"}`));
+      const cut = /^\{"error":"invalid key:.*\[(key|data) removed\].*"\}$/.test(out);
+      if (!cut || pieces.some((p) => out.includes(p))) failures.push(`${what}, between ${JSON.stringify(b)} and ${JSON.stringify(a)}`);
+    }
+  }
+  assert.deepEqual(failures, []);
+});
+
+test("a Solana signature stays whatever is glued to it, and so do a hundred of them", () => {
+  const { account, signed } = solanaKeyPair();
+  const signatures = Array.from({ length: 100 }, (_, i) => signed(solanaTx(account, BigInt(i + 1))).signature);
+  for (const [i, s] of signatures.entries()) {
+    const next = signatures[(i + 1) % signatures.length]!;
+    for (const text of [s, `{"error":"not confirmed:\\n${s}\\n"}`, `tx=%22${s}%22`, `see solscan.io/tx/${s} for it`, `explorer.solana.com/tx/${s}?cluster=devnet`, `${s},${next}`, `signature${s}`]) {
+      assert.equal(publicMessage(new Error(text)), text);
+    }
+  }
+  const all = signatures.join("\n");
+  assert.equal(publicMessage(new Error(all)), all);
+});
+
+test("a text with more base58 runs than are read loses the rest, a key among them", () => {
+  const { bytes, account, signed } = solanaKeyPair();
+  const { signature } = signed(solanaTx(account));
+  const secret = base58Encode(bytes);
+  const out = publicMessage(new Error(`${signature} ${`${"2".repeat(99)} `.repeat(1_000)}\\n${secret}`));
+  assert.ok(out.startsWith(`${signature} `), "the first ones are read");
+  assert.ok(out.endsWith("\\[data removed]"), "what is not read goes");
+});
 
 test("an error's text keeps what an owner looks a payment up by: Solana signatures, accounts, and a run that is no key pair", () => {
   const { bytes, account, signed } = solanaKeyPair();
