@@ -13,7 +13,7 @@
  *                                 tx `to`. An address allowed on one chain is
  *                                 never admitted on another. CDP reads `to`, so a
  *                                 token recipient inside calldata is not covered.
- *   - max_per_trade native entries ("<chain>:ETH" / "<chain>:POL" / "<chain>:MATIC")
+ *   - max_per_trade entries for the chain's own coin, however spelled (../asset.ts)
  *                             -> that chain's `ethValue` "<=" criterion (wei).
  *   signEvmTransaction carries no network, so a sign rule is emitted only when
  *   the policy is chain-agnostic; otherwise signing is not accepted (fail closed).
@@ -24,6 +24,7 @@
  * rejected. Pure: no clock, no I/O.
  */
 import type { OdaChain, SatoPolicy } from "../../spec/index.js";
+import { isNativeSpelling } from "../asset.js";
 import { chainLabel } from "../chain-network.js";
 import { checkedPolicy, commonNotCompiled, EVM_CHAIN_IDS, plan, sortNot } from "./shared.js";
 
@@ -72,8 +73,10 @@ export function compileCdpPolicy(
   const pl = plan(policy, "CDP", opts.network);
   // plan's ERC-20 cap wording describes Privy/Turnkey; CDP compiles no token caps.
   const not: NotCompiled[] = pl.not.filter((x) => !(x.field === "max_per_trade" && x.reason.startsWith("ERC-20 caps")));
-  if (pl.tokenCaps.length) {
-    not.push({ field: "max_per_trade", reason: `ethValue caps native value only; token caps not compiled: ${pl.tokenCaps.map((t) => `${t.chain}:${t.token}`).join(", ")}.` });
+  // A placeholder address for the chain's own coin is no token, and ethValue does cap that coin.
+  const tokenCaps = pl.tokenCaps.filter((t) => !isNativeSpelling(t.chain, t.token));
+  if (tokenCaps.length) {
+    not.push({ field: "max_per_trade", reason: `ethValue caps native value only; token caps not compiled: ${tokenCaps.map((t) => `${t.chain}:${t.token}`).join(", ")}.` });
   }
 
   const rules: CdpRule[] = [];

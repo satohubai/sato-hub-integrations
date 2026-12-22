@@ -9,7 +9,9 @@
  *
  * The signer enforces this document; the kit's pre-flight only explains.
  * Privy semantics this compiler relies on: a request no rule resolves is
- * DENIED, and a matching DENY rule wins over any ALLOW rule.
+ * DENIED, and a matching DENY rule wins over any ALLOW rule. Addresses are
+ * written lowercase here, and Privy compares ethereum_transaction.to without
+ * case (its docs, read 2026-12-22: exact text is for non-EVM values).
  *
  * What maps (chain_type "ethereum", methods eth_signTransaction + eth_sendTransaction):
  *   - allow_chains              -> one ALLOW rule per chain, ethereum_transaction.chain_id "eq"
@@ -83,9 +85,6 @@ export function compilePrivyPolicy(
     for (const m of METHODS) rules.push({ name: `sato-allow-${tag}-${i}-${m}`, method: m, conditions: c, action: "ALLOW" });
   });
   if (tooMany) not.push({ field: "allow_contracts", reason: `Privy "in" takes at most ${PRIVY_IN_MAX} values; a chain whose address list is longer got no ALLOW rule.` });
-  if (p.groups.some((g) => g.addresses)) {
-    not.push({ field: "allow_contracts", reason: "Privy string comparison is case-sensitive; addresses are written lowercase, so a checksummed to may need the same form." });
-  }
 
   for (const cap of p.tokenCaps) {
     for (const m of METHODS) {

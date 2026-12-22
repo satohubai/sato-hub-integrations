@@ -16,6 +16,7 @@ import { encodeFunctionData, erc20Abi } from "viem";
 import { ACTION_SCHEMA_ID, odaIdToToolName } from "../spec/index.js";
 import type { ActionDescriptor, FeeDisclosure, UnsignedEvmTx } from "../spec/index.js";
 import type { ActionContext, PrepareAction, PrepareBuild } from "../types.js";
+import { isNativeSpelling, nativeSymbols } from "../policy/asset.js";
 import { networkFact } from "../policy/chain-network.js";
 import { ActionInputError, EVM_CHAIN_IDS, SWAP_CHAINS, VIEM_PIN, classifyRpcError, isoNow } from "./_util.js";
 import { bridgeInputProperties, lifiBridgeQuote, parseBridgeInput, satoBridgeQuote } from "./_bridge.js";
@@ -23,9 +24,6 @@ import type { BridgeQuote } from "./_bridge.js";
 import { deriveUsdValue, feeText } from "./swap_prepare.js";
 
 const ID = "bridge.prepare";
-
-const NATIVE = new Set(["0x0000000000000000000000000000000000000000", "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"]);
-const NATIVE_SYMBOLS = new Set(["ETH", "POL", "MATIC"]);
 
 export const BRIDGE_PREPARE_FIXTURES = [
   "test/fixtures/sato-bridge-build-tx.base-arbitrum.json",
@@ -111,9 +109,10 @@ function disclosureFor(q: BridgeQuote, directAvailable: boolean): FeeDisclosure 
 export async function buildBridgePrepare(input: unknown, ctx: ActionContext): Promise<PrepareBuild> {
   const { request, venue: asked } = parseBridgeInput(input, ID, true);
   const from = request.from_address as `0x${string}`;
-  const native = NATIVE.has(request.from_token.toLowerCase()) || NATIVE_SYMBOLS.has(request.from_token.toUpperCase());
+  const native = isNativeSpelling(request.from_chain, request.from_token);
   if (!native && !request.from_token.startsWith("0x")) {
-    throw new ActionInputError(`${ID}: from_token must be the token's 0x address so its allowance can be read`);
+    // Another chain's coin lands here too: only the venue knows which token "POL" would be on Base, so no cap could be read for it.
+    throw new ActionInputError(`${ID}: from_token must be the token's 0x address so its allowance can be read, or ${nativeSymbols(request.from_chain).join(" or ")} for the chain's own coin`);
   }
   const as_of = isoNow(ctx);
   const venue: "sato" | "lifi" = asked === "sato" ? "sato" : "lifi";

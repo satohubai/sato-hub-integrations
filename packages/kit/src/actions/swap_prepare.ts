@@ -15,6 +15,7 @@ import { encodeFunctionData, erc20Abi } from "viem";
 import { ACTION_SCHEMA_ID, odaIdToToolName } from "../spec/index.js";
 import type { ActionDescriptor, FeeDisclosure, UnsignedEvmTx } from "../spec/index.js";
 import type { ActionContext, PrepareAction, PrepareBuild } from "../types.js";
+import { isNativeSpelling, nativeSymbols } from "../policy/asset.js";
 import { networkFact } from "../policy/chain-network.js";
 import { ActionInputError, EVM_CHAIN_IDS, SWAP_CHAINS, VIEM_PIN, baseUnitsToNumber, classifyRpcError, isoNow } from "./_util.js";
 import { STABLECOINS } from "./_stablecoins.js";
@@ -24,9 +25,6 @@ import { parseSwapInput, swapInputProperties } from "./_swap_input.js";
 export { STABLECOINS } from "./_stablecoins.js";
 
 const ID = "swap.prepare";
-
-const NATIVE = new Set(["0x0000000000000000000000000000000000000000", "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"]);
-const NATIVE_SYMBOLS = new Set(["ETH", "POL", "MATIC"]);
 
 export const SWAP_PREPARE_FIXTURES = [
   "test/fixtures/sato-swap-build-tx.base.json",
@@ -161,10 +159,10 @@ function disclosureFor(q: SwapQuote, directAvailable: boolean): FeeDisclosure {
 export async function buildSwapPrepare(input: unknown, ctx: ActionContext): Promise<PrepareBuild> {
   const { request, venue: asked, zeroexKey } = parseSwapInput(input, ctx, ID, true);
   const taker = request.taker as `0x${string}`;
-  const sellLower = request.sell_token.toLowerCase();
-  const native = NATIVE.has(sellLower) || NATIVE_SYMBOLS.has(request.sell_token.toUpperCase());
+  const native = isNativeSpelling(request.chain, request.sell_token);
   if (!native && !request.sell_token.startsWith("0x")) {
-    throw new ActionInputError(`${ID}: sell_token must be the token's 0x address so its allowance can be read`);
+    // Another chain's coin lands here too: only the venue knows which token "POL" would be on Base, so no cap could be read for it.
+    throw new ActionInputError(`${ID}: sell_token must be the token's 0x address so its allowance can be read, or ${nativeSymbols(request.chain).join(" or ")} for the chain's own coin`);
   }
   const as_of = isoNow(ctx);
   const venue: "sato" | "lifi" | "0x" = asked === "direct" ? "lifi" : asked;

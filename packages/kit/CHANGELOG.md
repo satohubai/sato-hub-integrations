@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- **A `max_per_trade` cap now holds however the asset is spelled (fix).** The kit compared the text of the cap with
+  the text the action reported. If the two spelled one asset differently, the cap was not read, so the caller's
+  spelling could decide whether your cap applied. These trades went through before and are now refused when they are
+  over your cap:
+  - **An EVM chain's own coin.** With a cap on `base:ETH`, a swap or bridge that named ETH as `0xeeee…eeee` or as the
+    zero address. The same for a cap written as one of those addresses, and for BNB.
+  - **POL.** With a cap on `polygon:MATIC`, a trade reported as `POL` or as one of those two addresses, and the reverse. Polygon's contract for its own coin,
+    `0x0000000000000000000000000000000000001010`, counts as POL too.
+  - **SOL.** With a cap on `solana:SOL`, swaps of SOL. With a cap on the wrapped SOL mint, transfers of SOL.
+  - **Tokens the kit has an address for.** With a cap on `base:USDC`, a trade that named USDC by its address, and the
+    reverse. The README lists these tokens, under "Honest limits". A symbol that is not in that list still covers only an
+    action that reports the same symbol, so write a token's address.
+
+  When several caps name one asset, the smallest applies, and a malformed one refuses the trade. ETH and WETH stay two
+  assets. Unchanged: `allow_tokens` still wants the spelling the action reports, and an intent, a receipt and a
+  summary show the token as they did.
+- **Policies compiled for Privy, Turnkey and Coinbase follow the same rule (fix).** A cap on the coin written as an
+  address now limits the native value. In Privy and Turnkey policies, a cap on a symbol the kit has an address for is
+  now a deny rule on that token; before, it was listed in `not_compiled`. Compile and upload the policy again to get
+  this. The Privy note that said its address check is case-sensitive is gone: Privy's documentation says it is not.
+- **A key written twice in `policy.json` is refused (fix).** `{"base:USDC": "5", "base:USDC": "500"}` was read as 500.
+  `sato-kit` and its MCP server now stop with an error that names the key, wherever in the file it is.
+- **`swap.prepare` and `bridge.prepare` refuse another chain's coin (fix).** They took `ETH` on Polygon, and `POL` or
+  `MATIC` elsewhere, as the chain's own coin, so a cap could not tell what was sold. They now refuse these before they
+  ask a venue. Name the coin by the chain's own symbol, or by the zero address or `0xeeee…eeee`.
 - **A policy file that parsed before can now be refused (fix).** `parsePolicyFile` let through limits that could
   never apply, so you could believe in a cap you did not have. It now refuses them and names the field and the
   entry. `sato-kit` and its MCP server read `policy.json` with it, so they stop with that error until you correct

@@ -8,6 +8,8 @@ import { NATIVE_SYMBOL, type EvmChain } from "../src/actions/_util.js";
 const A = "0x1111111111111111111111111111111111111111";
 const B = "0x2222222222222222222222222222222222222222";
 const T = "0x3333333333333333333333333333333333333333";
+/** Base Sepolia's USDC: FULL caps it by its symbol. */
+const USDC = "0x036cbd53842c5426634e7929541ec2318f3dcf7e";
 const ME = "0x9999999999999999999999999999999999999999" as const;
 
 function pol(extra: Record<string, unknown>) {
@@ -71,14 +73,16 @@ test("privy snapshot", () => {
     ["sato-allow-84532-0-eth_sendTransaction", "ALLOW"],
     ["sato-cap-base-sepolia-0x33333333-eth_signTransaction", "DENY"],
     ["sato-cap-base-sepolia-0x33333333-eth_sendTransaction", "DENY"],
+    ["sato-cap-base-sepolia-0x036cbd53-eth_signTransaction", "DENY"],
+    ["sato-cap-base-sepolia-0x036cbd53-eth_sendTransaction", "DENY"],
   ]);
   assert.deepEqual(r.document.rules[0]!.conditions, base);
   assert.deepEqual(r.document.rules[2]!.conditions.map((c) => [c.field, c.operator, c.value]), [
     ["chain_id", "eq", "84532"], ["to", "eq", T], ["transfer.amount", "gt", "0x4c4b40"],
   ]);
   assert.deepEqual(r.not_compiled.map((x) => x.field), [
-    "allow_chains", "allow_contracts", "allow_contracts", "allow_recipients", "allow_recipients", "allow_tokens", "allow_venues",
-    "intent_ttl_s", "max_per_trade", "max_per_trade", "max_slippage_bps", "max_usd_per_day", "max_usd_per_trade", "network",
+    "allow_chains", "allow_contracts", "allow_recipients", "allow_recipients", "allow_tokens", "allow_venues",
+    "intent_ttl_s", "max_per_trade", "max_slippage_bps", "max_usd_per_day", "max_usd_per_trade", "network",
     "require_simulation", "unknown_verdict",
   ]);
   assert.deepEqual(compilePrivyPolicy(pol(FULL), { address: ME }), r, "deterministic");
@@ -89,9 +93,10 @@ test("turnkey snapshot", () => {
   assert.deepEqual(r.document.policies.map((p) => [p.effect, p.condition]), [
     ["EFFECT_ALLOW", `eth.tx.chain_id == 84532 && eth.tx.to in ['${A}', '${B}'] && eth.tx.value <= 1000000000000000000`],
     ["EFFECT_DENY", `eth.tx.chain_id == 84532 && eth.tx.to == '${T}' && eth.tx.function_name == 'transfer' && eth.tx.contract_call_args['amount'] > 5000000`],
+    ["EFFECT_DENY", `eth.tx.chain_id == 84532 && eth.tx.to == '${USDC}' && eth.tx.function_name == 'transfer' && eth.tx.contract_call_args['amount'] > 50000000`],
   ]);
   assert.ok(r.not_compiled.every((x) => x.reason.length > 0));
-  assert.deepEqual(r.not_compiled.map((x) => x.field).filter((f) => f === "max_per_trade").length, 3);
+  assert.deepEqual(r.not_compiled.map((x) => x.field).filter((f) => f === "max_per_trade").length, 2);
   assert.deepEqual(compileTurnkeyPolicy(pol(FULL), { address: ME }), r, "deterministic");
 });
 

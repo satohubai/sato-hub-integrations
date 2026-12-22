@@ -1,4 +1,8 @@
-// ACTIONS builder. A table only: swap.preview reads it without loading swap.prepare.
+// ACTIONS builder. The tokens the kit knows, as tables only: swap.preview reads
+// them without loading swap.prepare, and policy/asset.ts without loading an
+// action. A max_per_trade key may use a symbol here for its address (README,
+// "Honest limits"), so a new row also widens what a cap covers.
+import type { SolanaCluster } from "../types.js";
 
 /**
  * Stablecoins per swap chain (address lowercased -> symbol, decimals). Used only
@@ -6,6 +10,7 @@
  * one unit of the stablecoin is valued at 1 USD. A token is found by chain and
  * address, never by symbol, because the same symbol has other decimals on
  * another chain (USDT and USDC have 18 on BNB Chain, which is not listed here).
+ * base-sepolia is no swap chain: x402 payments use its USDC.
  */
 export const STABLECOINS: Record<string, Record<string, { symbol: string; decimals: number }>> = {
   ethereum: {
@@ -33,4 +38,25 @@ export const STABLECOINS: Record<string, Record<string, { symbol: string; decima
     "0xc2132d05d31c914a87c6611c10748aeb04b58e8f": { symbol: "USDT", decimals: 6 },
     "0x8f3cf7ad23cd3cadbd9735aff958023239c6a063": { symbol: "DAI", decimals: 18 },
   },
+  "base-sepolia": {
+    "0x036cbd53842c5426634e7929541ec2318f3dcf7e": { symbol: "USDC", decimals: 6 },
+  },
 };
+
+/**
+ * Stablecoin mints per cluster, used only when no venue returned a USD
+ * figure. ASSUMPTION stated wherever it is used: 1 unit = 1 USD.
+ * Mainnet: Circle USDC and Tether USDT. Devnet: Circle's devnet USDC.
+ */
+export const SOLANA_STABLECOINS: Record<SolanaCluster, Record<string, { symbol: string; decimals: number }>> = {
+  solana: {
+    EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v: { symbol: "USDC", decimals: 6 },
+    Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB: { symbol: "USDT", decimals: 6 },
+  },
+  "solana-devnet": {
+    "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU": { symbol: "USDC", decimals: 6 },
+  },
+};
+
+/** Wrapped ETH on Base. */
+export const BASE_WETH = "0x4200000000000000000000000000000000000006";

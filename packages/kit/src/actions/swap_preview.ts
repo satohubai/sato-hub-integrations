@@ -20,7 +20,7 @@ import type { Clock, KitFetch, ReadAction } from "../types.js";
 import { chainLabel } from "../policy/chain-network.js";
 import { KIT_USER_AGENT } from "../version.js";
 import { ADDRESS_PATTERN, ActionInputError, baseUnitsSchema, chainSchema, errorMessage, obj } from "./_util.js";
-import { STABLECOINS } from "./_stablecoins.js";
+import { BASE_WETH, STABLECOINS } from "./_stablecoins.js";
 
 const ID = "swap.preview";
 const CHAIN = "base";
@@ -44,7 +44,7 @@ type Known = { symbol: string; address: string; decimals: number };
 /** The Base tokens this kit knows by name. Anything else is asked for by contract address. */
 const KNOWN: readonly Known[] = [
   ...Object.entries(STABLECOINS[CHAIN] ?? {}).map(([address, t]) => ({ address: getAddress(address), ...t })),
-  { symbol: "WETH", address: "0x4200000000000000000000000000000000000006", decimals: 18 },
+  { symbol: "WETH", address: BASE_WETH, decimals: 18 },
   // The placeholder that stands for the chain's own coin. It is not a contract.
   { symbol: "ETH", address: "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE", decimals: 18 },
 ];

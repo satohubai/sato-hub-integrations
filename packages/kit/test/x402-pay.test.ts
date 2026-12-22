@@ -27,7 +27,7 @@ import { evaluatePreflight } from "../src/policy/index.js";
 import { fileReceiptLog } from "../src/receipts/index.js";
 import { humanApprove } from "../src/signers/index.js";
 import type { StopState } from "../src/stop.js";
-import type { IntentStore, Kit } from "../src/types.js";
+import type { IntentStore, Kit, PrepareAction } from "../src/types.js";
 import { paymentState, provesUnused } from "../src/x402/record.js";
 import type { PaymentState, StoredPayment } from "../src/x402/record.js";
 import { T0, unhandled } from "./kit-fixtures.js";
@@ -1345,6 +1345,24 @@ test("x402: Solana, Permit2, other schemes and unknown tokens are not paid", asy
   assert.deepEqual(s.policy, { ok: true, refusals: [] });
   assert.match((await thrown(sol.execute({ intent_id: s.intent_id }))).message, /x402 payment that execute does not pay[\s\S]*base-sepolia/);
   assert.deepEqual([w.asked.length, records(w).length], [0, 0]);
+});
+
+test("x402: a scheme execute does not pay is named without what a URL in it may carry", async (t) => {
+  const w = await world(t);
+  const key = ["sk", "live", "9f8e7d6c5b4a39281706"].join("_");
+  // x402.prepare refuses such a scheme, so an action of the host's own makes the intent, on a network that is paid.
+  const real = x402PrepareAction();
+  const own: PrepareAction = { ...real, build: async (input, ctx) => {
+    const b = await real.build(input, ctx);
+    return { ...b, params: { ...(b.params as object), scheme: `https://${key}@rpc.example/${key}?key=${key}` } };
+  } };
+  const kit = kitOn(w, { actions: [own] });
+  const p = await prep(kit, w);
+  assert.deepEqual(p.policy.refusals, []);
+  const e = await thrown<PayError>(kit.execute({ intent_id: p.intent_id }));
+  assert.match(e.message, /scheme \S.* is not one it pays/);
+  assert.doesNotMatch(e.message, new RegExp(`${key.slice(0, 12)}|network`));
+  assert.deepEqual([w.asked.length, records(w).length, w.seller.paid.length], [0, 0, 0]);
 });
 
 // ── a token that is not the chain's USDC: the token itself is asked ──────────

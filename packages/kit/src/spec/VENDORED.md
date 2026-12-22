@@ -63,4 +63,5 @@ not list. Its errors no longer repeat a long or unusual property name or key. Ev
 result as before. The file now imports `ODA_CHAINS` from `./types`, so it differs from the source by the `.js` suffix
 of that one import; it is identical to the transformed source (checked with `cmp`).
 
-`index.ts`, `outcome.ts` and `outcomemap.ts` differ from the app at that commit and were left out on purpose.
+`index.ts` differs from the app at that commit and was not re-copied. The app's `outcome.ts` and `outcomemap.ts` are
+not in this library yet.

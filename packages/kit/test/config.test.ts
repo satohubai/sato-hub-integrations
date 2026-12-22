@@ -4,6 +4,7 @@ import { mkdtemp, readFile, stat, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_FORK_RPC_URL, KitConfigError, loadKitFromEnv, rpcEnvName } from "../src/index.js";
+import { repeatedKey } from "../src/config/repeated-key.js";
 
 const fakeClient = (url: string) => ({ url }) as any;
 
@@ -27,6 +28,60 @@ test("no policy.json → default fork policy, .sato created with a 0600 key, no 
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }
+});
+
+/** Loads a policy.json with exactly this text. */
+async function loadText(text: string) {
+  const cwd = await dir();
+  try {
+    await writeFile(join(cwd, "policy.json"), text);
+    return await loadKitFromEnv({ cwd, env: {}, makeClient: fakeClient });
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+}
+
+test("a key written twice in policy.json is refused at any level, and the error names it", async () => {
+  const file = (rest: string) => `{"schema":"sato.policy/v1",${rest}}`;
+  const twice: [string, string][] = [
+    [file(`"max_per_trade":{"base:USDC":"5","base:USDC":"500"}`), "base:USDC"],
+    [file(`"max_per_trade":{"base:USDC":"500","base:USDC":"5"}`), "base:USDC"],
+    [file(`"max_per_trade":{"base:USDC":"5","base:USDC":"5"}`), "base:USDC"],
+    [file(`"max_per_trade" : { "base:USDC" : "5" ,\n "base:ETH" : "1" ,\n "base:USDC" : "500" }`), "base:USDC"],
+    // The same key to JSON, though its text differs.
+    [file(`"max_per_trade":{"base:USDC":"5","\\u0062ase:USDC":"500"}`), "base:USDC"],
+    [file(`"max_usd_per_trade":5,"max_usd_per_trade":500`), "max_usd_per_trade"],
+    [file(`"max_per_trade":{"base:USDC":"5"},"max_per_trade":{}`), "max_per_trade"],
+    [`{"schema":"sato.policy/v1","schema":"sato.policy/v1"}`, "schema"],
+    // Brackets, commas, colons and quotes inside a text are not structure.
+    [file(`"allow_venues":["}","]","{\\"a\\":1,","\\\\"],"max_per_trade":{"base:USDC":"5","base:USDC":"500"}`), "base:USDC"],
+    [file(`"max_per_trade":{"base:}":"5","base:}":"500"}`), "base:}"],
+    // Under a property the policy does not have, and inside an array.
+    [file(`"allow_venues":[{"a":[{"b":1,"b":2}]}]`), "b"],
+    [file(`"__proto__":1,"__proto__":2`), "__proto__"],
+  ];
+  for (const [text, key] of twice) {
+    await assert.rejects(loadText(text), (e: Error) => {
+      assert.ok(e instanceof KitConfigError, text);
+      assert.ok(e.message.endsWith(`policy.json: ${JSON.stringify(key)} is written twice in the same object, and only the last one would count. Keep one.`), e.message);
+      return true;
+    }, text);
+  }
+});
+
+test("a very long key written twice is cut in the error", async () => {
+  const key = "k".repeat(5_000);
+  await assert.rejects(loadText(`{"${key}":1,"${key}":2}`), (e: Error) => e instanceof KitConfigError && /written twice/.test(e.message) && !e.message.includes("k".repeat(200)));
+});
+
+test("a key that comes up in two different objects, or only as a value, is not written twice", async () => {
+  const { policy } = await loadText(`{"schema":"sato.policy/v1","allow_venues":["schema"],"max_per_trade":{"base:USDC":"5","base:ETH":"5"}}`);
+  assert.deepEqual(policy.max_per_trade, { "base:USDC": "5", "base:ETH": "5" });
+  assert.deepEqual(policy.allow_venues, ["schema"]);
+  assert.equal(repeatedKey(`{"a":"a\\":","b":"{\\"a\\":1,\\"a\\":2}","c":["{","\\\\"],"d":"a"}`), null);
+  assert.equal(repeatedKey(`[{"a":1},{"a":{"a":[{"a":1},{"a":2}]}},"a","a"]`), null);
+  assert.equal(repeatedKey(`"a"`), null);
+  assert.equal(repeatedKey(`{}`), null);
 });
 
 test("RPC: opts wins over env, env over the fork default; testnet without a URL names the variable", async () => {

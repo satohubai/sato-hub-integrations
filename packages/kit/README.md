@@ -81,8 +81,26 @@ if you use its subpath.
   - `max_per_trade` must be a plain object that lists all its caps, and each `allow_*` list a plain array of
     texts. A `Map`, a class, inherited or hidden caps and an array with extra properties are refused. To
     build on defaults, copy them: `{ ...defaults, "base:USDC": "5" }`.
-  - One token capped under two spellings (`"base:USDC"` and `"base:usdc"`) gets the smallest of its caps.
-  - `parsePolicyFile` fills in the defaults, and refuses more than the kit's own check does. See the next point.
+  - `parsePolicyFile` fills in the defaults and refuses some limits that the kit's own check lets through. See
+    "`parsePolicyFile` refuses a limit that could not apply" below. It does not refuse everything that the check
+    refuses: a list with extra properties loses them.
+- **A `max_per_trade` cap covers one asset, however it is spelled.** The policy, the caller and the action may each
+  write the asset their own way. Every cap that names it counts, the smallest applies, and a malformed one refuses.
+  These are one asset, in capital or small letters:
+  - An EVM chain's own coin: its symbol (`ETH`, `BNB` on BNB Chain, `POL` or `MATIC` on Polygon), the zero address
+    and `0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee`. On Polygon also its contract,
+    `0x0000000000000000000000000000000000001010`.
+  - `solana:SOL` and the wrapped SOL mint, on `solana-devnet` too.
+  - A symbol and its address, for these tokens only: USDC, USDT and DAI on `ethereum`, `base`, `arbitrum`,
+    `optimism` and `polygon`; WETH on `base`; USDC on `base-sepolia`; USDC and USDT on `solana`; USDC on
+    `solana-devnet`.
+
+  **For any other token, write its address.** The kit does not guess which contract a symbol means, so a cap on
+  `"base:AERO"` applies only when the action also reports `AERO`, and nothing warns you. On EVM chains the wrapped
+  coin is another asset: a cap on `"base:ETH"` does not cover WETH.
+- **`allow_tokens` does not work this way.** It allows a token only as the action reports it, apart from capital and
+  small letters. A swap of SOL is reported under the wrapped mint, so a list with only `"solana:SOL"` refuses
+  it. List every spelling you want to allow.
 - **`parsePolicyFile` refuses a limit that could not apply.** `sato-kit` and its MCP server read
   `policy.json` with it, and stop with its error on a file it refuses. The error names the field and the entry.
   - A chain name this version does not know, in `max_per_trade`, `allow_chains`, `allow_tokens`,
@@ -92,7 +110,10 @@ if you use its subpath.
   - Two `max_per_trade` keys that differ only in upper and lower case. The kit compares tokens without case,
     Solana mints too, so it could not tell which cap you meant.
   - A `max_per_trade` built in code that is a `Map` or a class, or holds inherited or hidden caps.
-  - It does not check that a token exists, or that a key's token is written the way the kit reads it.
+  - It does not check that a token exists, or that the kit knows a key's symbol.
+- **A key written twice in the same object of `policy.json` is refused when the file is read.** JSON keeps only the
+  last one, so `{"base:USDC": "5", "base:USDC": "500"}` would have meant 500. This check needs the file's text:
+  `parsePolicyFile` gets an object that has already lost the first value, so it cannot see it.
 - **What the mainnet refusal at `execute` reads.** Unless the policy's `network` is `mainnet`,
   `execute` refuses a payload for a mainnet (`network_mainnet_not_enabled`), signs nothing and leaves
   the intent unused. It reads the payload: the chain name and chain id of a transaction, and for typed
@@ -269,7 +290,8 @@ Apart from the private key check, only the shape is checked for:
 the provider's native policy document. Each result lists what did not compile (`not_compiled`) with
 the reason, so a rule the provider cannot express is never silently dropped. A policy field that is
 missing or malformed throws a `PolicyFieldError` that lists every such field in `faults`, and nothing
-is compiled.
+is compiled. A cap covers the same spellings here as in the kit's own check (see "Honest limits"). A cap on a
+token symbol the kit has no address for is listed in `not_compiled`.
 
 ### CLI
 
@@ -1039,8 +1061,8 @@ What does not, and is refused with a message that names the chains that work:
 **Amounts and dollars.** The kit has no price for BNB or for any token on BNB Chain, so `usd_value` is
 null there. With a `max_usd_*` cap set, `unknown_verdict: "refuse"` (the default) refuses the spend.
 Use `max_per_trade` to cap by token. The key is the token's contract address, `"bnb:0x<token address>"`;
-only the native coin goes by its symbol (`"bnb:BNB"`). A key with a token's symbol, such as
-`"bnb:USDT"`, never matches what the kit reads from a transaction, and the pre-flight does not
+only the native coin goes by its symbol (`"bnb:BNB"`). The kit knows no token symbols on BNB Chain, so a key
+such as `"bnb:USDT"` never matches what it reads from a transaction, and the pre-flight does not
 warn you. `compilePrivyPolicy` and `compileTurnkeyPolicy` do report such a key, in `not_compiled`.
 Amounts are in base units, and USDT and USDC have 18 decimals on BNB Chain, not the 6 they have on most other chains: 1 USDT there is
 `"1000000000000000000"`.

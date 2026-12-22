@@ -7,8 +7,11 @@
 // fee rides on it. Nothing here orders, scores or compares the two.
 import type { OdaChain } from "../spec/index.js";
 import type { ActionContext, SolanaCluster, SolanaRpc } from "../types.js";
+import { SOLANA_STABLECOINS } from "./_stablecoins.js";
 import { ActionInputError, errorMessage, http } from "./_util.js";
 import { SOLANA_PUBKEY_PATTERN, WSOL_MINT, isPubkey } from "../solana/codec.js";
+
+export { SOLANA_STABLECOINS };
 
 export const SOLANA_CLUSTERS: SolanaCluster[] = ["solana", "solana-devnet"];
 /** Jupiter and Sato Route quote on mainnet only. */
@@ -20,21 +23,6 @@ export const SATO_SWAP_QUOTE_URL = "https://satohub.ai/api/swap/quote";
 
 export const SOLANA_SWAP_VENUES = ["sato", "direct", "jupiter"] as const;
 export type SolanaSwapVenue = (typeof SOLANA_SWAP_VENUES)[number];
-
-/**
- * Stablecoin mints per cluster, used only when no venue returned a USD
- * figure. ASSUMPTION stated wherever it is used: 1 unit = 1 USD.
- * Mainnet: Circle USDC and Tether USDT. Devnet: Circle's devnet USDC.
- */
-export const SOLANA_STABLECOINS: Record<SolanaCluster, Record<string, { symbol: string; decimals: number }>> = {
-  solana: {
-    EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v: { symbol: "USDC", decimals: 6 },
-    Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB: { symbol: "USDT", decimals: 6 },
-  },
-  "solana-devnet": {
-    "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU": { symbol: "USDC", decimals: 6 },
-  },
-};
 
 export const pubkeySchema = (description: string) => ({ type: "string", pattern: SOLANA_PUBKEY_PATTERN, description });
 export const clusterSchema = (chains: readonly string[]) => ({ type: "string", enum: [...chains], description: "Solana cluster." });

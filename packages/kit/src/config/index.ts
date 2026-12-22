@@ -5,7 +5,8 @@
 // What it reads:
 //   policy       <cwd>/policy.json, or opts.policyPath. Parsed with
 //                parsePolicyFile. No file → the default policy (fork network).
-//                A file that does not parse is an error, never silently the default.
+//                A file that does not parse, or holds a key twice, is an error,
+//                never silently the default.
 //   network      opts.network ?? policy.network. The effective network can only
 //                be as permissive as the policy file: asking for testnet or
 //                mainnet when the policy says less is refused. Mainnet is
@@ -47,12 +48,14 @@ import { POLICY_NETWORKS, POLICY_SCHEMA_ID, parsePolicyFile } from "../spec/inde
 import type { OdaChain, PolicyNetwork, SatoPolicy } from "../spec/index.js";
 import type { AnyAction, Clock, FixtureSource, Kit, KitFetch, RpcProvider, Signer } from "../types.js";
 import { loadModuleActions, loadResearchModeActions } from "../actions/modules/load.js";
+import { clean } from "../hub/bounded.js";
 import { hasGrant, moduleGate, parseKitModules } from "../modules.js";
 import type { KitModule } from "../modules.js";
 import { createReadOnlyKit } from "../read-only-kit.js";
 import { withReadable } from "../send-errors.js";
 import { KIT_MODES, actionsInMode } from "../surface/index.js";
 import type { KitMode } from "../surface/index.js";
+import { repeatedKey } from "./repeated-key.js";
 
 export const DEFAULT_FORK_RPC_URL = "http://127.0.0.1:8545";
 export const SATO_DIR = ".sato";
@@ -155,6 +158,8 @@ async function readPolicy(path: string, explicit: boolean): Promise<{ policy: Sa
   } catch (e) {
     throw withReadable(new KitConfigError(`${path} is not valid JSON: ${(e as Error).message}`), path);
   }
+  const twice = repeatedKey(text);
+  if (twice !== null) throw withReadable(new KitConfigError(`${path}: ${JSON.stringify(clean(twice, 80))} is written twice in the same object, and only the last one would count. Keep one.`), path);
   const parsed = parsePolicyFile(json);
   if (!parsed.ok) throw withReadable(new KitConfigError(`${path}: ${parsed.error}`), path);
   return { policy: parsed.policy, path };

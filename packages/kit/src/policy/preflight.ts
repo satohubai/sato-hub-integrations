@@ -24,6 +24,7 @@
 import { allowlistPermits, BASE_UNITS_RE } from "../spec/index.js";
 import type { PolicyRuleId, Refusal } from "../spec/index.js";
 import type { EvaluatePreflight, PreflightFacts, PreflightResult } from "../types.js";
+import { assetOf } from "./asset.js";
 import { OPT_IN_CHAINS, OPT_IN_LIMIT, optInMessage } from "./chain-network.js";
 import { isUsd, malformed, NEEDS, networkName, readList, tokenCapKeys, whatIs } from "./fields.js";
 
@@ -144,11 +145,12 @@ export const evaluatePreflight: EvaluatePreflight = (policy, facts: PreflightFac
     const key = `${facts.chain}:${facts.token}`;
     const found = tokenCapKeys(max_per_trade);
     if (!("keys" in found)) out.push(malformed("max_per_trade", NEEDS.tokenCaps, found.key?.slice(0, 80) ?? found.observed));
-    // A policy built in code can cap one token under two spellings. Every cap
-    // that matches holds, so the smallest decides. Solana addresses are compared
-    // without case too: a cap can then bind a token it does not name, never miss
-    // the one it names.
-    const same = "keys" in found ? found.keys.filter((k) => k.toLowerCase() === key.toLowerCase()) : [];
+    // A policy can cap one asset under more than one spelling (base:ETH and
+    // base:0xeeee...). Every cap that names the asset holds, so the smallest
+    // decides. Solana addresses are compared without case too: a cap can then
+    // bind a token it does not name, never miss the one it names.
+    const asset = assetOf(key);
+    const same = "keys" in found ? found.keys.filter((k) => assetOf(k) === asset) : [];
     const caps = same.sort().map((k) => {
       const written: unknown = max_per_trade[k]; // once: it can be a getter
       return { written, most: String(written) };

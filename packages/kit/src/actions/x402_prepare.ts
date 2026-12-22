@@ -24,6 +24,7 @@ import { chainLabel, chainNetwork } from "../policy/chain-network.js";
 import { malformed, readList } from "../policy/fields.js";
 import { withReadable } from "../send-errors.js";
 import { clean } from "../hub/bounded.js";
+import { STABLECOINS } from "./_stablecoins.js";
 import { ActionInputError, ActionRefusedError, baseUnits, http, obj } from "./_util.js";
 
 const ID = "x402.prepare";
@@ -68,19 +69,14 @@ function notUsable(network: string): string | null {
   return `${what}. Chains that work: ${WORKS_ON}`;
 }
 
-/** USDC, whose base units are 10^-6 USD. Only these get a usd_value; any other asset is null (unknown price). */
-const USDC: Record<string, true> = {
-  "base:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913": true,
-  "base-sepolia:0x036cbd53842c5426634e7929541ec2318f3dcf7e": true,
-  "ethereum:0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48": true,
-  "polygon:0x3c499c542cef5e3811e1192ce70d8cc03d5c3359": true,
-  "arbitrum:0xaf88d065e77c8cc2239327c5edb3a432268e5831": true,
-  "optimism:0x0b2c639c533813f4aa9d7837caf62653d097ff85": true,
-};
-
-/** Whether an asset is the chain's own USDC, one of the table above. */
+/**
+ * Whether an asset is the chain's own USDC, whose base units are 10^-6 USD. Only
+ * that gets a usd_value; any other asset is null (unknown price).
+ */
 export function isUsdc(chain: string, asset: string): boolean {
-  return Object.hasOwn(USDC, `${chain}:${asset.toLowerCase()}`);
+  const tokens = Object.hasOwn(STABLECOINS, chain) ? STABLECOINS[chain]! : {};
+  const address = asset.toLowerCase();
+  return Object.hasOwn(tokens, address) && tokens[address]!.symbol === "USDC";
 }
 
 /**
@@ -277,7 +273,7 @@ export async function buildX402Prepare(input: unknown, ctx: ActionContext): Prom
     }
     const chain = req.chain as OdaChain;
     const unsigned: UnsignedX402Payment = { kind: "x402_payment", network: req.network, resource: req.resource, pay_to: req.pay_to, asset: req.asset, amount: req.amount };
-    const usd = USDC[`${chain}:${req.asset.toLowerCase()}`] ? Number(req.amount) / 1e6 : null;
+    const usd = isUsdc(chain, req.asset) ? Number(req.amount) / 1e6 : null;
     // Named when the kit has a signer that answers: execute then pays from this account only.
     const payer = chain.startsWith("solana") ? null : await Promise.resolve().then(() => ctx.signer?.address(chain)).catch(() => null) ?? null;
     return {

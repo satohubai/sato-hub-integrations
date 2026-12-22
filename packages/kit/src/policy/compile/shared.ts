@@ -4,6 +4,7 @@
  */
 import type { SatoPolicy } from "../../spec/index.js";
 import type { NotCompiled } from "./cdp.js";
+import { assetOf, isNativeAsset } from "../asset.js";
 import { OPT_IN_CHAINS, chainLabel } from "../chain-network.js";
 import { POLICY_FIELDS, readPolicyFields } from "../fields.js";
 import type { PolicyField } from "../fields.js";
@@ -22,9 +23,6 @@ export const EVM_CHAIN_IDS: Record<string, number> = {
   bnb: 56,
 };
 
-/** The symbols of each chain's own coin. A chain missing here uses ETH, so a new chain with another coin must be added. */
-const NATIVE: Record<string, readonly string[]> = { polygon: ["POL", "MATIC"], bnb: ["BNB"] };
-const nativeSymbols = (chain: string) => NATIVE[chain] ?? ["ETH"];
 export const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
 
 function split(entry: string): [string, string] {
@@ -121,19 +119,24 @@ export function plan(policy: CheckedPolicy, signer: string, network?: string): P
     if (!inScope(c)) continue;
     const v = BigInt(policy.max_per_trade[k]!);
     const id = EVM_CHAIN_IDS[c];
-    if (id !== undefined && nativeSymbols(c).includes(t.toUpperCase())) {
+    const asset = assetOf(k);
+    const native = id !== undefined && isNativeAsset(asset);
+    if (native) {
       const prev = nativeCaps.get(id);
       nativeCaps.set(id, prev === undefined || v < prev ? v : prev);
       unscopedCaps.push(k);
-    } else if (id !== undefined && ADDRESS_RE.test(t)) {
+    }
+    // The chain's own coin written as an address also keeps its rule on that address, as before.
+    const address = native ? t : asset.slice(asset.indexOf(":") + 1);
+    if (id !== undefined && ADDRESS_RE.test(address)) {
       // One token capped under two spellings gets one rule, with the smallest cap.
-      const token = t.toLowerCase() as `0x${string}`;
+      const token = address.toLowerCase() as `0x${string}`;
       const prev = tokenCaps.find((x) => x.chain_id === id && x.token === token);
       if (!prev) tokenCaps.push({ chain: c, chain_id: id, token, max: v });
       else if (v < prev.max) prev.max = v;
-    } else symbolCaps.push(k);
+    } else if (!native) symbolCaps.push(k);
   }
-  if (symbolCaps.length) not.push({ field: "max_per_trade", reason: `A cap needs a native symbol or the token's 0x address on an EVM chain; not compiled: ${symbolCaps.join(", ")}.` });
+  if (symbolCaps.length) not.push({ field: "max_per_trade", reason: `A cap needs the token's 0x address on an EVM chain, or a symbol this kit knows there; not compiled: ${symbolCaps.join(", ")}.` });
   if (tokenCaps.length) not.push({ field: "max_per_trade", reason: "ERC-20 caps cover transfer(recipient, amount) only; transferFrom, approve and swaps through a router are not capped by this document." });
   const minCap = nativeCaps.size ? [...nativeCaps.values()].reduce((m, v) => (v < m ? v : m)) : null;
 
