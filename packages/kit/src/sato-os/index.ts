@@ -17,8 +17,9 @@ import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { payloadNetwork } from "../policy/payload-network.js";
 import { CHECK_FIRST } from "../intent/request.js";
-import { canonicalJson, type PreparedIntent } from "../spec/index.js";
-import type { IntentStore, KitPreparedIntent, PreparedRequest } from "../types.js";
+import { storeMessage } from "../send-errors.js";
+import { canonicalJson, type PreparedIntent, type Receipt } from "../spec/index.js";
+import type { IntentStore, KitPreparedIntent, PreparedRequest, ReceiptLog } from "../types.js";
 import { KIT_USER_AGENT } from "../version.js";
 
 export const SATO_OS_CONFIG_FILE = "sato-os.json";
@@ -205,6 +206,16 @@ export type ProposeOptions = {
    * arrived. The hand-off itself does not check max_usd_per_day.
    */
   intents?: IntentStore;
+  /**
+   * OPTIONAL (additive). The same kit's receipts (`kit.receipts`). With them, an
+   * intent is not proposed when a receipt says it was refused, expired or sent,
+   * nor when the log has no receipt of it or cannot be read. Pass them together
+   * with `intents`: where a directory cannot be synced, a power cut can lose the
+   * "used" mark there and keep the receipt. Without them that case is not
+   * covered: the intent is filed while its request_id reads `not_sent` or
+   * `expired`, and a new request_id could then pay twice.
+   */
+  receipts?: Pick<ReceiptLog, "read">;
 };
 
 export type ProposeResult = {
@@ -249,6 +260,24 @@ export function proposalArguments(prepared: PreparedIntent, opts: { agentId?: st
 }
 
 /**
+ * Throws when a receipt says the intent is out of use, as execute does. No lock
+ * is needed: whoever ends an intent after this read consumed it first, and
+ * markHandedOff then fails.
+ */
+async function assertNotEnded(id: string, receipts: Pick<ReceiptLog, "read">): Promise<void> {
+  let past: Receipt[];
+  try {
+    past = (await receipts.read()).filter((r) => r.intent_id === id);
+  } catch (e) {
+    throw new SatoOsError("refused_intent", `Not proposed: the receipts could not be read (${storeMessage(e)}), so an earlier send of intent ${id} cannot be ruled out. ${CHECK_FIRST}`);
+  }
+  // prepare writes one before it answers, so none at all means another kit's log.
+  if (past.length === 0) throw new SatoOsError("refused_intent", `Not proposed: intent ${id} has no receipt in the \`receipts\` log given. Pass the receipts of the kit that prepared it.`);
+  const ended = past.find((r) => r.status === "executed" || r.status === "failed") ?? past.find((r) => r.status !== "prepared");
+  if (ended) throw new SatoOsError("refused_intent", `Not proposed: a receipt says ${ended.status} for intent ${id}, so it is out of use. ${CHECK_FIRST}`);
+}
+
+/**
  * Marks the intent as handed off, or throws when it cannot be. consume() is
  * atomic and is the same step execute takes, so one intent goes one way only.
  */
@@ -273,7 +302,8 @@ async function markHandedOff(prepared: KitPreparedIntent, intents: IntentStore):
  * mainnet. This reads the object it is given and cannot check its HMAC.
  * An intent made with a request_id needs `intents`, and is marked there before
  * the call (see ProposeOptions); without `intents` the kit never learns that an
- * intent was proposed, and its execute can still send it.
+ * intent was proposed, and its execute can still send it. Pass `receipts` too:
+ * they stop an intent whose mark in `intents` was lost (see ProposeOptions).
  * Pass prepare's result unchanged, or always pass `intents`. The `request`
  * field is all that says an intent was made with a request_id; when a caller
  * drops it (a copy, a schema that strips unknown keys) and passes no `intents`,
@@ -316,6 +346,7 @@ export async function proposeIntent(prepared: KitPreparedIntent, opts: ProposeOp
   };
   const url = `${base}${opts.mcpEndpoint ?? "/api/os/mcp"}`;
   const init = { method: "POST", headers: headers(opts.token), body: JSON.stringify(rpc), signal: AbortSignal.timeout(opts.timeoutMs ?? DEFAULT_TIMEOUT_MS) };
+  if (opts.receipts) await assertNotEnded(prepared.intent_id, opts.receipts);
   if (opts.intents) await markHandedOff(prepared, opts.intents); // last: only the call itself can still fail
   const res = await f(url, init);
   const json = (await res.json().catch(() => null)) as

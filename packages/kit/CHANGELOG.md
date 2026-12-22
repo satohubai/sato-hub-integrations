@@ -179,7 +179,10 @@
     `intents`, any intent is marked as used in the store before the call: `execute` and a second
     proposal refuse it, its `request_id` reads `uncertain` and its USD value counts in the daily total
     through the UTC day the intent expires, also when the call fails. The hand-off does not check
-    `max_usd_per_day`.
+    `max_usd_per_day`. With the new option `receipts` (`kit.receipts`), it also refuses an intent whose
+    receipt says `refused`, `expired`, `executed` or `failed`, one that has no receipt there, and any
+    intent when the log cannot be read. That covers a "used" mark lost in a power cut; without
+    `receipts` it is not covered.
   - For an intent with a `request_id`, a `refused` receipt stops `execute` for good, as an `expired` one
     does, also when the intent's "used" mark was lost in a power cut. An intent its request record does
     not name says that an earlier send cannot be ruled out, also after it expired; it no longer suggests

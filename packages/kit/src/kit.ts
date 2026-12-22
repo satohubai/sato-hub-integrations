@@ -797,8 +797,10 @@ export function createKit(opts: KitOptions): Kit {
   /**
    * Takes an unsent intent of a request_id out of use for good, then records
    * why. consume() is atomic on every store, one without withLock too: from
-   * here on no execute and no proposeIntent gets the intent. So for an intent
-   * with a request_id an `expired` receipt always means "retired, never sent".
+   * here on no execute and no proposeIntent gets the intent. If a power cut
+   * loses that mark, the receipt still stops execute, and proposeIntent when it
+   * is given `receipts`. So for an intent with a request_id an `expired`
+   * receipt means "retired, never sent".
    * null = something else took it first. A stop between the two steps leaves it
    * consumed without a receipt, which reads `uncertain`.
    */

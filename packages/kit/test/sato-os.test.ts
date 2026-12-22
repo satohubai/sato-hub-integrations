@@ -4,7 +4,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type Server, type IncomingMessage } from "node:http";
-import { mkdtemp, readFile, stat, readdir } from "node:fs/promises";
+import { mkdtemp, readFile, rename, stat, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,9 +13,13 @@ import type { KitPreparedIntent } from "../src/types.js";
 import { KIT_USER_AGENT } from "../src/version.js";
 import { createKit } from "../src/kit.js";
 import { memoryIntentStore } from "../src/intent/index.js";
+import { memoryReceiptLog } from "../src/receipts/index.js";
+import { SignerNotSentError } from "../src/signers/shared.js";
 import type { IntentStore, PrepareAction, Signer } from "../src/types.js";
-import { SECRET, okSim, policy, rpc, sendAction } from "./kit-fixtures.js";
-import { STORE_KINDS, TTL_MS, spendKit, spentToday, stubSigner } from "./spend-fixtures.js";
+import { SECRET, T0, okSim, policy, rpc, sendAction } from "./kit-fixtures.js";
+import { MAINNET, PAY, payKit, plain, prep } from "./request-fixtures.js";
+import { STORE_KINDS, TTL_MS, inTemp, spendKit, spentToday, stubSigner, thrown } from "./spend-fixtures.js";
+import type { Stores } from "./spend-fixtures.js";
 
 const TOKEN = "sato_os_testtoken_0123456789abcdef";
 type Seen = { path: string; headers: IncomingMessage["headers"]; body: any };
@@ -218,6 +222,84 @@ test("B3: with `intents`, an intent without a request_id is marked too", async (
   await hand(p, intents);
   await assert.rejects(kit.execute({ intent_id: p.intent_id }), /already used/);
 });
+
+const signerThrows = (e: () => Error) => stubSigner([], { async sendTransaction() { throw e(); } });
+/** How an intent of a request_id gets a receipt that ends it, and what the request then reads. */
+const ENDED: [string, string, string, (stores: Stores, id: string) => Promise<unknown>][] = [
+  ["a person declined it", "refused", "not_sent", (stores, id) => thrown(payKit(stores, { signer: signerThrows(() => new SignerNotSentError("declined")) }).execute({ intent_id: id }))],
+  ["it was retired for another policy network", "refused", "not_sent", (stores) => thrown(prep(payKit(stores, { policy: MAINNET }), PAY))],
+  ["it was retired as expired", "expired", "expired", (stores) => prep(payKit(stores, { clock: () => T0 + TTL_MS }), PAY)],
+  ["it was sent", "executed", "executed", (stores, id) => payKit(stores).execute({ intent_id: id })],
+  ["it may have been sent", "failed", "uncertain", (stores, id) => thrown(payKit(stores, { signer: signerThrows(() => new Error("socket hang up")) }).execute({ intent_id: id }))],
+];
+/** A power cut where the directory could not be synced: the "used" mark (a rename) is gone, the receipt is kept. */
+const loseMark = (dir: string, id: string) => rename(join(dir, "intents", `${id}.consumed.json`), join(dir, "intents", `${id}.json`));
+
+for (const [name, status, state, end] of ENDED) {
+  test(`with \`receipts\`, an intent whose used mark was lost is not proposed when its receipt says ${status} (${name})`, () => inTemp(async (dir) => {
+    const stores = STORE_KINDS["file store"]!(dir);
+    const kit = payKit(stores);
+    const a = await prep(kit, PAY) as KitPreparedIntent; // the caller still holds this object: it says "prepared"
+    await end(stores, a.intent_id);
+    await loseMark(dir, a.intent_id);
+    assert.equal((await prep(kit, PAY)).request?.state, state);
+    const n = seen.length;
+    const e = await thrown<SatoOsError>(hand(a, stores.intents, { receipts: stores.receipts, clock: () => T0 }));
+    assert.ok(e instanceof SatoOsError && e.code === "refused_intent", String(e));
+    assert.ok(e.message.includes(`a receipt says ${status}`), e.message);
+    assert.match(e.message, /check the receipts and the chain before using another request_id/);
+    assert.equal(seen.length, n, "a request left");
+    assert.equal(await stores.intents.consumed!(a.intent_id), false); // refused before it was marked
+    assert.equal((await prep(kit, PAY)).request?.state, state);
+  }));
+}
+
+test("with `receipts`, an intent that is still prepared is proposed and marked as before, with and without a request_id", () => inTemp(async (dir) => {
+  const stores = STORE_KINDS["file store"]!(dir);
+  const kit = payKit(stores);
+  const [a, b] = [await prep(kit, PAY) as KitPreparedIntent, await plain(kit, { ...PAY, amount: "1" }) as KitPreparedIntent];
+  for (const p of [a, b]) {
+    assert.equal((await hand(p, stores.intents, { receipts: kit.receipts, clock: () => T0 })).proposal_id, "int-42");
+    assert.equal(await stores.intents.consumed!(p.intent_id), true);
+  }
+  assert.equal((await prep(kit, PAY)).request?.state, "uncertain");
+}));
+
+test("`receipts` is read for an intent without a request_id, and without `intents`, too", () => inTemp(async (dir) => {
+  const stores = STORE_KINDS["file store"]!(dir);
+  const p = await plain(payKit(stores), PAY) as KitPreparedIntent;
+  await thrown(payKit(stores, { signer: signerThrows(() => new SignerNotSentError("declined")) }).execute({ intent_id: p.intent_id }));
+  await loseMark(dir, p.intent_id);
+  const n = seen.length;
+  for (const intents of [stores.intents, undefined]) {
+    await assert.rejects(hand(p, intents, { receipts: stores.receipts, clock: () => T0 }), /a receipt says refused/);
+  }
+  assert.equal(seen.length, n);
+}));
+
+test("receipts that cannot be read, or that do not have the intent, stop the hand-off before anything is marked", async () => {
+  const stores = STORE_KINDS["memory store"]!("");
+  const p = await prep(payKit(stores), PAY) as KitPreparedIntent;
+  const n = seen.length;
+  const broken = { ...stores.receipts, read: async () => { throw new Error("disk gone"); } };
+  for (const [receipts, says] of [[broken, /disk gone/], [memoryReceiptLog(), /no receipt in the `receipts` log given/]] as const) {
+    await assert.rejects(hand(p, stores.intents, { receipts, clock: () => T0 }), (e: unknown) => e instanceof SatoOsError && e.code === "refused_intent" && says.test(e.message));
+  }
+  assert.equal(seen.length, n);
+  assert.equal(await stores.intents.consumed!(p.intent_id), false);
+});
+
+test("without `receipts` the hand-off is what it was: `intents` alone cannot see a lost mark, and the README says so", () => inTemp(async (dir) => {
+  const stores = STORE_KINDS["file store"]!(dir);
+  const kit = payKit(stores);
+  const a = await prep(kit, PAY) as KitPreparedIntent;
+  await thrown(prep(payKit(stores, { policy: MAINNET }), PAY));
+  await loseMark(dir, a.intent_id);
+  assert.equal((await hand(a, stores.intents, { clock: () => T0 })).proposal_id, "int-42");
+  assert.equal((await prep(kit, PAY)).request?.state, "not_sent");
+  const readme = await readFile(new URL("../../README.md", import.meta.url), "utf8");
+  assert.match(readme, /\*\*Pass the kit's receipts as `receipts` too\.\*\*[^\n]*Without it[^\n]*`not_sent`/);
+}));
 
 test("a proposed intent counts in the daily total through the UTC day it expires, and the hand-off does not check the cap", async () => {
   const lateEvening = Date.UTC(2026, 8, 28, 23, 58); // it expires after midnight
