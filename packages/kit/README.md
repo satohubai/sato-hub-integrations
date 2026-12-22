@@ -268,6 +268,8 @@ Hub is not asked, so it works when the Hub cannot be reached. It needs no valid 
 - **`stop` and `resume` say done only when they can see it.** If this user cannot look into `.sato/` (the kit
   runs as another user, say), `stop` writes nothing and exits 1 with `stop_failed`, and `resume` exits 1 with
   `stop_not_ended`. That kit may still be running: run the command as its user. `doctor` says the same.
+  When `resume` removed the stop and could not put that on the disk, it says that the stop has ended, with a
+  note that it may come back after a power cut.
 - **`resume` is the only command that ends a stop.** No MCP tool or adapter tool does, and the package exports
   no function for it other than the CLI's own entry point (`runCli` in `@satohub/kit/cli`). **The CLI cannot
   tell who types it.** An agent with a shell in the folder, or one that can write there, can end the stop too.
@@ -286,9 +288,14 @@ Hub is not asked, so it works when the Hub cannot be reached. It needs no valid 
 3. as the last step before the signer is called. Refused here, nothing is signed, a `refused` receipt is
    written and the USD is released, but the intent is out of use: prepare a new one;
 4. between signing and sending, where this package does the sending. Refused here, nothing is sent, but a
-   signature exists. The kit calls that an uncertain send: `UncertainSendError`, with the USD counted. If a
-   signer of your own then calls this package's signer again with the same payload, any refusal of that second
-   call is an uncertain send too, because the first one may have gone out.
+   signature exists. The kit calls that an uncertain send: `UncertainSendError`, with the USD counted.
+
+**A signer of your own that tries twice.** If it calls this package's signer again with the same payload, a
+refusal of that second call is an uncertain send too, but only when the first call got as far as this package's
+own read before sending (step 4). The kit cannot see an earlier try, and takes a refusal of the second as "not
+sent", when that read never ran: with `cdpSigner`, with your own signer under `humanApprove`, with a copy of the
+payload, or when your signer does the sending. So a signer that may already have sent something must never pass
+on a later "not sent" error (one with `notSent: true`). Throw a plain error instead, and the USD stays counted.
 
 The intent's expiry is read again at step 3 as well, stop or no stop. A signature made in time is still sent.
 An action outside the kit's modules is refused before the stop is read, so its error names the module, not the

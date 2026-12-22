@@ -173,7 +173,26 @@ test("CLI: a stop that cannot be written says that the kit is not stopped; one t
   assert.deepEqual([c.code, c.body().result.stopped], [0, true]);
 }));
 
-test("CLI: a stop that failed to write is an error with exit 1", { skip: process.getuid?.() === 0 }, () => inDir((cwd) => {
+test("CLI: resume that removed the stop but could not sync the folder says it has ended, and that it may come back", { skip: process.getuid?.() === 0 || process.platform === "win32" }, () => inDir(async (cwd) => {
+  const sato = join(cwd, ".sato");
+  for (const args of [["resume", "--json"], ["resume"]]) {
+    await setStop(sato);
+    chmodSync(sato, 0o300); // names can be removed, but the folder cannot be opened to sync it
+    let r;
+    try {
+      r = cli(cwd, args);
+    } finally {
+      chmodSync(sato, 0o700);
+    }
+    assert.ok(!existsSync(join(sato, "stop.json")), "the stop is gone: the kit can sign again");
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /may come back after a power cut/);
+    assert.doesNotMatch(r.stdout + r.stderr, /still stopped/);
+    if (args[1]) assert.deepEqual([r.body().result.stopped, r.body().result.was_stopped], [false, true]);
+  }
+}));
+
+test("CLI: a stop that failed to write is an error with exit 1",{ skip: process.getuid?.() === 0 }, () => inDir((cwd) => {
   mkdirSync(join(cwd, ".sato"), { mode: 0o500 });
   const r = cli(cwd, ["stop", "--json"]);
   assert.deepEqual([r.code, r.body().ok, r.body().error.code], [1, false, "stop_failed"]);

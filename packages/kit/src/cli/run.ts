@@ -283,9 +283,14 @@ async function cmdResume(p: Parsed, io: CliIo): Promise<Out> {
   const dir = satoDirOf(io);
   let failed: unknown = null;
   const was = await endStop(dir).catch((e: unknown) => { failed = e; return null; });
+  const why = failed ? ` (${doorMessage(failed)})` : "";
+  const seen = await stopEntry(dir);
+  // Removed, and only the last sync failed: the kits here read no stop, so "still stopped" would be wrong.
+  if (was === null && seen === "absent") {
+    return { result: { ...stoppedResult(true, false, io), note: `the removal could not be put on the disk${why}, so the stop may come back after a power cut. Look again after one` } };
+  }
   if (was === null || (await readStop(dir)).stopped) {
-    const why = failed ? ` (${doorMessage(failed)})` : "";
-    throw new CliError("stop_not_ended", (await stopEntry(dir)) === "unseen"
+    throw new CliError("stop_not_ended", seen === "unseen"
       ? `this command ended no stop: this user cannot look into ${dir}${why}, so whether one is set there is not known. A kit that cannot look there either is still stopped. Run resume as the user who runs the kit.`
       : `this folder's kit is still stopped: ${failed ? `the stop could not be removed${why}` : "it was stopped again at the same moment"}. See ${join(dir, STOP_FILE)}.`);
   }
@@ -423,9 +428,9 @@ function human(command: Command, out: Out): string {
     ].join("\n") + "\n";
   }
   if (command === "resume") {
-    const r = out.result as { was_stopped: boolean; folder: string };
+    const r = out.result as { was_stopped: boolean; folder: string; note?: string };
     return r.was_stopped
-      ? `The stop has ended: the kit in ${r.folder} can prepare and execute again.\nAn intent prepared before the stop can run too, until it expires.\n`
+      ? `The stop has ended: the kit in ${r.folder} can prepare and execute again.\nAn intent prepared before the stop can run too, until it expires.\n${r.note ? `Note: ${r.note}.\n` : ""}`
       : `The kit in ${r.folder} was not stopped. Nothing changed.\n`;
   }
   return JSON.stringify(out.result ?? out.intent ?? out.receipt, null, 2) + "\n";
