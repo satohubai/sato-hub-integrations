@@ -50,6 +50,9 @@ Rename `.env-local` to `.env` and set `CDP_API_KEY_ID`, `CDP_API_KEY_SECRET`, `C
 `OPENAI_API_KEY`. `SATO_RPC_URL_BASE_SEPOLIA` is the RPC the kit simulates against (defaults to
 `RPC_URL`).
 
+`SATO_RPC_URL_BASE` must be set to see the `chain_allowlist` refusal for a Base swap; without it the
+kit stops earlier, at the allowance read, and prepares nothing.
+
 Set one more variable, `SATO_INTENT_SECRET`: 64 hex characters, which `openssl rand -hex 32` makes.
 The Sato Kit uses it to bind each `intent_id` to its exact transaction. Keep the same value between
 runs, and keep it out of version control with the other keys. If it changes, intents prepared before
