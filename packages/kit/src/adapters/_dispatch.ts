@@ -25,6 +25,8 @@ import { approvalHints } from "../spec/index.js";
 import type { PreparedIntent, Refusal, SatoPolicy } from "../spec/index.js";
 import { doorMessage, sendErrorDetails } from "../send-errors.js";
 import type { SendErrorDetails } from "../send-errors.js";
+import { moduleErrorDetails, moduleGate } from "../modules.js";
+import type { KitModule } from "../modules.js";
 import type { AnyAction, Kit } from "../types.js";
 
 export type AdapterOptions = {
@@ -50,10 +52,14 @@ export type ErrorCode =
   | "not_configured"
   | "uncertain_send"
   | "sent_not_recorded"
+  | "module_not_enabled"
   | "error";
 
-/** The send fields are present only with the codes "uncertain_send" and "sent_not_recorded". */
-export type ToolError = { code: ErrorCode; message: string; refusals?: Refusal[] } & Partial<Omit<SendErrorDetails, "code">>;
+/**
+ * The send fields are present only with the codes "uncertain_send" and "sent_not_recorded"; `module`
+ * only with "module_not_enabled", when one module would allow the action.
+ */
+export type ToolError = { code: ErrorCode; message: string; refusals?: Refusal[]; module?: KitModule } & Partial<Omit<SendErrorDetails, "code">>;
 
 export type ToolEnvelope =
   | { ok: true; tool: string; result: unknown }
@@ -100,6 +106,8 @@ function errOf(tool: string, e: unknown): ToolEnvelope {
   // First: the message quotes the signer's own words, which the text tests below could misread.
   const sent = sendErrorDetails(e);
   if (sent) return { ok: false, tool, error: { ...sent, message } };
+  const outside = moduleErrorDetails(e);
+  if (outside) return { ok: false, tool, error: { ...outside, message } };
   const refusals = (e as { refusals?: unknown })?.refusals;
   if (Array.isArray(refusals) && refusals.length) {
     return { ok: false, tool, error: { code: "policy_refused", message, refusals: refusals as Refusal[] } };
@@ -117,12 +125,19 @@ async function readActionsStatus(opts: AdapterOptions): Promise<unknown | null> 
 
 /** Builds the tool list and the dispatcher for one kit. Pure apart from the calls it makes. */
 export function kitSurface(kit: Kit, opts: AdapterOptions = {}): KitSurface {
-  const defs = toolDefinitions({ actions: opts.actions ?? coreActions(), toolsets: opts.toolsets ?? "default" });
+  const actions = opts.actions ?? coreActions();
+  const modules = kit.modules; // the kit's own set: there is no option here to widen it
+  const gate = modules ? moduleGate(modules, actions) : null;
+  const defs = toolDefinitions({ actions, toolsets: opts.toolsets ?? "default", modules });
   const byName = new Map(defs.map((d) => [d.name, d]));
 
   async function call(name: string, args: unknown): Promise<ToolEnvelope> {
     const def = byName.get(name) ?? null;
-    if (!def) return { ok: false, tool: name, error: { code: "unknown_tool", message: `no tool "${name}" in this profile` } };
+    if (!def) {
+      const outside = gate?.refusalForName(name);
+      if (outside) return errOf(name, outside);
+      return { ok: false, tool: name, error: { code: "unknown_tool", message: `no tool "${name}" in this profile` } };
+    }
     const bad = checkInput(def, args);
     if (bad) return { ok: false, tool: name, error: { code: "invalid_input", message: bad } };
     const input = (args ?? {}) as Record<string, unknown>;
@@ -161,8 +176,10 @@ export function kitSurface(kit: Kit, opts: AdapterOptions = {}): KitSurface {
       return { ok: true, tool: name, result: { results } };
     }
     if (name === "actions_describe") {
-      const target = resolveTool(toolDefinitions({ actions: opts.actions ?? coreActions(), toolsets: "all" }), String(input.action ?? ""));
+      const target = resolveTool(toolDefinitions({ actions, toolsets: "all", modules }), String(input.action ?? ""));
       if (!target || !target.oda_id) {
+        const outside = gate?.refusalForName(String(input.action ?? ""));
+        if (outside) return errOf(name, outside);
         return { ok: false, tool: name, error: { code: "invalid_input", message: `no action "${String(input.action)}"` } };
       }
       const descriptor = kit.describe(target.oda_id);
@@ -173,7 +190,7 @@ export function kitSurface(kit: Kit, opts: AdapterOptions = {}): KitSurface {
         return { ok: false, tool: name, error: { code: "not_configured", message: "status needs the kit's policy; pass { policy } to the adapter" } };
       }
       const actionsStatus = await readActionsStatus(opts);
-      return { ok: true, tool: name, result: buildStatus({ policy: opts.policy, tools: defs, signerKind: opts.signerKind ?? null, actionsStatus }) };
+      return { ok: true, tool: name, result: buildStatus({ policy: opts.policy, tools: defs, signerKind: opts.signerKind ?? null, actionsStatus, modules }) };
     }
     return { ok: false, tool: name, error: { code: "unknown_tool", message: `no handler for meta tool "${name}"` } };
   }

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Load only the modules you choose (additive).** `research`, `trading`, `payments`, `identity` and
+  `automation` (nothing to run yet). Set `SATO_MODULES`, pass `--modules` to `read`, `prepare`, `mcp` or
+  `doctor`, or give `createKit` / `loadKitFromEnv` a `modules` list. Research is always included. The kit
+  refuses an action of any other module at `read`, `prepare`, `describe` and `execute`, also for an intent
+  prepared earlier with more modules, with `ModuleNotEnabledError` (code `module_not_enabled`). With no list
+  nothing changes. An action of your own states its `module`; once a list is chosen, one that states none is
+  refused. This does not stop code in the same process, or an agent that can change the configuration or
+  start the CLI itself. See "Modules" in the README.
+- **The CLI and the MCP server load signer, Safe, intent and receipt code only when something can be
+  prepared (additive).** With research alone they load none of it. `--mode research` with no list still
+  loads the code of its Safe lookup, and no signer or intent code. The new entry point
+  `@satohub/kit/research` gives the same to library users; the root entry still loads everything.
 - **MCP clients no longer report a completed send as an error (fix, additive).** The output schema of
   `execute` required `tx_hash` to be a 32-byte hash. The receipt of a Solana transaction, a signed message or
   a Safe proposal has `tx_hash: null`. An MCP client that checks results against the schema, as the official

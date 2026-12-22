@@ -12,6 +12,10 @@ import type { DriftReport } from "./drift.js";
 // send-errors.ts loads only the Solana codec, which needs node:crypto and no package.
 import { doorMessage, redactText, sendErrorDetails } from "../send-errors.js";
 import type { SendErrorDetails } from "../send-errors.js";
+// modules.ts imports nothing.
+import { AUTOMATION_NOTE, hasGrant, moduleErrorDetails, moduleGate } from "../modules.js";
+import type { KitModule } from "../modules.js";
+import type { AnyAction } from "../types.js";
 
 export type CliIo = {
   stdout: (s: string) => void;
@@ -45,8 +49,16 @@ Usage:
 <action> is an action id (swap.prepare) or a tool name (swap_prepare).
 mcp --mode: research reads and quotes only; trade also has the prepare tools and
 execute. Without --mode it is trade when SATO_SIGNER is set, else research.
-Options: --json  --policy <file>  --rpc <url>  --help  --version
-Config: ./policy.json, ./.sato/, SATO_RPC_URL_<CHAIN>, SATO_SIGNER. Fork network by default.
+--modules <list> (read, prepare, mcp, doctor) loads only these, separated by commas:
+  research    reads and quotes; always on, and alone it loads no signer, key or .sato/
+  trading     swaps, bridges, approval revokes, multisig lookups and proposals
+  payments    x402 payments, Solana transfers
+  identity    ERC-8004 registration
+  automation  nothing to run yet
+SATO_MODULES sets the same list for every command, execute included; --modules can
+then only name fewer. With neither, nothing is held back.
+Options: --json  --policy <file>  --rpc <url>  --modules <list>  --help  --version
+Config: ./policy.json, ./.sato/, SATO_RPC_URL_<CHAIN>, SATO_SIGNER, SATO_MODULES. Fork network by default.
 Exit: 0 ok, 2 refused by policy, 1 error.
 `;
 
@@ -55,19 +67,21 @@ const COMMANDS: readonly Command[] = ["read", "prepare", "execute", "mcp", "doct
 
 /** Value flags each command accepts (--json is accepted everywhere). */
 const VALUE_FLAGS: Record<Command, readonly string[]> = {
-  read: ["--input", "--policy", "--rpc"],
-  prepare: ["--input", "--policy", "--rpc"],
+  read: ["--input", "--policy", "--rpc", "--modules"],
+  prepare: ["--input", "--policy", "--rpc", "--modules"],
   // execute takes the intent id and nothing else: every parameter was bound at prepare.
+  // The modules it is held to come from SATO_MODULES.
   execute: ["--intent"],
-  mcp: ["--mode", "--toolsets", "--policy", "--rpc"],
-  doctor: ["--policy", "--rpc"],
+  mcp: ["--mode", "--modules", "--toolsets", "--policy", "--rpc"],
+  doctor: ["--policy", "--rpc", "--modules"],
 };
 
 type Refusal = { rule: string; limit: string; observed: string; message: string };
-type CliErrorBody = { code: string; message: string; refusals?: Refusal[] } & Partial<Omit<SendErrorDetails, "code">>;
+/** `module` is present only with the code "module_not_enabled", when one module would allow the action. */
+type CliErrorBody = { code: string; message: string; refusals?: Refusal[]; module?: KitModule } & Partial<Omit<SendErrorDetails, "code">>;
 
 class CliError extends Error {
-  constructor(public code: string, message: string, public exit: number = EXIT_ERROR, public refusals?: Refusal[], public sent?: SendErrorDetails) {
+  constructor(public code: string, message: string, public exit: number = EXIT_ERROR, public refusals?: Refusal[], public sent?: SendErrorDetails, public module?: KitModule) {
     super(message);
   }
 }
@@ -135,10 +149,12 @@ function refusalsOf(e: unknown): Refusal[] | undefined {
 
 function toCliError(e: unknown): CliError {
   // A usage error quotes what was typed, and an RPC URL or a key can be typed in the wrong place.
-  if (e instanceof CliError) return new CliError(e.code, redactText(e.message), e.exit, e.refusals, e.sent);
+  if (e instanceof CliError) return new CliError(e.code, redactText(e.message), e.exit, e.refusals, e.sent, e.module);
   const message = doorMessage(e);
   const sent = sendErrorDetails(e);
   if (sent) return new CliError(sent.code, message, EXIT_ERROR, undefined, sent);
+  const outside = moduleErrorDetails(e);
+  if (outside) return new CliError(outside.code, message, EXIT_ERROR, undefined, undefined, outside.module);
   const refusals = refusalsOf(e);
   if (refusals) return new CliError("refused", message, EXIT_REFUSED, refusals);
   if (/refused by the policy pre-flight/.test(message)) return new CliError("refused", message, EXIT_REFUSED);
@@ -149,19 +165,28 @@ function toCliError(e: unknown): CliError {
 
 async function loadKit(p: Parsed, io: CliIo) {
   const { loadKitFromEnv } = await import("../config/index.js");
-  return loadKitFromEnv({
+  const loaded = await loadKitFromEnv({
     cwd: io.cwd,
     env: io.env,
     policyPath: p.flags.get("--policy"),
     rpc: p.flags.get("--rpc"),
+    modules: p.flags.get("--modules"),
     fetch: io.fetch,
   });
+  noteAutomation(loaded.modules, io);
+  return loaded;
 }
 
-async function resolveAction(loaded: { actions: readonly unknown[] }, name: string | undefined, want: "read" | "prepare") {
+function noteAutomation(modules: readonly KitModule[] | undefined, io: CliIo): void {
+  if (modules?.includes("automation")) io.stderr(`sato-kit: ${AUTOMATION_NOTE}\n`);
+}
+
+async function resolveAction(loaded: { actions: readonly AnyAction[]; modules?: readonly KitModule[] }, name: string | undefined, want: "read" | "prepare") {
   if (!name) throw new CliError("usage", `${want} needs an <action> (an action id like chain.read or a tool name like chain_read)`);
+  const outside = loaded.modules && moduleGate(loaded.modules, loaded.actions).refusalForName(name);
+  if (outside) throw outside;
   const { toolDefinitions, resolveTool } = await import("../surface/index.js");
-  const defs = toolDefinitions({ actions: loaded.actions as never, toolsets: "all" });
+  const defs = toolDefinitions({ actions: loaded.actions, toolsets: "all", modules: loaded.modules });
   const def = resolveTool(defs, name);
   if (!def || !def.oda_id) throw new CliError("unknown_action", `unknown action "${name}"`);
   if (def.kind !== want) {
@@ -221,10 +246,14 @@ async function readActionsStatus(fetchFn: typeof fetch | undefined): Promise<{ d
 
 async function cmdDoctor(p: Parsed, io: CliIo): Promise<Out> {
   if (p.positionals.length > 0) throw new CliError("usage", `unexpected argument "${p.positionals[0]}"`);
-  const [{ toolDefinitions, buildStatus }, { coreActions }] = await Promise.all([
+  const [{ toolDefinitions, buildStatus }, { chosenModules }] = await Promise.all([
     import("../surface/index.js"),
-    import("../actions/registry.js"),
+    import("../config/index.js"),
   ]);
+  const modules = chosenModules(p.flags.get("--modules"), io.env); // a wrong list is an error, not a finding
+  const actions = modules
+    ? await (await import("../actions/modules/load.js")).loadModuleActions(modules)
+    : (await import("../actions/registry.js")).coreActions();
   const statusP = readActionsStatus(io.fetch);
   const { readTemplateDrift } = await import("./drift.js");
   const driftP = readTemplateDrift(io.cwd, (io.fetch ?? globalThis.fetch) as never, {
@@ -236,9 +265,8 @@ async function cmdDoctor(p: Parsed, io: CliIo): Promise<Out> {
   let network: string | null = null;
   let signer: Out = { configured: false };
   let status: ReturnType<typeof buildStatus> | null = null;
-  const actions = coreActions();
   // Core actions only: the rows Sato Status checks nightly for this kit.
-  const defs = toolDefinitions({ actions, toolsets: "all" }).filter((d) => d.kind === "read" || d.kind === "prepare");
+  const defs = toolDefinitions({ actions, toolsets: "all", modules }).filter((d) => d.kind === "read" || d.kind === "prepare");
   try {
     const loaded = await loadKit(p, io);
     policy = { valid: true, path: loaded.policyPath, source: loaded.policyPath ? "file" : "default" };
@@ -261,6 +289,7 @@ async function cmdDoctor(p: Parsed, io: CliIo): Promise<Out> {
       policy,
       network,
       signer,
+      ...(modules ? { modules } : {}),
       status_url: s.url,
       status_source: s.doc ? "reachable" : "unreachable",
       status_answered_by: s.source,
@@ -279,11 +308,14 @@ function human(command: Command, out: Out): string {
     const r = out.result as Out & { actions: Array<Out> };
     const pol = r.policy as Out;
     const sig = r.signer as Out;
+    const modules = r.modules as readonly KitModule[] | undefined;
+    const noSigner = modules && !hasGrant(modules) ? "not looked for (no enabled module prepares anything)" : "none configured (prepare works; execute refuses)";
     const lines = [
       `sato-kit ${r.kit_version} on node ${r.node_version}`,
+      ...(modules ? [`modules: ${modules.join(", ")}`] : []),
       `policy: ${pol.valid ? (pol.path ?? "default (no policy.json)") : `INVALID — ${pol.error}`}`,
       `network: ${r.network ?? "unknown"}`,
-      `signer: ${sig.configured ? sig.kind : "none configured (prepare works; execute refuses)"}`,
+      `signer: ${sig.configured ? sig.kind : noSigner}`,
       `Sato Status: ${r.status_source}${r.status_reason ? ` — ${r.status_reason}` : ""}`,
     ];
     for (const a of r.actions) {
@@ -320,8 +352,10 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       if (toolsets !== "default" && toolsets !== "all") throw new CliError("usage", "--toolsets must be default or all");
       const mode = p.flags.get("--mode");
       if (mode !== undefined && mode !== "research" && mode !== "trade") throw new CliError("usage", "--mode must be research or trade");
-      const { runStdio } = await import("../mcp/index.js");
-      await runStdio({ cwd: io.cwd, env: io.env, policyPath: p.flags.get("--policy"), rpc: p.flags.get("--rpc"), toolsets, mode });
+      const [{ runStdio }, { chosenModules }] = await Promise.all([import("../mcp/index.js"), import("../config/index.js")]);
+      const modules = chosenModules(p.flags.get("--modules"), io.env);
+      noteAutomation(modules, io); // stderr: stdout is the protocol
+      await runStdio({ cwd: io.cwd, env: io.env, policyPath: p.flags.get("--policy"), rpc: p.flags.get("--rpc"), toolsets, mode, modules });
       return EXIT_OK;
     }
     const out = command === "read" ? await cmdRead(p, io)
@@ -334,6 +368,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     const err = toCliError(e);
     const body: CliErrorBody = { ...err.sent, code: err.code, message: err.message };
     if (err.refusals) body.refusals = err.refusals;
+    if (err.module) body.module = err.module;
     if (json) {
       io.stdout(JSON.stringify({ ok: false, command: command ?? null, error: body }) + "\n");
     } else {

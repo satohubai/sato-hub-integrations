@@ -1,0 +1,318 @@
+// The chosen modules hold where an action runs, at every door: the kit itself,
+// the MCP server, the CLI and the adapters, also for an intent prepared earlier
+// under a wider set. No network, no real keys, temp folders only.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { coreActions, createKit, lintDescription, lintPortableSchema, loadKitFromEnv, toolDefinitions } from "../src/index.js";
+import { kitSurface } from "../src/adapters/_dispatch.js";
+import { createKitMcpServer } from "../src/mcp/server.js";
+import type { KitMcpServerOptions } from "../src/mcp/server.js";
+import type { AnyAction, Kit, PrepareAction } from "../src/types.js";
+import type { KitOptions } from "../src/kit.js";
+import { SECRET, T0, descriptor, okSim, policy, rpc, sendAction } from "./kit-fixtures.js";
+import { STORE_KINDS, stubSigner } from "./spend-fixtures.js";
+
+/** The real action set, with builders that need no network for one action per grant module. */
+const FAKED = new Set(["swap.prepare", "solana.transfer", "erc8004.register"]);
+const actions: AnyAction[] = coreActions().map((a) => (FAKED.has(a.descriptor.id)
+  ? { descriptor: a.descriptor, build: ((_i: unknown, ctx) => sendAction.build({ amount: "1" }, ctx)) as PrepareAction["build"] }
+  : a));
+const kitWith = (o: Partial<KitOptions> = {}) => createKit({ policy, actions, rpc, secret: SECRET, clock: () => T0, simulate: async () => okSim, ...o });
+const NOT_ENABLED = (module: string) => (e: Error & { code?: string; module?: string }) => {
+  assert.equal(e.name, "ModuleNotEnabledError", e.message);
+  assert.equal(e.code, "module_not_enabled");
+  assert.equal(e.module, module);
+  assert.match(e.message, new RegExp(`\\b${module}\\b`));
+  assert.match(e.message, /--modules/);
+  assert.match(e.message, /owner/);
+  return true;
+};
+const ID = `si_${"a".repeat(43)}`;
+
+test("the kit refuses an action outside its modules at read, prepare, describe and search; research is always in", async () => {
+  const kit = kitWith({ modules: ["payments"] });
+  assert.equal((await kit.prepare("solana.transfer", {})).policy.ok, true);
+  await assert.rejects(kit.prepare("swap.prepare", {}), NOT_ENABLED("trading"));
+  await assert.rejects(kit.prepare("erc8004.register", {}), NOT_ENABLED("identity"));
+  await assert.rejects(kit.read("safe.info", {}), NOT_ENABLED("trading"));
+  assert.throws(() => kit.describe("swap.prepare"), NOT_ENABLED("trading"));
+  assert.equal(kit.describe("swap.quote").id, "swap.quote");
+  const found = kit.search("").map((d) => d.id);
+  assert.ok(found.includes("x402.prepare") && found.includes("chain.read"));
+  assert.ok(!found.some((id) => ["swap.prepare", "bridge.prepare", "safe.info", "erc8004.register"].includes(id)), found.join());
+  await assert.rejects(kit.prepare("no.such", {}), /unknown action/);
+});
+
+test("a stale reference: an intent prepared under a wider set is refused at execute, unused, and runs once its module is back", async () => {
+  const sent: string[] = [];
+  const stores = STORE_KINDS["memory store"]!("");
+  const wide = kitWith({ signer: stubSigner(sent), ...stores });
+  const { intent_id } = await wide.prepare("swap.prepare", {});
+  const before = JSON.stringify(await stores.receipts!.read());
+  for (const modules of [["payments"], ["research"], ["identity", "payments"]] as const) {
+    const narrow = kitWith({ signer: stubSigner(sent), ...stores, modules: [...modules] });
+    await assert.rejects(narrow.execute({ intent_id }), NOT_ENABLED("trading"));
+    // Also when the narrower kit was never given the action.
+    const bare = kitWith({ signer: stubSigner(sent), ...stores, modules: [...modules], actions: [] });
+    await assert.rejects(bare.execute({ intent_id }), NOT_ENABLED("trading"));
+  }
+  assert.deepEqual(sent, []);
+  assert.equal(JSON.stringify(await stores.receipts!.read()), before, "a module refusal writes no receipt");
+  const back = kitWith({ signer: stubSigner(sent), ...stores, modules: ["trading"] });
+  assert.equal((await back.execute({ intent_id })).status, "executed");
+  assert.equal(sent.length, 1);
+  await assert.rejects(kitWith({ signer: stubSigner(sent), ...stores, modules: ["payments"] }).execute({ intent_id }), /already used/);
+});
+
+test("a request_id gives no way round: the replay of an earlier intent is refused too", async () => {
+  const stores = { ...STORE_KINDS["memory store"]!(""), signer: stubSigner([]) }; // a test signer: in memory a request_id needs one
+  const first = await kitWith(stores).prepare("swap.prepare", {}, { request_id: "order-1" });
+  assert.equal((await kitWith({ ...stores, modules: ["trading"] }).prepare("swap.prepare", {}, { request_id: "order-1" })).intent_id, first.intent_id);
+  await assert.rejects(kitWith({ ...stores, modules: ["payments"] }).prepare("swap.prepare", {}, { request_id: "order-1" }), NOT_ENABLED("trading"));
+});
+
+test("with no modules chosen nothing changes, and the kit says nothing about modules", async () => {
+  const kit = kitWith();
+  assert.equal("modules" in kit, false);
+  assert.equal(kit.search("").length, actions.length);
+  assert.equal((await kit.prepare("swap.prepare", {})).policy.ok, true);
+  assert.equal((await kitWith({ modules: undefined }).prepare("swap.prepare", {})).policy.ok, true);
+});
+
+test("a wrong list is an error, never a wider set; the list cannot be changed afterwards", async () => {
+  for (const bad of [["Trading"], ["tradng"], ["research", "all"], [""], [], "payments,", "", null, 1, [null]]) {
+    assert.throws(() => kitWith({ modules: bad as never }), /module/, JSON.stringify(bad));
+  }
+  const list: ("payments" | "trading")[] = ["payments"];
+  const kit = kitWith({ modules: list });
+  list.push("trading");
+  assert.throws(() => (kit.modules as string[]).push("trading"), TypeError);
+  await assert.rejects(kit.prepare("swap.prepare", {}), NOT_ENABLED("trading"));
+  assert.deepEqual([...kit.modules!], ["research", "payments"]);
+});
+
+test("a custom action needs a stated module once a set is chosen, and cannot take a built-in action's place in another", async () => {
+  const mine = (id: string, module?: string): AnyAction => ({ ...sendAction, descriptor: descriptor(id, ["sign", "broadcast"]), ...(module ? { module } : {}) }) as AnyAction;
+  const reader = (id: string, module?: string, effects: ("read" | "sign")[] = ["read"]): AnyAction =>
+    ({ descriptor: descriptor(id, effects), run: async () => ({ ok: true }), ...(module ? { module } : {}) }) as AnyAction;
+  const custom = [mine("my.silent"), mine("my.payment", "payments"), mine("my.trade", "trading"), mine("my.liar", "research"),
+    reader("my.read", "research"), reader("my.silentread"), reader("my.signer", "research", ["read", "sign"]), mine("my.typo", "paymnets")];
+  assert.throws(() => kitWith({ actions: custom, modules: ["payments"] }), /my\.typo.*paymnets/);
+  const ok = custom.slice(0, -1);
+  const open = kitWith({ actions: ok });
+  for (const id of ["my.silent", "my.payment", "my.trade", "my.liar"]) assert.equal((await open.prepare(id, { amount: "1" })).policy.ok, true, id);
+
+  const kit = kitWith({ actions: ok, modules: ["payments"] });
+  assert.equal((await kit.prepare("my.payment", { amount: "1" })).policy.ok, true);
+  assert.deepEqual(await kit.read("my.read", {}), { ok: true });
+  await assert.rejects(kit.prepare("my.trade", { amount: "1" }), NOT_ENABLED("trading"));
+  for (const id of ["my.silent", "my.liar"]) await assert.rejects(kit.prepare(id, { amount: "1" }), /does not say|cannot be a research action/, id);
+  for (const id of ["my.silentread", "my.signer"]) await assert.rejects(kit.read(id, {}), /does not say|cannot be a research action/, id);
+  assert.deepEqual(kit.search("").map((d) => d.id), ["my.payment", "my.read"]);
+
+  // The table wins over what an object with a built-in id says of itself.
+  const swap = actions.find((a) => a.descriptor.id === "swap.prepare")!;
+  const relabelled = kitWith({ actions: [{ ...swap, module: "payments" } as AnyAction], modules: ["payments"] });
+  await assert.rejects(relabelled.prepare("swap.prepare", {}), NOT_ENABLED("trading"));
+  const quoteThatPrepares = kitWith({ actions: [{ ...sendAction, descriptor: { ...descriptor("swap.quote", ["read"]) } }], modules: ["research"] });
+  await assert.rejects(quoteThatPrepares.prepare("swap.quote", { amount: "1" }), /cannot be a research action/);
+});
+
+// ── The MCP server ──────────────────────────────────────────────────────────
+
+const textOf = (r: unknown) => (r as { content: { text: string }[] }).content.map((c) => c.text).join("\n");
+const bodyOf = <T>(r: unknown) => (r as { structuredContent: T }).structuredContent;
+async function connect(kit: Kit, opts: KitMcpServerOptions = {}) {
+  const fetch = (async () => { throw new Error("offline"); }) as unknown as typeof globalThis.fetch;
+  const server = createKitMcpServer(kit, { policy, fetch, ...opts });
+  const client = new Client({ name: "test", version: "0.0.0" });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  await server.connect(a);
+  await client.connect(b);
+  const call = (name: string, args: Record<string, unknown> = {}) => client.callTool({ name, arguments: args });
+  return { client, call, names: (await client.listTools()).tools.map((t) => t.name), close: async () => { await client.close(); await server.close(); } };
+}
+
+const META = ["status", "actions_search", "actions_describe"];
+const READS = ["chain_read", "swap_quote", "swap_preview"];
+
+test("MCP: a chosen set decides what is listed, found, described and run, and a refusal names the module", async () => {
+  const cases = [
+    [["research"], [...READS, ...META]],
+    [["payments"], [...READS, "x402_prepare", "solana_transfer", "execute", ...META]],
+    [["identity"], [...READS, "erc8004_register", "execute", ...META]],
+    [["automation"], [...READS, ...META]],
+    [["trading"], [...READS, "swap_prepare", "token_approvals_revoke", "bridge_prepare", "safe_info", "safe_propose", "solana_swap_prepare", "execute", ...META]],
+  ] as const;
+  for (const [modules, names] of cases) {
+    const kit = kitWith({ modules: [...modules] });
+    // The same with and without the action list, and when the list given is wider than the kit.
+    for (const opts of [{ actions }, {}] as KitMcpServerOptions[]) {
+      const c = await connect(kit, opts);
+      assert.deepEqual(c.names, names, modules.join());
+      const instructions = c.client.getInstructions() ?? "";
+      assert.ok(instructions.length <= 2048);
+      for (const m of modules) assert.match(instructions, new RegExp(m));
+      assert.doesNotMatch(instructions, /\b(safe|secure|best|guaranteed?|fee-free)\b/i);
+      for (const d of toolDefinitions({ actions, toolsets: "all" })) if (!c.names.includes(d.name)) assert.doesNotMatch(instructions, new RegExp(`\\b${d.name}\\b`));
+      await c.close();
+    }
+  }
+  const c = await connect(kitWith({ modules: ["payments"] }), { actions, toolsets: "all" });
+  assert.ok(c.names.includes("bridge_quote") && !c.names.includes("safe_info"));
+  for (const name of ["swap_prepare", "swap.prepare", " swap_prepare ", "SWAP_PREPARE"]) {
+    for (const r of [await c.call(name), await c.call("actions_describe", { action: name.trim().toLowerCase() })]) {
+      assert.equal(r.isError, true);
+      assert.match(textOf(r), /trading/);
+      assert.match(textOf(r), /--modules/);
+      assert.equal((r._meta as any)["ai.satohub/error"].code, "module_not_enabled");
+      assert.equal((r._meta as any)["ai.satohub/error"].module, "trading");
+    }
+  }
+  assert.deepEqual(bodyOf<{ results: unknown[] }>(await c.call("actions_search", { query: "swap.prepare" })).results.filter((x: any) => x.id === "swap.prepare"), []);
+  assert.deepEqual(bodyOf<{ modules: string[] }>(await c.call("status")).modules, ["research", "payments"]);
+  await c.close();
+});
+
+test("MCP: a stale intent id is refused by name of its module, and no tool or argument widens the set", async () => {
+  const sent: string[] = [];
+  const stores = STORE_KINDS["memory store"]!("");
+  const { intent_id } = await kitWith({ signer: stubSigner(sent), ...stores }).prepare("swap.prepare", {});
+  const c = await connect(kitWith({ signer: stubSigner(sent), ...stores, modules: ["payments"] }), { actions });
+  const r = await c.call("execute", { intent_id });
+  assert.equal(r.isError, true);
+  assert.match(textOf(r), /trading/);
+  assert.equal((r._meta as any)["ai.satohub/error"].code, "module_not_enabled");
+  for (const extra of [{ modules: ["trading"] }, { module: "trading" }]) assert.match(textOf(await c.call("execute", { intent_id, ...extra })), /invalid arguments/);
+  assert.match(textOf(await c.call("status", { modules: "trading" })), /invalid arguments/);
+  assert.deepEqual(sent, []);
+  for (const t of (await c.client.listTools()).tools) assert.ok(!Object.keys(t.inputSchema.properties ?? {}).some((k) => /^modules?$/.test(k)), t.name);
+  await c.close();
+});
+
+test("MCP: automation says it has nothing to run yet", async () => {
+  const c = await connect(kitWith({ modules: ["automation"] }), { actions });
+  assert.match(JSON.stringify(bodyOf(await c.call("status"))), /automation[^"]*nothing to run yet/);
+  assert.match(c.client.getInstructions() ?? "", /automation[^\n]*nothing to run yet/);
+  await c.close();
+});
+
+test("the tools of a chosen set pass the same lints as the rest", () => {
+  for (const modules of [["research"], ["payments"], ["trading", "identity"]] as const) {
+    for (const t of toolDefinitions({ actions, toolsets: "all", modules: [...modules] })) {
+      assert.deepEqual(lintPortableSchema(t.inputSchema, `${t.name}.input`), []);
+      assert.deepEqual(lintPortableSchema(t.outputSchema, `${t.name}.output`), []);
+      assert.deepEqual(lintDescription(t.description, t.name), []);
+    }
+  }
+  assert.throws(() => toolDefinitions({ actions, modules: ["payments"], tools: ["swap_prepare"] }), /trading/);
+});
+
+test("a server's own mode still bounds it: research over a payments kit offers no way to pay", async () => {
+  const c = await connect(kitWith({ modules: ["payments"] }), { actions, mode: "research" });
+  assert.deepEqual(c.names, [...READS, ...META]);
+  assert.equal((await c.call("execute", { intent_id: ID })).isError, true);
+  assert.equal((await c.call("solana_transfer", {})).isError, true);
+  await c.close();
+});
+
+// ── The adapters ────────────────────────────────────────────────────────────
+
+test("adapters: the set of the kit bounds the tools, whatever action list the adapter was given", async () => {
+  const s = kitSurface(kitWith({ modules: ["payments"] }), { toolsets: "all", policy });
+  const names = s.defs.map((d) => d.name);
+  assert.ok(names.includes("x402_prepare") && !names.includes("swap_prepare") && !names.includes("safe_info"));
+  for (const r of [await s.call("swap_prepare", {}), await s.call("actions_describe", { action: "swap.prepare" })]) {
+    assert.equal(r.ok, false);
+    assert.equal(!r.ok && r.error.code, "module_not_enabled");
+    assert.match(!r.ok ? r.error.message : "", /trading/);
+  }
+  const stores = STORE_KINDS["memory store"]!("");
+  const { intent_id } = await kitWith(stores).prepare("swap.prepare", {});
+  const stale = await kitSurface(kitWith({ ...stores, modules: ["payments"] })).call("execute", { intent_id });
+  assert.equal(!stale.ok && stale.error.code, "module_not_enabled");
+  const r = await kitSurface(kitWith({ modules: ["research"] })).call("execute", { intent_id });
+  assert.equal(!r.ok && r.error.code, "module_not_enabled");
+});
+
+// ── Configuration and the command line ──────────────────────────────────────
+
+const inDir = async (fn: (cwd: string) => Promise<void> | void) => {
+  const cwd = mkdtempSync(join(tmpdir(), "sato-kit-modules-"));
+  try { await fn(cwd); } finally { rmSync(cwd, { recursive: true, force: true }); }
+};
+
+test("loadKitFromEnv: SATO_MODULES is the bound, the option can only narrow it, and a mode never widens it", () => inDir(async (cwd) => {
+  const load = (o: object = {}, env: Record<string, string> = {}) => loadKitFromEnv({ cwd, env, ...o });
+  const none = await load();
+  assert.equal(none.modules, undefined);
+  assert.deepEqual(none.actions.map((a) => a.descriptor.id), coreActions().map((a) => a.descriptor.id));
+  assert.deepEqual((await load({ modules: ["payments"] })).modules, ["research", "payments"]);
+  assert.deepEqual((await load({}, { SATO_MODULES: " payments , identity " })).modules, ["research", "payments", "identity"]);
+  assert.deepEqual((await load({ modules: ["payments"] }, { SATO_MODULES: "payments,trading" })).modules, ["research", "payments"]);
+  await assert.rejects(load({ modules: ["trading"] }, { SATO_MODULES: "payments" }), /SATO_MODULES.*trading|trading.*SATO_MODULES/);
+  for (const bad of ["", " ", "Payments", "payment", "payments;trading", "payments,,trading"]) {
+    await assert.rejects(load({}, { SATO_MODULES: bad }), (e: Error) => e.name === "KitConfigError" && /SATO_MODULES/.test(e.message), bad);
+  }
+  await assert.rejects(load({ modules: [] }), /module/);
+  // The mode follows the list; a list that needs more than the mode asked for is an error.
+  assert.deepEqual([(await load({ modules: ["research"] })).mode, (await load({ modules: ["research"], mode: "trade" })).mode], ["research", "research"]);
+  assert.equal((await load({ modules: ["payments"] })).mode, "trade");
+  await assert.rejects(load({ modules: ["payments"], mode: "research" }), /research.*payments/);
+  const held = await load({ modules: ["research"] }, { SATO_SIGNER: "viem-local-fork" });
+  assert.equal(held.signer, null);
+  await assert.rejects(held.kit.prepare("swap.prepare", {}), NOT_ENABLED("trading"));
+  await assert.rejects(held.kit.execute({ intent_id: ID }), (e: Error & { code?: string }) => e.code === "module_not_enabled" && /trading, payments or identity/.test(e.message));
+}));
+
+const MAIN = fileURLToPath(new URL("../src/cli/main.js", import.meta.url));
+function cli(cwd: string, args: string[], env: Record<string, string> = {}, input = "") {
+  const r = spawnSync(process.execPath, [MAIN, ...args], { cwd, encoding: "utf8", timeout: 20_000, input, env: { PATH: process.env.PATH ?? "", HOME: cwd, ...env } });
+  return { code: r.status, stdout: r.stdout, stderr: r.stderr, body: () => JSON.parse(r.stdout) as any };
+}
+
+test("CLI: read, prepare and execute hold the set, also for an intent file left by a wider one", () => inDir(async (cwd) => {
+  const wide = await loadKitFromEnv({ cwd, env: { SATO_SIGNER: "viem-local-fork" }, actions, fetch: (async () => { throw new Error("offline"); }) as never });
+  const { intent_id } = await wide.kit.prepare("swap.prepare", {});
+  const intents = readdirSync(join(cwd, ".sato", "intents"), { recursive: true }).sort();
+  const log = readFileSync(join(cwd, ".sato", "receipts.jsonl"), "utf8");
+  const set = { SATO_MODULES: "payments", SATO_SIGNER: "viem-local-fork" };
+  for (const [args, module] of [
+    [["prepare", "swap.prepare", "--input", "{}"], "trading"], [["prepare", "erc8004_register", "--input", "{}"], "identity"],
+    [["read", "safe_info", "--input", "{}"], "trading"], [["execute", "--intent", intent_id], "trading"],
+    [["prepare", "swap.prepare", "--modules", "payments", "--input", "{}"], "trading"],
+  ] as [string[], string][]) {
+    const r = cli(cwd, [...args, "--json"], set);
+    assert.equal(r.code, 1, r.stdout + r.stderr);
+    assert.equal(r.body().error.code, "module_not_enabled", r.stdout);
+    assert.match(r.body().error.message, new RegExp(module));
+  }
+  assert.deepEqual(readdirSync(join(cwd, ".sato", "intents"), { recursive: true }).sort(), intents);
+  assert.equal(readFileSync(join(cwd, ".sato", "receipts.jsonl"), "utf8"), log);
+  assert.equal(cli(cwd, ["prepare", "swap.prepare", "--modules", "trading", "--input", "{}", "--json"], set).body().error.code, "config");
+  assert.equal(cli(cwd, ["execute", "--intent", intent_id, "--modules", "trading", "--json"], set).body().error.code, "usage");
+}));
+
+test("CLI: --modules takes a list, refuses a wrong one before anything is loaded, and says automation has nothing to run yet", () => inDir((cwd) => {
+  for (const bad of ["", "Trading", "payments,", "all"]) {
+    const r = cli(cwd, ["mcp", "--modules", bad]);
+    assert.equal(r.code, 1, bad);
+    assert.match(r.stderr, /module/);
+  }
+  assert.equal(existsSync(join(cwd, ".sato")), false);
+  const wrong = cli(cwd, ["mcp", "--mode", "research", "--modules", "payments"]);
+  assert.equal(wrong.code, 1);
+  assert.match(wrong.stderr, /payments/);
+  const auto = cli(cwd, ["mcp", "--modules", "automation"]);
+  assert.equal(auto.code, 0, auto.stderr);
+  assert.match(auto.stderr, /automation[^\n]*nothing to run yet/);
+  assert.equal(existsSync(join(cwd, ".sato")), false);
+  assert.match(cli(cwd, ["--help"]).stdout, /--modules/);
+}));

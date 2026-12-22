@@ -19,6 +19,7 @@ import type {
   UnsignedPayload,
   UnsignedSolanaTx,
 } from "./spec/index.js";
+import type { KitModule } from "./modules.js";
 
 /** Wall clock in epoch milliseconds. Injected so tests are deterministic. */
 export type Clock = () => number;
@@ -369,8 +370,14 @@ export type SafeTxServiceOptions = {
   baseUrl?: Partial<Record<string, string>>;
 };
 
+/**
+ * `module` on an action of your own says which module it belongs to. It counts
+ * only when a set of modules was chosen: an action that states none is then
+ * refused. A built-in action has its module from ACTION_MODULES.
+ */
 export type ReadAction<I = unknown, O = unknown> = {
   descriptor: ActionDescriptor;
+  module?: KitModule;
   run(input: I, ctx: ActionContext): Promise<O>;
 };
 
@@ -384,6 +391,8 @@ export type PrepareBuild = {
 
 export type PrepareAction<I = unknown> = {
   descriptor: ActionDescriptor;
+  /** See ReadAction. */
+  module?: KitModule;
   build(input: I, ctx: ActionContext): Promise<PrepareBuild>;
 };
 
@@ -406,9 +415,18 @@ export type CreateKitOptions = {
   userAgent?: string;
   /** OPTIONAL (Phase 2 wave 3): Safe Transaction Service API key and per-chain gateway base URLs. */
   safeTxService?: SafeTxServiceOptions;
+  /**
+   * OPTIONAL: the modules this kit may use (KIT_MODULES); research is always
+   * added. Left out, nothing is held back. Chosen, an action of any other module
+   * is not found, read, prepared or executed, an intent prepared earlier by a
+   * wider kit included. Fixed for the life of the kit.
+   */
+  modules?: readonly KitModule[];
 };
 
 export type Kit = {
+  /** The chosen modules, research included. Absent when none were chosen. */
+  readonly modules?: readonly KitModule[];
   read<O = unknown>(id: string, input: unknown): Promise<O>;
   prepare(id: string, input: unknown, opts?: PrepareOptions): Promise<PreparedRequest>;
   execute(req: ExecuteRequest): Promise<Receipt>;

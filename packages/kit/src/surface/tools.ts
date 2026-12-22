@@ -16,6 +16,9 @@ import {
 } from "../spec/index.js";
 import type { ActionDescriptor, JsonSchemaObject, OdaEffect } from "../spec/index.js";
 import type { AnyAction } from "../types.js";
+import { AUTOMATION_NOTE, KIT_MODULES, PASSIVE_EFFECTS, hasGrant, moduleGate, parseKitModules } from "../modules.js";
+import type { KitModule, ModuleGate } from "../modules.js";
+export { PASSIVE_EFFECTS } from "../modules.js";
 
 export type ToolKind = "read" | "prepare" | "execute" | "meta";
 export type Toolsets = "default" | "all";
@@ -76,9 +79,6 @@ export const RESEARCH_TOOL_NAMES = [
   "actions_search",
   "actions_describe",
 ] as const;
-
-/** Effects that change nothing. kit.read takes no action with any other. */
-export const PASSIVE_EFFECTS: readonly OdaEffect[] = ["read", "quote", "simulate"];
 
 /** A mode as given, or an error: a misspelt "research" must never mean "trade". */
 export function parseKitMode(mode: unknown): KitMode {
@@ -320,23 +320,38 @@ const RESEARCH_META: Partial<Record<MetaToolName, string>> = {
     "Returns the full sato.action/v1 descriptor for one action this server offers, given its id (swap.quote) or its tool name (swap_quote): effects, what it can do with a key and with money, the chains it supports, its input and output schemas and the exact upstream versions it wraps. Use it before calling an unfamiliar tool. It changes nothing.",
 };
 
-function fromMeta(name: MetaToolName, mode: KitMode): ToolDef {
+/** The status description of a server with chosen modules. Search and describe use the research wording, which names no tool such a server may lack. */
+const MODULES_STATUS =
+  "Reports how this server is set up: its version, the modules it was started with, the network (fork, testnet or mainnet), a summary of the policy file, whether a signer is configured, and for each tool it offers the date it last passed the nightly Sato Status checks when that record can be reached. Use it to see what this server can and cannot do. It reads local configuration and one public status file; it changes nothing.";
+
+function fromMeta(name: MetaToolName, mode: KitMode, modules: readonly KitModule[] | undefined): ToolDef {
   const { effects, ...rest } = metaDefs()[name];
   const def: ToolDef = { ...rest, oda_id: null, ...hintsFor(effects) };
-  if (mode === "trade") return def;
+  if (mode === "trade" && !modules) return def;
   if (name === "status") {
     const { properties, required } = def.outputSchema as { properties: Record<string, unknown>; required: string[] };
-    def.outputSchema = { ...def.outputSchema, properties: { ...properties, mode: { type: "string", enum: [mode] } }, required: [...required, "mode"] } as JsonSchemaObject;
+    const more = {
+      ...(mode === "research" ? { mode: { type: "string", enum: [mode] } } : {}),
+      ...(modules ? { modules: { type: "array", items: { type: "string", enum: [...KIT_MODULES] } } } : {}),
+    };
+    def.outputSchema = {
+      ...def.outputSchema,
+      properties: { ...properties, ...more, ...(modules?.includes("automation") ? { modules_note: { type: "string", description: AUTOMATION_NOTE } } : {}) },
+      required: [...required, ...Object.keys(more)],
+    } as JsonSchemaObject;
+    if (modules) return { ...def, description: MODULES_STATUS };
   }
   return { ...def, description: RESEARCH_META[name] ?? def.description };
 }
 
-/** Exactly the named tools, in the order given, or an error that names the one this mode or registry does not have. */
-function pick(defs: readonly ToolDef[], names: readonly string[], mode: KitMode): ToolDef[] {
+/** Exactly the named tools, in the order given, or an error that names the one these modules, this mode or this registry does not have. */
+function pick(defs: readonly ToolDef[], names: readonly string[], mode: KitMode, gate: ModuleGate | null): ToolDef[] {
   const out: ToolDef[] = [];
   for (const name of names) {
     const d = resolveTool(defs, name);
     if (!d) {
+      const refused = gate?.refusalForName(name);
+      if (refused) throw new Error(`tools: ${refused.message}`);
       const has = `can offer: ${defs.map((x) => x.name).join(", ")}`;
       throw new Error(mode === "research"
         ? `tools: "${name}" cannot be offered in research mode, which has no tool that prepares, signs or sends a transaction. This mode ${has}`
@@ -355,12 +370,20 @@ function pick(defs: readonly ToolDef[], names: readonly string[], mode: KitMode)
  * invented); "all" appends every other registered action the mode allows, in
  * registry order. `tools` (tool names or action ids) replaces toolsets: exactly
  * those, and an error for one the mode does not allow.
+ *
+ * `modules` (a kit's own `modules`) bounds all of it: only actions of those
+ * modules are offered. With one that can prepare, "default" is the research
+ * reads, every action of the other chosen modules, execute and the meta tools.
  */
-export function toolDefinitions(opts: { actions: readonly AnyAction[]; toolsets?: Toolsets; mode?: KitMode; tools?: readonly string[] }): ToolDef[] {
+export function toolDefinitions(opts: {
+  actions: readonly AnyAction[]; toolsets?: Toolsets; mode?: KitMode; tools?: readonly string[]; modules?: readonly KitModule[];
+}): ToolDef[] {
   const mode = parseKitMode(opts.mode ?? "trade");
+  const modules = opts.modules === undefined ? undefined : parseKitModules(opts.modules);
+  const gate = modules ? moduleGate(modules, opts.actions) : null;
   const toolsets = opts.tools ? "all" : opts.toolsets ?? "default";
   const byName = new Map<string, AnyAction>();
-  for (const a of actionsInMode(opts.actions, mode)) {
+  for (const a of actionsInMode(gate ? opts.actions.filter(gate.allows) : opts.actions, mode)) {
     if (byName.has(a.descriptor.name)) throw new Error(`duplicate tool name "${a.descriptor.name}"`);
     if ((META_TOOL_NAMES as readonly string[]).includes(a.descriptor.name)) {
       throw new Error(`action "${a.descriptor.id}" collides with the meta tool "${a.descriptor.name}"`);
@@ -368,9 +391,11 @@ export function toolDefinitions(opts: { actions: readonly AnyAction[]; toolsets?
     byName.set(a.descriptor.name, a);
   }
   const out: ToolDef[] = [];
-  const profile: readonly string[] = mode === "research" ? RESEARCH_TOOL_NAMES : DEFAULT_TOOL_NAMES;
+  const profile: readonly string[] = mode === "research" || (modules && !hasGrant(modules)) ? RESEARCH_TOOL_NAMES
+    : gate ? moduleProfile([...byName.values()], gate)
+    : DEFAULT_TOOL_NAMES;
   for (const name of profile) {
-    if ((META_TOOL_NAMES as readonly string[]).includes(name)) out.push(fromMeta(name as MetaToolName, mode));
+    if ((META_TOOL_NAMES as readonly string[]).includes(name)) out.push(fromMeta(name as MetaToolName, mode, modules));
     else {
       const a = byName.get(name);
       if (a) out.push(fromAction(a));
@@ -379,7 +404,14 @@ export function toolDefinitions(opts: { actions: readonly AnyAction[]; toolsets?
   if (toolsets === "all") {
     for (const [name, a] of byName) if (!profile.includes(name)) out.push(fromAction(a));
   }
-  return opts.tools ? pick(out, opts.tools, mode) : out;
+  return opts.tools ? pick(out, opts.tools, mode, gate) : out;
+}
+
+/** The default profile of a chosen set that can prepare: `offered` holds only actions the set allows. */
+function moduleProfile(offered: readonly AnyAction[], gate: ModuleGate): string[] {
+  const reads: readonly string[] = RESEARCH_TOOL_NAMES.filter((n) => !(META_TOOL_NAMES as readonly string[]).includes(n));
+  const granted = offered.filter((a) => gate.moduleOf(a.descriptor.id) !== "research").map((a) => a.descriptor.name).filter((n) => !reads.includes(n));
+  return [...reads, ...granted, "execute", "status", "actions_search", "actions_describe"];
 }
 
 /**

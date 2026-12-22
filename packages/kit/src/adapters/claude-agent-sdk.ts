@@ -11,7 +11,7 @@
 import { createSdkMcpServer, tool } from "@anthropic-ai/claude-agent-sdk";
 import type { HookCallback, HookJSONOutput, McpSdkServerConfigWithInstance, SdkMcpToolDefinition } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
-import { SERVER_INSTRUCTIONS, toolDefinitions } from "../surface/index.js";
+import { SERVER_INSTRUCTIONS, moduleInstructions, toolDefinitions } from "../surface/index.js";
 import type { ToolDef } from "../surface/index.js";
 import { coreActions } from "../actions/registry.js";
 import { KIT_VERSION } from "../version.js";
@@ -56,7 +56,7 @@ export function createSatoKitSdkServer(kit: Kit, opts: SatoKitSdkServerOptions =
   return createSdkMcpServer({
     name: opts.name ?? SATO_KIT_SERVER_NAME,
     version: KIT_VERSION,
-    instructions: SERVER_INSTRUCTIONS,
+    instructions: kit.modules ? moduleInstructions(kit.modules) : SERVER_INSTRUCTIONS,
     tools: satoKitSdkTools(kit, opts),
   });
 }

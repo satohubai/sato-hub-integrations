@@ -20,7 +20,7 @@ import type { Clock, KitFetch, ReadAction } from "../types.js";
 import { chainLabel } from "../policy/chain-network.js";
 import { KIT_USER_AGENT } from "../version.js";
 import { ADDRESS_PATTERN, ActionInputError, baseUnitsSchema, chainSchema, errorMessage, obj } from "./_util.js";
-import { STABLECOINS } from "./swap_prepare.js";
+import { STABLECOINS } from "./_stablecoins.js";
 
 const ID = "swap.preview";
 const CHAIN = "base";

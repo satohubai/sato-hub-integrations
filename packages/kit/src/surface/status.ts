@@ -2,6 +2,8 @@
 // The fetch of actions-status.json is the door's job (inject fetch, time out,
 // treat any failure as unreachable); this turns what it got into the output.
 import type { PolicyNetwork, SatoPolicy } from "../spec/index.js";
+import { AUTOMATION_NOTE } from "../modules.js";
+import type { KitModule } from "../modules.js";
 import { KIT_VERSION } from "../version.js";
 import type { KitMode, ToolDef } from "./tools.js";
 
@@ -25,6 +27,9 @@ export type StatusOutput = {
   tools: Array<{ name: string; result: ToolStatusResult; last_green?: string; failing_step?: string; upstream_version?: string }>;
   /** Present on a server in research mode only. */
   mode?: "research";
+  /** Present only when modules were chosen. */
+  modules?: KitModule[];
+  modules_note?: string;
 };
 
 type ActionStatusEntry = {
@@ -57,6 +62,7 @@ export function buildStatus(input: {
   signerKind: string | null;
   actionsStatus: unknown | null;
   mode?: KitMode;
+  modules?: readonly KitModule[];
 }): StatusOutput {
   const p = input.policy;
   const policy: StatusOutput["policy"] = {
@@ -99,5 +105,7 @@ export function buildStatus(input: {
     status_source: reachable ? "reachable" : "unreachable",
     tools,
     ...(input.mode === "research" ? { mode: input.mode } : {}),
+    ...(input.modules ? { modules: [...input.modules] } : {}),
+    ...(input.modules?.includes("automation") ? { modules_note: AUTOMATION_NOTE } : {}),
   };
 }

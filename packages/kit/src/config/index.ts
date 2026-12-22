@@ -29,18 +29,23 @@
 // nothing else in this list: no signer setting, no key, no .sato/. Its kit has
 // no prepare action registered and keeps nothing on the disk. Only the MCP
 // server uses it; the CLI's own commands load "trade", the default.
+//
+// Modules (KIT_MODULES, opts.modules or env SATO_MODULES) narrow what is loaded
+// and what the kit will run. Research alone is mode "research"; a set with
+// anything to prepare is mode "trade" held to that set. The code that signs,
+// stores an intent or prepares an action is behind import() for that reason:
+// keep it out of the static imports below (test/module-loading.test.ts).
 import { readFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { createPublicClient, http, type PublicClient } from "viem";
 import { POLICY_NETWORKS, POLICY_SCHEMA_ID, parsePolicyFile } from "../spec/index.js";
 import type { OdaChain, PolicyNetwork, SatoPolicy } from "../spec/index.js";
 import type { AnyAction, Clock, FixtureSource, Kit, KitFetch, RpcProvider, Signer } from "../types.js";
-import { coreActions } from "../actions/registry.js";
-import { createKit } from "../kit.js";
-import { fileIntentStore, loadOrCreateIntentSecret } from "../intent/store.js";
-import { fileReceiptLog } from "../receipts/log.js";
+import { loadModuleActions, loadResearchModeActions } from "../actions/modules/load.js";
+import { hasGrant, moduleGate, parseKitModules } from "../modules.js";
+import type { KitModule } from "../modules.js";
+import { createReadOnlyKit } from "../read-only-kit.js";
 import { withReadable } from "../send-errors.js";
-import { viemLocalSigner } from "../signers/viem-local.js";
 import { KIT_MODES, actionsInMode } from "../surface/index.js";
 import type { KitMode } from "../surface/index.js";
 
@@ -56,12 +61,14 @@ export type LoadKitOptions = {
   network?: PolicyNetwork;
   /** Default "trade". "research" loads no signer, key or .sato/, and registers no prepare action. */
   mode?: KitMode;
+  /** The modules to load (KIT_MODULES), as a list or comma-separated names. Default env SATO_MODULES; with neither, `mode` decides alone. */
+  modules?: string | readonly KitModule[];
   /** Defaults to process.env. Injected in tests. */
   env?: Record<string, string | undefined>;
   fetch?: KitFetch;
   clock?: Clock;
   fixtures?: FixtureSource;
-  /** Defaults to coreActions(). */
+  /** Defaults to coreActions(), or to the actions of the chosen modules. */
   actions?: readonly AnyAction[];
   /** Test seam: builds the PublicClient for a URL. Default viem http transport. */
   makeClient?: (url: string, chain: OdaChain) => PublicClient;
@@ -77,6 +84,9 @@ export type LoadedKit = {
   /** Where .sato/ is, or would be: mode "research" neither reads nor creates it. */
   satoDir: string;
   signer: Signer | null;
+  /** The chosen modules, research included. Absent when none were chosen. */
+  modules?: readonly KitModule[];
+  /** The actions this kit may use. */
   actions: readonly AnyAction[];
   /** chain → URL resolved so far (fork default included). */
   rpcUrl(chain: OdaChain): string;
@@ -98,6 +108,28 @@ export function rpcEnvName(chain: OdaChain): string {
 /** The mode of an MCP server that was started without one: "trade" when a signer is configured (SATO_SIGNER), else "research". */
 export function modeFromEnv(env: Record<string, string | undefined> = process.env): KitMode {
   return env.SATO_SIGNER ? "trade" : "research";
+}
+
+/**
+ * The modules this process was started with, or undefined when none were chosen.
+ * SATO_MODULES is the owner's bound: an option (or --modules) may name fewer
+ * modules than it, never one it does not hold. A list that is set but empty, or
+ * that names anything else, is an error.
+ */
+export function chosenModules(option: string | readonly KitModule[] | undefined, env: Record<string, string | undefined> = process.env): readonly KitModule[] | undefined {
+  const parse = (v: unknown, from: string) => {
+    try {
+      return parseKitModules(v);
+    } catch (e) {
+      throw new KitConfigError(`${from}: ${(e as Error).message}`);
+    }
+  };
+  const bound = env.SATO_MODULES === undefined ? undefined : parse(env.SATO_MODULES, "SATO_MODULES");
+  if (option === undefined) return bound;
+  const asked = parse(option, "modules");
+  const beyond = bound ? asked.filter((m) => !bound.includes(m)) : [];
+  if (beyond.length) throw new KitConfigError(`SATO_MODULES allows ${bound!.join(", ")} here, so ${beyond.join(", ")} cannot be added with --modules or the modules option`);
+  return asked;
 }
 
 async function readPolicy(path: string, explicit: boolean): Promise<{ policy: SatoPolicy; path: string | null }> {
@@ -125,8 +157,12 @@ async function readPolicy(path: string, explicit: boolean): Promise<{ policy: Sa
 
 export async function loadKitFromEnv(opts: LoadKitOptions): Promise<LoadedKit> {
   const env = opts.env ?? process.env;
-  const mode = opts.mode ?? "trade";
-  if (!KIT_MODES.includes(mode)) throw new KitConfigError(`mode must be ${KIT_MODES.join(" or ")}`);
+  if (opts.mode !== undefined && !KIT_MODES.includes(opts.mode)) throw new KitConfigError(`mode must be ${KIT_MODES.join(" or ")}`);
+  const modules = chosenModules(opts.modules, env);
+  if (modules && opts.mode === "research" && hasGrant(modules)) {
+    throw new KitConfigError(`mode "research" and the modules ${modules.slice(1).join(", ")} contradict each other: leave out the mode, or choose the research module alone`);
+  }
+  const mode: KitMode = modules && !hasGrant(modules) ? "research" : opts.mode ?? "trade";
   const cwd = resolve(opts.cwd);
   const explicit = opts.policyPath !== undefined;
   const policyFile = explicit ? (isAbsolute(opts.policyPath!) ? opts.policyPath! : join(cwd, opts.policyPath!)) : join(cwd, POLICY_FILE);
@@ -166,32 +202,20 @@ export async function loadKitFromEnv(opts: LoadKitOptions): Promise<LoadedKit> {
   };
 
   const satoDir = join(cwd, SATO_DIR);
-  const actions = actionsInMode(opts.actions ?? coreActions(), mode);
-  const parts = { policy, rpc, actions, fetch: opts.fetch, clock: opts.clock, fixtures: opts.fixtures };
-  if (mode === "research") {
-    // Before any signer setting is read. With no prepare action there is never an
-    // intent, so the in-memory stores createKit falls back to stay empty.
-    return { kit: createKit(parts), policy, network, mode, policyPath, satoDir, signer: null, actions, rpcUrl };
-  }
+  // `registered` is what the kit is given, `actions` what it may use: a kit with modules is told of the
+  // rest of a developer's list, so that it can name the module a refused action needs.
+  const registered = modules ? opts.actions ?? await loadModuleActions(modules)
+    : actionsInMode(opts.actions ?? await (mode === "research" ? loadResearchModeActions() : allActions()), mode);
+  const actions = modules ? registered.filter(moduleGate(modules, registered).allows) : registered;
+  const parts = { policy, rpc, actions: registered, fetch: opts.fetch, clock: opts.clock, fixtures: opts.fixtures, ...(modules ? { modules } : {}) };
+  const rest = { policy, network, mode, policyPath, satoDir, actions, rpcUrl, ...(modules ? { modules } : {}) };
+  // Before any signer setting is read.
+  if (mode === "research") return { kit: createReadOnlyKit(parts), signer: null, ...rest };
+  const { loadGrantKit } = await import("./grant.js");
+  return { ...(await loadGrantKit(parts, { env, network, satoDir })), ...rest };
+}
 
-  let signer: Signer | null = null;
-  const signerEnv = env.SATO_SIGNER;
-  if (signerEnv !== undefined && signerEnv !== "") {
-    if (signerEnv !== "viem-local-fork") throw new KitConfigError(`SATO_SIGNER="${signerEnv}" is not supported; the only env signer is viem-local-fork`);
-    if (network !== "fork") throw new KitConfigError(`SATO_SIGNER=viem-local-fork works on the fork network only (network is ${network})`);
-    const key = env.SATO_FORK_PRIVATE_KEY;
-    signer = key
-      ? viemLocalSigner({ privateKey: key as `0x${string}`, rpc, fork: true })
-      : viemLocalSigner({ generate: true, rpc, fork: true });
-  }
-
-  const secret = await loadOrCreateIntentSecret(satoDir);
-  const kit = createKit({
-    ...parts,
-    secret,
-    signer: signer ?? undefined,
-    intents: fileIntentStore(join(satoDir, "intents")),
-    receipts: fileReceiptLog(join(satoDir, "receipts.jsonl")),
-  });
-  return { kit, policy, network, mode, policyPath, satoDir, signer, actions, rpcUrl };
+/** Every built-in action, whatever its module: only a kit with no modules chosen loads them all. */
+async function allActions(): Promise<readonly AnyAction[]> {
+  return (await import("../actions/registry.js")).coreActions();
 }

@@ -6,6 +6,10 @@
 // and not run, whatever spelling it comes in: every lookup goes through `defs`.
 // There is no tool that changes the mode, proxies another server or runs a command.
 //
+// The modules are the kit's own (kit.modules), never an option or an argument
+// here: the kit refuses what they do not cover, and this server lists, finds and
+// describes only what they do.
+//
 // - read tools      → kit.read
 // - prepare tools   → kit.prepare. A refused intent (policy.ok false) is a
 //                     normal result: the refusals are in structuredContent.
@@ -31,6 +35,7 @@ import {
   RESEARCH_INSTRUCTIONS,
   SERVER_INSTRUCTIONS,
   buildStatus,
+  moduleInstructions,
   notOfferedInResearch,
   parseKitMode,
   resolveTool,
@@ -38,8 +43,9 @@ import {
 } from "../surface/index.js";
 import type { KitMode, ToolDef, Toolsets } from "../surface/index.js";
 import { doorMessage, sendErrorDetails } from "../send-errors.js";
-import { loadKitFromEnv, modeFromEnv } from "../config/index.js";
+import { chosenModules, loadKitFromEnv, modeFromEnv } from "../config/index.js";
 import type { LoadKitOptions } from "../config/index.js";
+import { GRANT_MODULES, builtInModule, hasGrant, moduleErrorDetails, moduleGate } from "../modules.js";
 import { KIT_USER_AGENT, KIT_VERSION } from "../version.js";
 
 export const SERVER_NAME = "sato-kit";
@@ -71,13 +77,22 @@ export type KitMcpServerOptions = {
 /** `mode` defaults to modeFromEnv(): "trade" when a signer is configured, "research" when none is. */
 export type RunStdioOptions = LoadKitOptions & Pick<KitMcpServerOptions, "toolsets" | "tools">;
 
-/** Stand-ins for actions known only by descriptor: prepare iff any effect is not passive. */
+/**
+ * Stand-ins for actions known only by descriptor: prepare iff any effect is not
+ * passive. A kit with modules lists only what they allow, but not under which
+ * one: a custom action is then listed under research when it only reads, else
+ * under the first other module. The kit holds the real one when it runs.
+ */
 function actionsFromKit(kit: Kit): AnyAction[] {
+  const grant = kit.modules && GRANT_MODULES.find((m) => kit.modules!.includes(m));
   return kit.search("").map((d: ActionDescriptor) => {
     const passive = d.effects.length > 0 && d.effects.every((e) => PASSIVE_EFFECTS.includes(e));
-    return (passive
-      ? { descriptor: d, run: async () => { throw new Error("stand-in"); } }
-      : { descriptor: d, build: async () => { throw new Error("stand-in"); } }) as unknown as AnyAction;
+    const module = kit.modules && (builtInModule(d.id) ?? (passive ? "research" : grant));
+    return {
+      descriptor: d,
+      ...(module ? { module } : {}),
+      [passive ? "run" : "build"]: async () => { throw new Error("stand-in"); },
+    } as unknown as AnyAction;
   });
 }
 
@@ -108,7 +123,8 @@ function ok(header: string, structured: Record<string, unknown>): CallToolResult
  * Meta key for a failed call's machine-readable detail: the error message, and
  * either `refusals` or, for a send that may have or did go out, `code`
  * ("uncertain_send" | "sent_not_recorded"), `send_state`, `counted`,
- * `intent_id`, `receipt` and any hash or signature.
+ * `intent_id`, `receipt` and any hash or signature. A call that needs a module
+ * this server was not started with has `code` "module_not_enabled" and `module`.
  */
 export const ERROR_META_KEY = "ai.satohub/error";
 
@@ -145,11 +161,17 @@ function toMcpTool(d: ToolDef): Tool {
 export function createKitMcpServer(kit: Kit, opts: KitMcpServerOptions = {}): Server {
   const mode = parseKitMode(opts.mode ?? "trade");
   const actions = opts.actions ?? actionsFromKit(kit);
-  const defs = toolDefinitions({ actions, toolsets: opts.toolsets ?? "default", mode, tools: opts.tools });
+  const modules = kit.modules;
+  const gate = modules ? moduleGate(modules, actions) : null;
+  const defs = toolDefinitions({ actions, toolsets: opts.toolsets ?? "default", mode, tools: opts.tools, modules });
   // The trade mode's search and describe also cover registered actions that its toolset does not list,
-  // as they always did. Research, and an explicit tool list, know only what is offered.
-  const onlyOffered = mode === "research" || opts.tools !== undefined;
-  const notOffered = (name: string, otherwise: string) => fail(mode === "research" ? notOfferedInResearch(name) : otherwise);
+  // as they always did. Research, chosen modules and an explicit tool list know only what is offered.
+  const onlyOffered = mode === "research" || modules !== undefined || opts.tools !== undefined;
+  const notOffered = (name: string, otherwise: string) => {
+    const refused = gate?.refusalForName(name);
+    if (refused) return fail(refused.message, moduleErrorDetails(refused)!);
+    return fail(mode === "research" ? notOfferedInResearch(name) : otherwise);
+  };
   const byName = new Map(defs.map((d) => [d.name, d]));
   const policy = opts.policy ?? defaultPolicy();
   const fetchImpl: KitFetch = opts.fetch ?? ((...a: Parameters<typeof fetch>) => globalThis.fetch(...a));
@@ -172,9 +194,14 @@ export function createKitMcpServer(kit: Kit, opts: KitMcpServerOptions = {}): Se
     return r.valid ? null : r.errorMessage ?? "input does not match the schema";
   }
 
+  function instructionsFor(): string {
+    if (mode === "research" && (!modules || hasGrant(modules))) return RESEARCH_INSTRUCTIONS; // the mode is the narrower of the two
+    return modules ? moduleInstructions(modules) : SERVER_INSTRUCTIONS;
+  }
+
   const server = new Server(
     { name: SERVER_NAME, version: KIT_VERSION, title: "Sato Kit" },
-    { capabilities: { tools: { listChanged: false } }, instructions: mode === "research" ? RESEARCH_INSTRUCTIONS : SERVER_INSTRUCTIONS },
+    { capabilities: { tools: { listChanged: false } }, instructions: instructionsFor() },
   );
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: defs.map(toMcpTool) }));
@@ -209,15 +236,15 @@ export function createKitMcpServer(kit: Kit, opts: KitMcpServerOptions = {}): Se
       }
     } catch (e) {
       const refusals = (e as { refusals?: unknown }).refusals;
-      return fail(doorMessage(e), sendErrorDetails(e) ?? (Array.isArray(refusals) ? { refusals } : {}));
+      return fail(doorMessage(e), sendErrorDetails(e) ?? moduleErrorDetails(e) ?? (Array.isArray(refusals) ? { refusals } : {}));
     }
   });
 
   async function meta(name: string, args: Record<string, unknown>): Promise<CallToolResult> {
     if (name === "status") {
       const doc = await fetchActionsStatus(fetchImpl, statusUrl);
-      const s = buildStatus({ policy, tools: defs, signerKind: opts.signerKind ?? null, actionsStatus: doc, mode });
-      return ok(`status: kit ${s.kit_version}, ${s.mode ? `mode ${s.mode}, ` : ""}network ${s.network}, signer ${s.signer}, Sato Status ${s.status_source}`, s as unknown as Record<string, unknown>);
+      const s = buildStatus({ policy, tools: defs, signerKind: opts.signerKind ?? null, actionsStatus: doc, mode, modules });
+      return ok(`status: kit ${s.kit_version}, ${s.mode ? `mode ${s.mode}, ` : ""}${s.modules ? `modules ${s.modules.join(" + ")}, ` : ""}network ${s.network}, signer ${s.signer}, Sato Status ${s.status_source}`, s as unknown as Record<string, unknown>);
     }
     if (name === "actions_search") {
       const q = typeof args.query === "string" ? args.query : "";
@@ -242,10 +269,12 @@ export function createKitMcpServer(kit: Kit, opts: KitMcpServerOptions = {}): Se
 /**
  * Builds the kit from cwd/env and serves it over stdio. The only signer path.
  * Without `mode`, a process with no signer configured serves the research set
- * and loads no signer, key, intent secret or .sato/ folder.
+ * and loads no signer, key, intent secret or .sato/ folder. Chosen modules
+ * decide instead when there are any.
  */
 export async function runStdio(opts: RunStdioOptions): Promise<void> {
-  const loaded = await loadKitFromEnv({ ...opts, mode: opts.mode ?? modeFromEnv(opts.env) });
+  const modules = chosenModules(opts.modules, opts.env);
+  const loaded = await loadKitFromEnv({ ...opts, mode: opts.mode ?? (modules ? undefined : modeFromEnv(opts.env)) });
   const server = createKitMcpServer(loaded.kit, {
     mode: loaded.mode,
     toolsets: opts.toolsets,

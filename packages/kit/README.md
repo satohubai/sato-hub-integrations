@@ -130,6 +130,7 @@ are built at runtime from the provider you pass, and appear under toolset `all`.
 | import | what it gives you |
 | --- | --- |
 | `@satohub/kit` | `createKit`, `coreActions`, the tool surface, config loader, everything below re-exported |
+| `@satohub/kit/research` | `createResearchKit`: reads and quotes only; importing it loads no signer, Safe or intent-store code |
 | `@satohub/kit/spec` | the vendored contracts: `sato.action/v1`, `sato.policy/v1`, `sato.receipt/v1`, id rules, descriptor lint |
 | `@satohub/kit/policy` | `evaluatePreflight`; compilers `compileCdpPolicy`, `compilePrivyPolicy`, `compileTurnkeyPolicy` |
 | `@satohub/kit/signers` | `viemLocalSigner`, `owsSigner`, `cdpSigner`, `solanaLocalSigner`, `humanApprove` |
@@ -241,7 +242,49 @@ sato-kit doctor                              check config, Sato Status and templ
 
 Config comes from the working directory: `policy.json` (absent means the default policy, network
 `fork`), `.sato/` (intents, intent secret, receipts), `SATO_RPC_URL_<CHAIN>` per chain, and
-`SATO_SIGNER=viem-local-fork` (fork network only) for a local signer.
+`SATO_SIGNER=viem-local-fork` (fork network only) for a local signer. `read`, `prepare`, `mcp` and
+`doctor` take `--modules`; `SATO_MODULES` holds for every command.
+
+### Modules
+
+Choose what a kit may do when you start it. Every built-in action belongs to one module
+(`ACTION_MODULES`):
+
+| module | actions |
+| --- | --- |
+| `research` | `chain.read`, `swap.quote`, `swap.preview`, `bridge.quote`, `solana.read`, `solana.swap.quote`, `tx.simulate`, `token.approvals.list`, `erc8004.lookup`. Always on |
+| `trading` | `swap.prepare`, `solana.swap.prepare`, `bridge.prepare`, `token.approvals.revoke`, `safe.info`, `safe.propose` |
+| `payments` | `x402.prepare`, `solana.transfer` |
+| `identity` | `erc8004.register` |
+| `automation` | nothing to run yet |
+
+```sh
+SATO_MODULES=payments sato-kit mcp     # research and payments
+sato-kit mcp --modules research
+```
+
+In code, pass `modules: ["payments"]` to `createKit` or `loadKitFromEnv`. The `status` tool and
+`sato-kit doctor` list the modules in force. If they list none, none are: a kit older than this feature
+ignores `SATO_MODULES`.
+
+- **With no list, nothing changes.** `--mode` decides alone, as before. With a list, the MCP server
+  takes its mode from it: research alone is `research`, anything more is `trade` held to the list.
+- **An empty list or a name that is not exactly a module is an error.** When `SATO_MODULES` is set,
+  `--modules` can only name fewer.
+- **The kit refuses the rest where an action runs:** `read`, `prepare`, `describe` and `execute`, also
+  for an intent prepared earlier by a kit with more modules, which stays unused. The CLI, the MCP server
+  and the adapters list and find only what is on. The error is `ModuleNotEnabledError`, code
+  `module_not_enabled`, and it names the missing module. No tool or argument adds one.
+- **With research alone, the CLI and the MCP server load no signer, key provider, Safe or intent-store
+  code** and read no signer setting, key or `.sato/`. The root entry `@satohub/kit` and the adapters still
+  load everything, whatever you choose: import `@satohub/kit/research` where that matters.
+- **An action of your own** says where it belongs with `module` next to its `descriptor`. Once you choose
+  a list, one that says nothing is refused, and so is one that says `research` but prepares something. With
+  no list, `module` is ignored.
+
+It does not stop code in the same process, or an agent that can change the configuration or start
+`sato-kit` itself with another list. For that, run the agent where it can reach neither, and rely on what
+the signer enforces.
 
 ### MCP server
 
@@ -530,7 +573,7 @@ Its actions read arguments from `options.parameters` (then
 
 Error codes: `unknown_tool`, `invalid_input`, `policy_refused`,
 `approval_required`, `approval_denied`, `not_configured`, `uncertain_send`,
-`sent_not_recorded`, `error`. A policy refusal lists each
+`sent_not_recorded`, `module_not_enabled`, `error`. A policy refusal lists each
 `{ rule, limit, observed }`. `execute` takes `{ intent_id }` and nothing else,
 and every host asks a person before it runs.
 

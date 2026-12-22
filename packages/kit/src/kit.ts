@@ -20,11 +20,13 @@
 // Secret: pass `secret` (or `intentSecret`), e.g. from loadOrCreateIntentSecret.
 // Without one the kit uses a random per-process secret, and prepared intents
 // then do not survive a restart.
-import { approvalHints, canonicalJson, parseExecuteRequest } from "./spec/index.js";
+//
+// Chosen modules (`modules`) are held here, where an action runs: at lookup for
+// read, prepare, describe and search, and again at execute for the action the
+// intent names, so an intent prepared by a wider kit is refused too.
+import { canonicalJson, parseExecuteRequest } from "./spec/index.js";
 import type {
-  ActionDescriptor,
   FeeDisclosure,
-  OdaEffect,
   PolicyNetwork,
   Receipt,
   ReceiptStatus,
@@ -50,7 +52,6 @@ import type {
   PreflightFacts,
   PreparedRequest,
   PrepareOptions,
-  ReadAction,
   ReceiptLog,
   RequestRecord,
   RequestState,
@@ -76,6 +77,7 @@ import { memoryIntentStore } from "./intent/store.js";
 import { CHECK_FIRST, IdempotencyConflictError, checkedRequest, requestIdOf, termsDigest } from "./intent/request.js";
 import { serialQueue } from "./intent/lock.js";
 import { memoryReceiptLog } from "./receipts/log.js";
+import { readSide } from "./read-side.js";
 import { KIT_USER_AGENT } from "./version.js";
 
 /** simulateTx(unsigned, ctx) as exported by actions/tx_simulate.ts. */
@@ -108,11 +110,6 @@ export type KitOptions = Omit<CreateKitOptions, "secret"> & {
   evaluate?: EvaluatePreflight;
 };
 
-const PASSIVE: readonly OdaEffect[] = ["read", "quote", "simulate"];
-
-function isReadAction(a: AnyAction): a is ReadAction {
-  return typeof (a as ReadAction).run === "function";
-}
 function isPrepareAction(a: AnyAction): a is PrepareAction {
   return typeof (a as PrepareAction).build === "function";
 }
@@ -132,11 +129,7 @@ export function createKit(opts: KitOptions): Kit {
   const evaluate = opts.evaluate ?? evaluatePreflight;
   const policy = opts.policy;
   const policyDigest = paramsDigest(policy);
-  const actions = new Map<string, AnyAction>();
-  for (const a of opts.actions ?? []) {
-    if (actions.has(a.descriptor.id)) throw new Error(`duplicate action id "${a.descriptor.id}"`);
-    actions.set(a.descriptor.id, a);
-  }
+  const { gate, lookup, read, describe, search } = readSide(opts.actions ?? [], opts.modules);
 
   const ctx: ActionContext = {
     fetch: opts.fetch ?? ((...args: Parameters<typeof fetch>) => globalThis.fetch(...args)),
@@ -180,12 +173,6 @@ export function createKit(opts: KitOptions): Kit {
       if (own) throw (own as { error: unknown }).error;
       throw new Error(`could not take the spend lock (${storeMessage(e)}). This call signed nothing.`, { cause: e });
     }
-  }
-
-  function lookup(id: string): AnyAction {
-    const a = actions.get(id);
-    if (!a) throw new Error(`unknown action "${id}"`);
-    return a;
   }
 
   function chainOf(r: IntentRecord): string {
@@ -406,15 +393,9 @@ export function createKit(opts: KitOptions): Kit {
 
   return {
     receipts,
+    ...(gate ? { modules: gate.modules } : {}),
 
-    async read<O = unknown>(id: string, input: unknown): Promise<O> {
-      const a = lookup(id);
-      const effects = a.descriptor.effects;
-      if (!isReadAction(a) || effects.length === 0 || !effects.every((e) => PASSIVE.includes(e))) {
-        throw new Error(`action "${id}" is not read-only (effects: ${effects.join(", ") || "none"}); use prepare`);
-      }
-      return (await a.run(input, ctx)) as O;
-    },
+    read: (id, input) => read(id, input, ctx),
 
     async prepare(id: string, input: unknown, prepareOpts?: PrepareOptions): Promise<PreparedRequest> {
       const a = lookup(id);
@@ -593,7 +574,8 @@ export function createKit(opts: KitOptions): Kit {
       //      because the refusals below offer a new request_id), or when a receipt says it was taken out of
       //      use unsent. Its "used" mark can be gone where a directory cannot be synced; the receipt is not;
       //   3. expired, or recorded as expired before: write the `expired` receipt if there is none;
-      //   4. what prepare refused, or this signer or store cannot do;
+      //   4. an action outside this kit's modules (the intent stays unused, and nothing is written), then
+      //      what prepare refused, or this signer or store cannot do;
       //   5. the CURRENT policy against the bound facts and the day's total
       //      (reserved and uncertain sends included), and against the network the
       //      payload itself is for, then consume the intent.
@@ -629,6 +611,8 @@ export function createKit(opts: KitOptions): Kit {
           }
           throw new Error(`intent ${id} expired at ${record.intent.expires_at}; prepare a new intent${b.request ? " under a new request_id" : ""}`);
         }
+        const outside = gate?.executeRefusal(record.intent.action); // the action the HMAC binds
+        if (outside) throw outside;
         const signer = assertExecutable(record, b);
         const now = judge(b.unsigned, b.facts, b.simulation, null, await usdSpentToday(), b.ttl_s);
         if (!now.ok) {
@@ -662,17 +646,8 @@ export function createKit(opts: KitOptions): Kit {
       }
     },
 
-    describe(id: string): ActionDescriptor {
-      const d = lookup(id).descriptor;
-      return { ...d, approval_hints: approvalHints(d.effects) } as ActionDescriptor;
-    },
-
-    search(q: string): ActionDescriptor[] {
-      const needle = q.trim().toLowerCase();
-      return [...actions.values()]
-        .map((a) => a.descriptor)
-        .filter((d) => !needle || d.id.toLowerCase().includes(needle) || d.title.toLowerCase().includes(needle));
-    },
+    describe,
+    search,
   };
 
   /**
