@@ -273,6 +273,17 @@ test("check: what was found, or how to install it", async () => {
   assert.equal(r.outcome?.signed.state, "no");
 });
 
+test("a program that does not answer as the kit does runs no command, and it is said", async () => {
+  // Node itself: it starts, and prints no document for `help --json`.
+  const old = createKitBridge({ cli: [process.execPath, "-e", "console.log('{}')"] });
+  const check = await old.check();
+  assert.equal(check.found, true);
+  assert.match(check.message, /newer than 0\.6\.7/);
+  const r = await old.tools({ actions: true }).find((t) => t.name === "sato_agent_send")!.execute(SEND);
+  assert.equal(r.ran, false);
+  assert.equal(r.outcome?.signed.state, "no");
+});
+
 test("run(): option and command names are checked", async () => {
   const f = fake("ok_read");
   assert.equal((await f.bridge.run("policy show")).status, "ok");

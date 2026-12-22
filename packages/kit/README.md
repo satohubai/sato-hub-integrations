@@ -217,7 +217,7 @@ are built at runtime from the provider you pass, and appear under toolset `all`.
 
 If you already run the `sato-agent` command-line kit, or you want its wallet, its limits, perps, gift cards or all
 five of its chains, your framework agent can use it directly. Both then share one wallet, one set of limits and one
-history.
+history. It needs a `sato-agent` release newer than 0.6.7.
 
 ```ts
 import { createKitBridge } from "@satohub/kit/bridge";

@@ -24,6 +24,9 @@ export const DEFAULT_TIMEOUT_MS = 300_000;
 /** The kit's README install line. */
 export const KIT_INSTALL_COMMAND = "npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.6.7";
 
+/** v0.6.7 does not print the document the bridge reads; change the tag above with the first release that does. */
+export const KIT_TOO_OLD = "The bridge needs a sato-agent release newer than 0.6.7, one whose --json answer has a `sato_agent` block.";
+
 export type KitBridgeOptions = {
   /** The kit's program, or a program with its first arguments, such as ["node", "/path/bin/sato-agent.js"]. Default "sato-agent". */
   cli?: string | readonly string[];
@@ -94,6 +97,8 @@ export function createKitBridge(opts: KitBridgeOptions = {}) {
   const unconfirmed = new Map<string, string | null>();
   const usedIds = new Set<string>();
   let listed: Promise<Listed | null> | null = null;
+  // Why the list could not be read: a program ran but did not answer as the kit does with --json.
+  let ranUnreadably = false;
 
   function refusedHere(name: string, status: BridgeStatus, code: string, message: string, call?: Pick<Call, "spends" | "job">): BridgeResult {
     return {
@@ -153,12 +158,15 @@ export function createKitBridge(opts: KitBridgeOptions = {}) {
   }
 
   const notFound = () =>
-    `The sato-agent kit was not found (${command.join(" ")}). Install it with:\n  ${KIT_INSTALL_COMMAND}\nThen pass cli: "${join(homedir(), ".sato-agent-cli", "node_modules", ".bin", "sato-agent")}" to createKitBridge.`;
+    `The sato-agent kit was not found (${command.join(" ")}). Install it with:\n  ${KIT_INSTALL_COMMAND}\n${KIT_TOO_OLD}\nThen pass cli: "${join(homedir(), ".sato-agent-cli", "node_modules", ".bin", "sato-agent")}" to createKitBridge.`;
+
+  const whyNoList = () => (ranUnreadably ? `${command.join(" ")} ran and did not answer with the kit's --json document. ${KIT_TOO_OLD}` : notFound());
 
   /** The installed kit's own command list, read once. null: it could not be read (asked again next time). */
   function commandList(): Promise<Listed | null> {
     listed ??= invoke({ command: "help", args: { options: [], flags: [], positionals: [] }, spends: false }).then((r) => {
       const doc = r.ok ? r.envelope : null;
+      ranUnreadably = r.ran && (!doc || !Array.isArray(doc.commands));
       if (!doc || !Array.isArray(doc.commands)) {
         listed = null;
         return null;
@@ -183,7 +191,7 @@ export function createKitBridge(opts: KitBridgeOptions = {}) {
     const data = parsed.data;
     const list = await commandList();
     const none = { spends, job: spends ? { id: null, supported: false } : undefined };
-    if (!list) return refusedHere(spec.command, "error", "not_configured", `The kit's command list could not be read, so nothing ran. ${notFound()}`, none);
+    if (!list) return refusedHere(spec.command, "error", "not_configured", `The kit's command list could not be read, so nothing ran. ${whyNoList()}`, none);
     if (!list.commands.has(spec.command)) {
       return refusedHere(spec.command, "error", "not_in_kit", `This installed kit (${list.version ?? "version not known"}) does not list \`${spec.command}\`, for its version or for the modules the owner chose. Nothing ran.`, none);
     }
@@ -251,7 +259,8 @@ export function createKitBridge(opts: KitBridgeOptions = {}) {
       listed = null;
       const list = await commandList();
       if (!list) {
-        return { found: false, version: null, features: { job_ids: false, authority_mode: null, modules: null }, missing_commands: [], addresses: { evm: null, solana: null }, message: notFound() };
+        // found: a program answered to that name, whether or not the bridge can read it.
+        return { found: ranUnreadably, version: null, features: { job_ids: false, authority_mode: null, modules: null }, missing_commands: [], addresses: { evm: null, solana: null }, message: whyNoList() };
       }
       // `doctor` makes no network call and prints the two addresses, never a key.
       const doctor = await invoke({ command: "doctor", args: { options: [], flags: [], positionals: [] }, spends: false });

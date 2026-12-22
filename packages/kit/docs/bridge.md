@@ -17,7 +17,12 @@ sets of limits.
 
 ## Set up
 
-Install the kit, then have the owner run `sato-agent init` and set limits. The kit's README is the guide:
+**The bridge needs a `sato-agent` release newer than 0.6.7**, one whose `--json` answer has a `sato_agent` block.
+0.6.7 does not print it: with that version the bridge runs nothing and says why. Job ids need a kit that lists the
+`job` command.
+
+Install the kit, then have the owner run `sato-agent init` and set limits. The kit's README is the guide. Its install
+line, with the tag moved to such a release:
 
 ```
 npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.6.7
@@ -167,8 +172,8 @@ may not read them.
 ## How far this is tested
 
 The tests run the bridge against a stand-in for the kit, and call each framework's tools from Node. They do not run a
-model against any host. Against `sato-agent` 0.6.7 itself, every tool was run once with no limits set and no network,
-which checks that the kit reads the command; no transaction was sent.
+model against any host. Against the kit's own unreleased source (version 0.6.7 in its `package.json`), every tool was
+run once with no limits set and no network, which checks that the kit reads the command; no transaction was sent.
 
 ## When the kit's commands change
 

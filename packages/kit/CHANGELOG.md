@@ -6,7 +6,7 @@
   command-line kit's wallet, limits and history. Read tools come by default; tools that spend have to be asked for.
   Each adapter has one function that takes them (`bridgeAiTools`, `createBridgeSdkServer`, `bridgeOpenAITools`,
   `bridgeLangChainTools`, `bridgeElizaPlugin`, `bridgeActionProvider`, `bridgeGoatPlugin`). The library's own actions
-  are unchanged. See `docs/bridge.md`.
+  are unchanged. It needs a `sato-agent` release newer than 0.6.7. See `docs/bridge.md`.
 - **A `max_per_trade` cap now holds however the asset is spelled (fix).** The kit compared the text of the cap with
   the text the action reported. If the two spelled one asset differently, the cap was not read, so the caller's
   spelling could decide whether your cap applied. These trades went through before and are now refused when they are
