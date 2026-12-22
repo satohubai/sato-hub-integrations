@@ -1,6 +1,6 @@
 // CLI builder owns this file.
 // runCli(argv, io) → exit code: 0 ok, 2 refused by policy, 1 error.
-// Commands: read | prepare | execute --intent <id> | mcp [--toolsets] | doctor | stop | resume; all take --json.
+// Commands: read | prepare | execute --intent <id> | mcp [--toolsets] | doctor | stop | resume | outside; all take --json.
 //
 // `resume` is the only way in this package to end a stop. The CLI cannot tell
 // who types it: an agent with a shell in the project's folder can too.
@@ -20,10 +20,12 @@ import type { SendErrorDetails } from "../send-errors.js";
 // modules.ts imports nothing.
 import { AUTOMATION_NOTE, hasGrant, moduleErrorDetails, moduleGate } from "../modules.js";
 import type { KitModule } from "../modules.js";
+// outside/errors.ts imports nothing.
+import { outsideErrorDetails } from "../outside/errors.js";
 // stop.ts imports nothing.
 import { stopErrorDetails, stoppedField } from "../stop.js";
 import type { StoppedField } from "../stop.js";
-import type { AnyAction } from "../types.js";
+import type { AnyAction, Kit } from "../types.js";
 
 export type CliIo = {
   stdout: (s: string) => void;
@@ -45,7 +47,6 @@ export const DOCTOR_STATUS_TIMEOUT_MS = 3_000;
 export const DOCTOR_DRIFT_TIMEOUT_MS = 3_000;
 
 export const HELP = `sato-kit ${KIT_VERSION} — prepare -> execute for onchain agent actions
-
 Usage:
   sato-kit read <action> --input '<json>'      run a read-only action
   sato-kit prepare <action> --input '<json>'   build an intent; nothing is signed
@@ -53,6 +54,7 @@ Usage:
   sato-kit mcp [--mode research|trade] [--toolsets default|all]  local MCP server over stdio
   sato-kit doctor                              check config, Sato Status and template drift
   sato-kit stop | resume                       stop this folder's kit; only its owner should resume it
+  sato-kit outside <file.json> [<id>]          what outside descriptors state; none of them can run
 
 <action> is an action id (swap.prepare) or a tool name (swap_prepare).
 mcp --mode: research reads and quotes only; trade also has the prepare tools and
@@ -70,8 +72,8 @@ Config: ./policy.json, ./.sato/, SATO_RPC_URL_<CHAIN>, SATO_SIGNER, SATO_MODULES
 Exit: 0 ok, 2 refused by policy, 1 error.
 `;
 
-type Command = "read" | "prepare" | "execute" | "mcp" | "doctor" | "stop" | "resume";
-const COMMANDS: readonly Command[] = ["read", "prepare", "execute", "mcp", "doctor", "stop", "resume"];
+type Command = "read" | "prepare" | "execute" | "mcp" | "doctor" | "stop" | "resume" | "outside";
+const COMMANDS: readonly Command[] = ["read", "prepare", "execute", "mcp", "doctor", "stop", "resume", "outside"];
 
 /** Value flags each command accepts (--json is accepted everywhere). */
 const VALUE_FLAGS: Record<Command, readonly string[]> = {
@@ -84,6 +86,7 @@ const VALUE_FLAGS: Record<Command, readonly string[]> = {
   doctor: ["--policy", "--rpc", "--modules"],
   stop: [],
   resume: [],
+  outside: [],
 };
 
 type Refusal = { rule: string; limit: string; observed: string; message: string };
@@ -165,7 +168,7 @@ function toCliError(e: unknown): CliError {
   if (sent) return new CliError(sent.code, message, EXIT_ERROR, undefined, sent);
   const outside = moduleErrorDetails(e);
   if (outside) return new CliError(outside.code, message, EXIT_ERROR, undefined, undefined, outside.module);
-  const stopped = stopErrorDetails(e);
+  const stopped = stopErrorDetails(e) ?? outsideErrorDetails(e);
   if (stopped) return new CliError(stopped.code, message);
   const refusals = refusalsOf(e);
   if (refusals) return new CliError("refused", message, EXIT_REFUSED, refusals);
@@ -193,14 +196,14 @@ function noteAutomation(modules: readonly KitModule[] | undefined, io: CliIo): v
   if (modules?.includes("automation")) io.stderr(`sato-kit: ${AUTOMATION_NOTE}\n`);
 }
 
-async function resolveAction(loaded: { actions: readonly AnyAction[]; modules?: readonly KitModule[] }, name: string | undefined, want: "read" | "prepare") {
+async function resolveAction(loaded: { kit: Kit; actions: readonly AnyAction[]; modules?: readonly KitModule[] }, name: string | undefined, want: "read" | "prepare") {
   if (!name) throw new CliError("usage", `${want} needs an <action> (an action id like chain.read or a tool name like chain_read)`);
   const outside = loaded.modules && moduleGate(loaded.modules, loaded.actions).refusalForName(name);
   if (outside) throw outside;
   const { toolDefinitions, resolveTool } = await import("../surface/index.js");
   const defs = toolDefinitions({ actions: loaded.actions, toolsets: "all", modules: loaded.modules });
   const def = resolveTool(defs, name);
-  if (!def || !def.oda_id) throw new CliError("unknown_action", `unknown action "${name}"`);
+  if (!def || !def.oda_id) throw loaded.kit.outside?.refusal(name) ?? new CliError("unknown_action", `unknown action "${name}"`);
   if (def.kind !== want) {
     const other = def.kind === "prepare" ? "prepare" : "read";
     throw new CliError("wrong_command", `${def.oda_id} is a ${def.kind} action; use sato-kit ${other} ${def.name}`);
@@ -230,6 +233,13 @@ async function cmdPrepare(p: Parsed, io: CliIo): Promise<Out> {
     throw new CliError("refused", `${id}: the policy pre-flight refused intent ${intent.intent_id}: ${list}`, EXIT_REFUSED, intent.policy.refusals as Refusal[]);
   }
   return { action: id, intent };
+}
+
+async function cmdOutside(p: Parsed, io: CliIo): Promise<Out> {
+  const [file, id, extra] = p.positionals;
+  if (file === undefined || extra !== undefined) throw new CliError("usage", "outside takes a .json file of descriptors and, to see one of them, its id");
+  const { showOutside } = await import("./outside.js");
+  return showOutside(file, id, io.cwd);
 }
 
 async function cmdExecute(p: Parsed, io: CliIo): Promise<Out> {
@@ -466,8 +476,10 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       : command === "execute" ? await cmdExecute(p, io)
       : command === "stop" ? await cmdStop(p, io)
       : command === "resume" ? await cmdResume(p, io)
+      : command === "outside" ? await cmdOutside(p, io)
       : await cmdDoctor(p, io);
-    io.stdout(json ? JSON.stringify({ ok: true, command, ...out }) + "\n" : human(command, out));
+    const shown = command === "outside" ? (await import("./outside.js")).outsideLines : (o: Out) => human(command!, o);
+    io.stdout(json ? JSON.stringify({ ok: true, command, ...out }) + "\n" : shown(out));
     return EXIT_OK;
   } catch (e) {
     const err = toCliError(e);

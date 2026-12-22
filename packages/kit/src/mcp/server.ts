@@ -46,6 +46,7 @@ import { doorMessage, sendErrorDetails } from "../send-errors.js";
 import { chosenModules, loadKitFromEnv, modeFromEnv } from "../config/index.js";
 import type { LoadKitOptions } from "../config/index.js";
 import { GRANT_MODULES, builtInModules, hasGrant, moduleErrorDetails, moduleGate } from "../modules.js";
+import { outsideErrorDetails } from "../outside/errors.js";
 import { stopErrorDetails } from "../stop.js";
 import { KIT_USER_AGENT, KIT_VERSION } from "../version.js";
 
@@ -172,6 +173,8 @@ export function createKitMcpServer(kit: Kit, opts: KitMcpServerOptions = {}): Se
   const notOffered = (name: string, otherwise: string) => {
     const refused = gate?.refusalForName(name);
     if (refused) return fail(refused.message, moduleErrorDetails(refused)!);
+    const outside = kit.outside?.refusal(name);
+    if (outside) return fail(outside.message, outsideErrorDetails(outside)!);
     return fail(mode === "research" ? notOfferedInResearch(name) : otherwise);
   };
   const byName = new Map(defs.map((d) => [d.name, d]));
@@ -238,7 +241,7 @@ export function createKitMcpServer(kit: Kit, opts: KitMcpServerOptions = {}): Se
       }
     } catch (e) {
       const refusals = (e as { refusals?: unknown }).refusals;
-      return fail(doorMessage(e), sendErrorDetails(e) ?? moduleErrorDetails(e) ?? stopErrorDetails(e) ?? (Array.isArray(refusals) ? { refusals } : {}));
+      return fail(doorMessage(e), sendErrorDetails(e) ?? moduleErrorDetails(e) ?? outsideErrorDetails(e) ?? stopErrorDetails(e) ?? (Array.isArray(refusals) ? { refusals } : {}));
     }
   });
 

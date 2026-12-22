@@ -1,0 +1,118 @@
+# Outside actions
+
+An outside action is a read or an unsigned builder written by someone else, that this package does not contain.
+
+**Outside code does not run yet.** The kit reads an author's description of an action, checks its form, and lists it. It never fetches, installs, imports or calls the code. Every outside entry is shown with `callable: false` and the reason, and calling one by name is refused in code, in the CLI, over MCP and in the adapters. No setting changes that.
+
+There is no sandbox in this package, and nothing here should be read as one.
+
+## The descriptor
+
+A descriptor is one JSON object, `sato.outside-action/v1`. The JSON Schema is `OUTSIDE_ACTION_JSON_SCHEMA` and the type is `OutsideDescriptor`, both from `@satohub/kit/outside`.
+
+```json
+{
+  "schema": "sato.outside-action/v1",
+  "id": "acme.pool.read",
+  "version": "0.2.0",
+  "title": "Read a pool",
+  "description": "Reads the reserves of one pool.",
+  "author": { "id": "acme", "name": "Acme Labs" },
+  "source": {
+    "kind": "npm",
+    "package": "@acme/pool",
+    "version": "0.2.0",
+    "integrity": "sha512-<base64 of 64 bytes>",
+    "entry": "dist/read.js",
+    "export": "readPool"
+  },
+  "dependencies": [
+    { "package": "left-pool", "version": "1.2.3", "integrity": "sha512-<base64 of 64 bytes>" }
+  ],
+  "kind": "read",
+  "effects": ["read"],
+  "network": ["api.acme.example"],
+  "module": "research",
+  "input_schema": { "type": "object", "properties": { "pool": { "type": "string" } }, "required": ["pool"] },
+  "output_schema": { "type": "object", "properties": { "reserve": { "type": "string" } } },
+  "fixtures": [
+    { "name": "one_pool", "input": { "pool": "a" }, "expected": { "reserve": "10" } }
+  ]
+}
+```
+
+| Field | What it may hold |
+|---|---|
+| `id` | Lowercase parts joined by dots; the first part is `author.id`. It may not be, or read like, a name this package uses. |
+| `source` | An npm package at one exact version, or a git repository at one full commit id: `{ "kind": "git", "repository": "https://…", "commit": "…", "integrity": "…", "entry": "…", "export": "…" }`. For npm, `integrity` is the registry's `dist.integrity`. For git it is the sha512 of `git archive --format=tar <commit>`, written the same way. |
+| `dependencies` | Every package the source loads, those its dependencies load included, each at one exact version with its integrity. |
+| `kind` | `read` or `unsigned_builder`. |
+| `effects` | From `read`, `quote`, `simulate`, `build_unsigned`. An `unsigned_builder` must state `build_unsigned`; a `read` may not. |
+| `network` | Exact host names. No wildcard, address, port, path or IP number, and no name on the local machine or network. |
+| `module` | `research`, `trading`, `payments` or `identity`: the module it would need. An `unsigned_builder` cannot be in `research`. |
+| `fixtures` | Examples: a name, an input and the expected result. |
+
+A field, kind, effect or schema version that is not in this list is refused, not ignored.
+
+A descriptor only states what its action needs. It cannot turn on a module, raise a limit, name a signer, change the policy or mark itself reviewed.
+
+**What is not checked.** The kit does not compare a descriptor with the code it names. The effects, hosts and dependencies are the author's statement. Nor does it check that an author owns the name, package or repository they give, or that a fixture's input and result fit the two schemas.
+
+## Listing and describing
+
+```bash
+sato-kit outside descriptors.json
+sato-kit outside descriptors.json acme.pool.read
+```
+
+The file holds one descriptor or a list. It must be a `.json` file on this machine; an address is refused. The command opens that file and no other project file, makes no request and loads no wallet, policy or signer.
+
+In code:
+
+```ts
+import { outsideCatalog, readOutsideFile } from "@satohub/kit/outside";
+
+const catalog = outsideCatalog(descriptors);        // an object or a list you already have
+const fromFile = await readOutsideFile("descriptors.json");
+
+catalog.list();                      // each with callable: false, why_not and reviewed
+catalog.describe("acme.pool.read");  // the author's part is under stated_by_author
+catalog.refused;                     // the descriptors left out, with every reason
+```
+
+To have a kit answer an outside name with a specific refusal and not "unknown action", give it the catalog: `createKit({ …, outside: catalog })`, or set `SATO_OUTSIDE_ACTIONS=descriptors.json` for the CLI and the MCP server. The refusal is an `OutsideActionError` with the code `outside_action_not_run`, the entry's id and a next step. With the variable set, a descriptor that is refused stops the start and says why.
+
+The author's text is data. Before it is shown it is cut to a length, and control, invisible and direction-changing characters are taken out. It can still say anything in plain words, so a model should not follow what it reads there.
+
+## The reviewed list
+
+`REVIEWED_OUTSIDE` is a list inside this package. An entry counts as reviewed only when its id, version and digest are all on it. `outsideDigest` covers the whole descriptor, so another source, dependency, host or fixture is another entry. The list is empty. Being on it would not make an entry callable.
+
+## Comparing a result with the fixtures
+
+```ts
+import { checkFixtures } from "@satohub/kit/outside";
+
+checkFixtures(descriptor, { one_pool: { reserve: "10" } });
+```
+
+You bring the result; the kit compares two values. It runs no code of the author's, so a match says only that the values are equal, not where the result came from.
+
+## What must be demonstrated before outside code runs
+
+None of this exists today. Each point needs a test that tries to break it, on every platform the kit supports, before the refusal above is lifted for any entry.
+
+1. **No wallet, no signer.** The code runs in a process that never held a key, a signer, an approval or the intent secret, and cannot reach the process that does. `.sato/`, wallet files and the system's key store cannot be read from it.
+2. **No inherited credentials.** It starts with an empty environment and no open files of its parent, and cannot read the home folder, package manager tokens, git credentials or cloud metadata addresses.
+3. **Only the declared hosts.** Every connection goes through something outside the process that allows the declared names and no other, also after a redirect, a DNS answer that points at a local address, or a direct IP connection.
+4. **Only the pinned bytes.** The source and every dependency are checked against their integrity before anything loads them. No install script runs. Nothing is fetched while it runs.
+5. **Limits outside its control.** Time, memory, output size and number of processes are bounded from the outside, and a stop ends it.
+6. **Its output is only a proposal.** A result is checked against `output_schema`. An unsigned payload is decoded by the kit itself, and the policy, the simulation and the owner's approval judge what was decoded, never the author's summary of it.
+7. **No way to widen itself.** Its descriptor, its output and its files cannot change the module list, the policy, the limits, the reviewed list or another action.
+8. **A review with a record.** Who reviewed which digest, what they checked and when, and how an entry is taken off the list.
+
+A worker thread or Node's `vm` module does not meet these points: both share the process, and Node's documentation says `vm` is not a security mechanism.
+
+## Your own actions
+
+An action you pass to `createKit({ actions })` is your code, and it runs in your process as before. A kit refuses to start when one of them is an outside descriptor or reads like an entry in its catalog. If you import someone else's code yourself and register it as your action, the kit cannot tell, and nothing on this page applies to it.

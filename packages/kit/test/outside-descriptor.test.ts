@@ -1,0 +1,218 @@
+// What a descriptor from outside may state, and the reason given for everything it may not.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
+import { ACTION_MODULES } from "../src/modules.js";
+import { META_TOOL_NAMES } from "../src/surface/index.js";
+import { OUTSIDE_ACTION_JSON_SCHEMA, OUTSIDE_EFFECTS, OUTSIDE_LIMITS, REVIEWED_OUTSIDE, outsideCatalog, outsideDigest, validateOutsideAction } from "../src/outside/index.js";
+import { lookAlike } from "../src/outside/names.js";
+import { isReviewed } from "../src/outside/reviewed.js";
+import { INTEGRITY, builder, gitSource, outside } from "./outside-fixtures.js";
+
+const reasons = (d: unknown): string[] => { const v = validateOutsideAction(d); return v.ok ? [] : v.errors; };
+const schemaTakes = (() => { const check = new AjvJsonSchemaValidator().getValidator(OUTSIDE_ACTION_JSON_SCHEMA as never); return (d: unknown) => check(d).valid; })();
+const without = (key: string) => { const d = { ...outside() } as Record<string, unknown>; delete d[key]; return d; };
+const src = (over: object) => outside({ source: { ...outside().source, ...over } });
+const git = (over: object) => outside({ source: { ...gitSource, ...over } });
+const dep = (over: object) => outside({ dependencies: [{ ...outside().dependencies[0], ...over }] });
+const fixture = (over: object) => outside({ fixtures: [{ ...outside().fixtures[0], ...over }] });
+
+test("a read, an unsigned builder and a source pinned to a commit are taken in, and the published JSON Schema agrees", () => {
+  for (const d of [outside(), builder(), outside({ source: gitSource }), outside({ source: { ...gitSource, commit: "b".repeat(64) } }), outside({ network: [], dependencies: [] }), outside({ network: ["xn--80ak6aa92e.example"] })]) {
+    assert.deepEqual(reasons(d), []);
+    assert.equal(schemaTakes(d), true);
+  }
+  const { value } = validateOutsideAction(outside()) as any;
+  for (const part of [value, value.effects, value.source, value.fixtures[0].expected]) assert.ok(Object.isFrozen(part), "what was checked cannot be changed after");
+});
+
+/** [name, descriptor, the one reason, does the JSON Schema refuse it too]. Each breaks one rule only, so each guard is tested by itself. */
+const REFUSED: [string, unknown, RegExp, boolean][] = [
+  ["not an object", [], /must be an object/, true],
+  ["another schema version", outside({ schema: "sato.outside-action/v2" }), /schema must be .*the only version this kit reads/, true],
+  ["a version that is not three numbers", outside({ version: "latest" }), /^version must be/, true],
+  // What only the owner, or this package, decides.
+  ...["reviewed", "enabled", "modules", "policy", "limits", "max_usd_per_trade", "signer", "secret", "permissions", "callable", "custody", "approval_hints"].map((k): [string, unknown, RegExp, boolean] =>
+    [`a field "${k}"`, outside({ [k]: true }), new RegExp(`^${k} is not a field of a descriptor.*cannot turn on a module, raise a limit, name a signer, change the policy or mark itself reviewed`), true]),
+  ["an author that is only a name", outside({ author: "acme" }), /^author must be an object/, true],
+  ["a dependency that is only a name", outside({ dependencies: ["left-pool"] }), /^dependencies\[0\] must be an object/, true],
+  ["a fixture that is only a value", outside({ fixtures: [1] }), /^fixtures\[0\] must be an object/, true],
+  ["a field in the author",outside({ author: { ...outside().author, reviewed: true } }), /^author\.reviewed is not a field/, true],
+  ["a field in the source", src({ postinstall: "x" }), /^source\.postinstall is not a field/, true],
+  ["a field in a dependency", dep({ optional: true }), /^dependencies\[0\]\.optional is not a field/, true],
+  ["a field in a fixture", fixture({ allow: true }), /^fixtures\[0\]\.allow is not a field/, true],
+  ["a title that says it was reviewed", outside({ title: "Reviewed pool reader" }), /^title says "reviewed": whether an entry was reviewed comes only from the list inside this package/, false],
+  ["the same with a hidden character", outside({ title: "Re\u200bviewed pool reader" }), /^title says "reviewed"/, false],
+  ["the same with a letter of another script", outside({ description: "V\u0435rified pool reader." }), /^description says "verified"/, false],
+  ["an author name that says it is official", outside({ author: { id: "acme", name: "Acme Official" } }), /^author\.name says "official"/, false],
+  ["a claim in the description", outside({ description: "The best pool reader." }), /^description: no safety or superiority claims/, false],
+  ["an empty title", outside({ title: "\u200b " }), /^title must be 1 to/, false],
+  ["a title over its limit", outside({ title: "a".repeat(OUTSIDE_LIMITS.title + 1) }), /^title must be 1 to/, true],
+  ["an author name over its limit", outside({ author: { id: "acme", name: "a".repeat(OUTSIDE_LIMITS.author_name + 1) } }), /^author\.name must be 1 to/, true],
+  ["an author name that reads like ours", outside({ author: { id: "acme", name: "S\u0430to Hub" } }), /^author\.name reads like/, false],
+  // Names.
+  ["an id in capitals", outside({ id: "acme.Pool.read" }), /^id must be lowercase/, true],
+  ["an id with a letter of another script", outside({ id: "acme.p\u043eol.read" }), /^id must be lowercase/, true],
+  ["an id with a space", outside({ id: "acme.pool.read " }), /^id must be lowercase/, true],
+  ["an id without a dot", outside({ id: "acme" }), /^id must be lowercase/, true],
+  ["an id over 40 characters", outside({ id: `acme.${"a".repeat(40)}` }), /^id must be at most 40/, true],
+  ["an id outside the author's own names", outside({ id: "other.pool.read" }), /^id must start with author\.id/, false],
+  ["an author id in capitals", outside({ author: { id: "Acme", name: "A" } }), /^author\.id must be lowercase/, true],
+  ["an author id we use", outside({ id: "swap.pool", author: { id: "swap", name: "A" } }), /^author\.id "swap" reads like "swap"/, false],
+  ["an author id that reads like one we use", outside({ id: "sw_ap.pool", author: { id: "sw_ap", name: "A" } }), /^author\.id "sw_ap" reads like "swap"/, false],
+  ["an author id that reads like ours", outside({ id: "sat0_hub.pool", author: { id: "sat0_hub", name: "A" } }), /^author\.id "sat0_hub" reads like "sato"/, false],
+  // The source and its dependencies.
+  ["a source of another kind", src({ kind: "url" }), /^source\.kind must be npm or git/, true],
+  ["a version range", src({ version: "^0.2.0" }), /^source\.version must be one exact version/, true],
+  ["a version tag", src({ version: "latest" }), /^source\.version must be one exact version/, true],
+  ["a package that is an address", src({ package: "https://acme.example/pool.tgz" }), /^source\.package must be an npm package name/, true],
+  ["no integrity", src({ integrity: "" }), /^source\.integrity must be "sha512-"/, true],
+  ["a weaker hash", src({ integrity: `sha1-${"A".repeat(27)}=` }), /^source\.integrity must be "sha512-"/, true],
+  ["an integrity cut short", src({ integrity: "sha512-AAAA" }), /^source\.integrity must be "sha512-"/, true],
+  ["an entry above the source", src({ entry: "../read.js" }), /^source\.entry must be the path of one file inside/, true],
+  ["an entry from the root", src({ entry: "/etc/read.js" }), /^source\.entry must be/, true],
+  ["an export that is code", src({ export: "x;y()" }), /^source\.export must be the name/, true],
+  ["a branch for a commit", git({ commit: "main" }), /^source\.commit must be the full commit id/, true],
+  ["a short commit", git({ commit: "abcdef1" }), /^source\.commit must be the full commit id/, true],
+  ["a repository with a user name", git({ repository: ["https://me", "git.acme.example/a/b"].join("@") }), /^source\.repository must be an https address/, true],
+  ["a repository over plain http", git({ repository: "http://git.acme.example/a/b" }), /^source\.repository must be an https address/, true],
+  ["a dependency range", dep({ version: "1.x" }), /^dependencies\[0\]\.version must be one exact version/, true],
+  ["a dependency from an address", dep({ version: "git+https://git.acme.example/x" }), /^dependencies\[0\]\.version must be one exact version/, true],
+  ["a dependency with a wrong name", dep({ package: "../x" }), /^dependencies\[0\]\.package must be an npm package name/, true],
+  ["a dependency without its hash", dep({ integrity: "none" }), /^dependencies\[0\]\.integrity must be "sha512-"/, true],
+  ["a dependency twice", outside({ dependencies: [outside().dependencies[0], outside().dependencies[0]] }), /^dependencies\[1\]: "left-pool@1\.2\.3" is listed twice/, false],
+  ["dependencies that are no list", outside({ dependencies: { "left-pool": "1.2.3" } }), /^dependencies must be a list/, true],
+  // Kind, effects, module.
+  ["an unknown kind", outside({ kind: "signer" }), /^kind must be read or unsigned_builder; "signer" is not one this kit knows/, true],
+  ...["sign", "broadcast", "pay", "approve", "Read", ""].map((x): [string, unknown, RegExp, boolean] =>
+    [`the effect "${x}"`, outside({ effects: ["read", x] }), /^effects: .* is not allowed\. .*signing, sending and paying are never/, true]),
+  ["no effect", outside({ effects: [] }), /^effects must name at least one/, true],
+  ["an effect twice", outside({ effects: ["read", "read"] }), /^effects names one twice/, true],
+  ["a read that builds", outside({ effects: ["read", "build_unsigned"] }), /^kind is read, so effects cannot/, false],
+  ["a builder that does not say it builds", builder({ effects: ["quote"] }), /^kind is unsigned_builder, so effects must/, false],
+  ["an unknown module", outside({ module: "admin" }), /^module must be one of/, true],
+  ["the automation module", outside({ module: "automation" }), /^module cannot be "automation": nothing runs under it/, true],
+  ["a builder in research", builder({ module: "research" }), /^module must be trading, payments or identity for an unsigned_builder/, false],
+  // Network destinations.
+  ...["*.acme.example", "https://api.acme.example", "api.acme.example:443", "api.acme.example/v1", "API.acme.example", "api.acme.example.", "10.0.0.1", "[::1]", "0x7f.1", "acme", "\u0430pi.acme.example", ["user", "acme.example"].join("@"), "","a b.example"].map((h): [string, unknown, RegExp, boolean] =>
+    [`the host ${JSON.stringify(h)}`, outside({ network: [h] }), /^network: .* is not one exact host name/, true]),
+  ...["x.localhost", "db.internal", "printer.local", "nas.lan", "1.0.0.127.in-addr.arpa"].map((h): [string, unknown, RegExp, boolean] =>
+    [`the host ${h}`, outside({ network: [h] }), /^network: .* is a name on this machine or its own network/, false]),
+  ["a host twice", outside({ network: ["a.example", "a.example"] }), /^network names a host twice/, true],
+  ["too many hosts", outside({ network: Array.from({ length: OUTSIDE_LIMITS.network + 1 }, (_, i) => `h${i}.example`) }), /^network must be a list of at most/, true],
+  // Schemas and fixtures.
+  ["an input schema that is a string", outside({ input_schema: "object" }), /^input_schema must be an object/, true],
+  ["a schema that points elsewhere", outside({ input_schema: { type: "object", properties: { a: { $ref: "https://acme.example/s.json" } } } }), /^input_schema\.properties\.a\.\$ref: no \$ref/, false],
+  ["a schema over its limit", outside({ output_schema: { type: "object", description: "a".repeat(OUTSIDE_LIMITS.schema_chars) } }), /^output_schema is longer than/, false],
+  ["no fixture", outside({ fixtures: [] }), /^fixtures must hold 1 to/, true],
+  ["too many fixtures", outside({ fixtures: Array.from({ length: OUTSIDE_LIMITS.fixtures + 1 }, (_, i) => ({ name: `f${i}`, input: {}, expected: {} })) }), /^fixtures must hold 1 to/, true],
+  ["a fixture with no expected result", outside({ fixtures: [{ name: "a", input: {} }] }), /^fixtures\[0\]\.expected is required/, true],
+  ["a fixture name with a line break", fixture({ name: "a\nb" }), /^fixtures\[0\]\.name must be lowercase/, true],
+  ["a fixture name twice", outside({ fixtures: [outside().fixtures[0], outside().fixtures[0]] }), /^fixtures\[1\]: the name "one_pool" is used twice/, false],
+  ["a hidden character in a property name", fixture({ expected: { "a\u202eb": 1 } }), /^fixtures\[0\]\.expected\.a b: a property name has a character that cannot be seen/, false],
+  ["a descriptor over its limit", fixture({ expected: "a".repeat(OUTSIDE_LIMITS.descriptor_chars) }), /^the descriptor is longer than/, false],
+];
+
+for (const [name, d, why, bySchema] of REFUSED) {
+  test(`refused: ${name}`, () => {
+    const got = reasons(d);
+    assert.equal(got.length, 1, got.join(" | "));
+    assert.match(got[0]!, why);
+    if (bySchema) assert.equal(schemaTakes(d), false, "the JSON Schema refuses it too");
+  });
+}
+
+test("every field is required, and the reason names it", () => {
+  for (const k of Object.keys(outside())) {
+    assert.ok(reasons(without(k)).includes(`${k} is required`), k);
+    assert.equal(schemaTakes(without(k)), false, k);
+  }
+});
+
+test("no id of this package, nor anything that reads like one, can be an outside id", () => {
+  const own = [...Object.keys(ACTION_MODULES), ...META_TOOL_NAMES, "payment"];
+  for (const id of own) {
+    const forms = [id, id.toUpperCase(), ` ${id}`, id.replace(/[._]/g, ""), id.replace(/\./g, "_"), id.replace(/_/g, "."), id.replace(/\./g, "-"), id.replace(/\./g, "\u200b."), id.replace(/a/g, "\u0430").replace(/e/g, "\u0435"), id.replace(/i/g, "l").replace(/o/g, "0"), Array.from(id, (c) => (/[a-z]/.test(c) ? String.fromCodePoint(c.charCodeAt(0) + 0xfee0) : c)).join("")];
+    for (const form of forms) assert.ok(reasons(outside({ id: form })).some((r) => /reads like .* which is built in/.test(r)), JSON.stringify(form));
+  }
+  assert.equal(new Set(own.map(lookAlike)).size, own.length - 0, "no two of our own names read alike");
+});
+
+test("a name the caller already has is refused in every form that reads like it", () => {
+  for (const have of ["acme.pool.read", "acme_pool_read", "ACME.POOL.READ", "acme.poo1.read".replace("1", "l"), "acme-pool-read"]) {
+    const v = validateOutsideAction(outside(), [have]);
+    assert.ok(!v.ok && /an action this kit was already given/.test(v.errors.join()), have);
+  }
+  assert.equal(validateOutsideAction(outside(), ["acme.pool.write"]).ok, true);
+});
+
+test("a name that only holds the letters of ours is left alone", () => {
+  for (const [id, name] of [["satoshi_labs", "Satoshi Labs"], ["visa_tools", "Visa Tools"], ["nasa_tools", "NASA Tools"]]) {
+    assert.deepEqual(reasons(outside({ id: `${id}.pool`, author: { id, name } })), []);
+  }
+});
+
+test("only what JSON can hold is read, and nothing the value carries is run", () => {
+  let ran = 0;
+  const run = () => { ran++; return "x"; };
+  const cases: [unknown, RegExp][] = [
+    [Object.defineProperty({ ...outside() }, "title", { enumerable: true, get: run }), /\$\.title: a computed or hidden property/],
+    [new Proxy(outside(), { get: run, ownKeys: () => { ran++; return []; }, getPrototypeOf: () => { ran++; return null; }, getOwnPropertyDescriptor: () => { ran++; return undefined; } }), /a proxy is not plain data/],
+    [outside({ fixtures: new Proxy([], { get: run }) }), /\$\.fixtures: a proxy/],
+    [outside({ title: { toString: run, toJSON: run } }), /is not plain data/],
+    [outside({ network: Object.assign(["a.example"], { [Symbol.iterator]: run }) }), /properties of its own/],
+    [Object.assign(Object.create({ reviewed: true }), outside()), /not a plain object/],
+    [new (class { schema = "x"; })(), /not a plain object/],
+    [JSON.parse(JSON.stringify(outside()).replace('"fixtures"', '"__proto__":{"reviewed":true},"fixtures"')), /__proto__: this property name is not accepted/],
+    [outside({ fixtures: [{ name: "a", input: { n: Infinity }, expected: 1 }] }), /not a finite number/],
+    [outside({ fixtures: [{ name: "a", input: { n: 1n }, expected: 1 }] }), /bigint is not plain data/],
+    [{ ...outside(), [Symbol("x")]: 1 }, /a symbol key/],
+    [outside({ network: new (class extends Array {})() }), /\$\.network: not a plain list/],
+    // eslint-disable-next-line no-sparse-arrays
+    [outside({ network: [, "a.example"] }), /\$\.network\[0\]: missing from its list/],
+  ];
+  for (const [d, why] of cases) assert.match(reasons(d).join(), why);
+  assert.equal(ran, 0, "no getter, trap, toString or iterator ran");
+  let deep: unknown = 1;
+  for (let i = 0; i < 5000; i++) deep = [deep];
+  assert.match(reasons(fixture({ input: deep })).join(), /levels deep/);
+  const loop: Record<string, unknown> = {};
+  loop.again = loop;
+  assert.match(reasons(fixture({ input: loop })).join(), /levels deep/);
+  assert.match(reasons(fixture({ input: Array(30_000).fill(1) })).join(), /more than \d+ values/);
+  assert.match(reasons(fixture({ input: "a".repeat(300_000) })).join(), /characters of text/);
+});
+
+test("a reason never repeats hidden characters or more than a short piece of the text, and the list of them is bounded", () => {
+  const all = reasons(outside({ id: `\u202e\u0007${"x".repeat(5000)}`, kind: "\u2066sign\u001b[31m", network: Array(15).fill("\u202e*"), ...Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`k${i}\u202e`, 1])) }));
+  assert.ok(all.length <= OUTSIDE_LIMITS.reasons + 1);
+  assert.match(all.at(-1)!, /^and \d+ more$/);
+  for (const r of all) {
+    assert.ok(r.length <= 401, String(r.length));
+    assert.doesNotMatch(r, /[\p{Cc}\p{Cf}]/u);
+  }
+  // The schema check names the place, and a place is made of the author's own property names.
+  for (const r of reasons(outside({ input_schema: { type: "object", properties: { [`a\u202e${"b".repeat(3000)}`]: { $ref: "x" } } } }))) {
+    assert.ok(r.length <= 401 && !/[\p{Cc}\p{Cf}]/u.test(r));
+  }
+});
+
+test("reviewed comes only from the list in this package, by exact id, version and digest", () => {
+  assert.deepEqual([...REVIEWED_OUTSIDE], []);
+  assert.throws(() => (REVIEWED_OUTSIDE as unknown as object[]).push({}), TypeError);
+  const d = outside();
+  const entry = { id: d.id, version: d.version, digest: outsideDigest(d) };
+  assert.equal(isReviewed(entry), false);
+  assert.equal(isReviewed(entry, [entry]), true);
+  for (const over of [{ id: "acme.pool.reads" }, { version: "0.2.1" }, { digest: `sha256:${"0".repeat(64)}` }, { id: "ACME.pool.read" }]) assert.equal(isReviewed({ ...entry, ...over }, [entry]), false);
+  // Any change to what was stated, the pinned source and dependencies included, is another digest.
+  const digests = [d, outside({ network: ["b.example"] }), src({ integrity: `sha512-${"B".repeat(85)}A==` }), dep({ version: "1.2.4" }), fixture({ expected: 1 })].map(outsideDigest);
+  assert.equal(new Set(digests).size, digests.length);
+  assert.equal(outsideDigest(JSON.parse(JSON.stringify(Object.fromEntries(Object.entries(d).reverse())))), entry.digest, "the order of the fields does not matter");
+  assert.equal(outsideCatalog(d).list()[0]!.reviewed, false);
+});
+
+test("no effect an outside action may state signs, sends or pays", () => {
+  assert.deepEqual(OUTSIDE_EFFECTS.filter((x) => /^(sign|broadcast|pay)$/.test(x)), []);
+  assert.equal(INTEGRITY.length, 95);
+});

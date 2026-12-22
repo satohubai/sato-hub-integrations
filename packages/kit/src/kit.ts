@@ -136,7 +136,7 @@ export function createKit(opts: KitOptions): Kit {
   const evaluate = opts.evaluate ?? evaluatePreflight;
   const policy = opts.policy;
   const policyDigest = paramsDigest(policy);
-  const { gate, lookup, read, describe, search } = readSide(opts.actions ?? [], opts.modules);
+  const { gate, lookup, read, describe, search } = readSide(opts.actions ?? [], opts.modules, opts.outside);
   // Where the chosen modules can prepare nothing, no action is handed the signer.
   const shown = gate && !hasGrant(gate.modules) ? undefined : opts.signer;
 
@@ -406,6 +406,7 @@ export function createKit(opts: KitOptions): Kit {
   return {
     receipts,
     ...(gate ? { modules: gate.modules } : {}),
+    ...(opts.outside ? { outside: opts.outside } : {}),
     ...(opts.stop !== undefined ? { stopState: () => stopState(opts.stop!) } : {}),
 
     read: (id, input) => read(id, input, ctx),
@@ -634,7 +635,7 @@ export function createKit(opts: KitOptions): Kit {
           }
           throw new Error(`intent ${id} expired at ${record.intent.expires_at}; prepare a new intent${b.request ? " under a new request_id" : ""}`);
         }
-        const outside = gate?.executeRefusal(record.intent.action, b.params); // both are bound by the HMAC
+        const outside = gate?.executeRefusal(record.intent.action, b.params) ?? opts.outside?.refusal(record.intent.action); // both are bound by the HMAC
         if (outside) throw outside;
         const signer = assertExecutable(record, b);
         const now = judge(b.unsigned, b.facts, b.simulation, null, await usdSpentToday(), b.ttl_s);

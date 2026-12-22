@@ -27,6 +27,7 @@ import { doorMessage, sendErrorDetails } from "../send-errors.js";
 import type { SendErrorDetails } from "../send-errors.js";
 import { moduleErrorDetails, moduleGate } from "../modules.js";
 import type { KitModule } from "../modules.js";
+import { outsideErrorDetails } from "../outside/errors.js";
 import { stopErrorDetails } from "../stop.js";
 import type { AnyAction, Kit } from "../types.js";
 
@@ -55,13 +56,15 @@ export type ErrorCode =
   | "sent_not_recorded"
   | "module_not_enabled"
   | "kit_stopped"
+  | "outside_action_not_run"
   | "error";
 
 /**
  * The send fields are present only with the codes "uncertain_send" and "sent_not_recorded"; `module`
- * only with "module_not_enabled", when one module would allow the action.
+ * only with "module_not_enabled", when one module would allow the action; `action` and `next` only
+ * with "outside_action_not_run".
  */
-export type ToolError = { code: ErrorCode; message: string; refusals?: Refusal[]; module?: KitModule } & Partial<Omit<SendErrorDetails, "code">>;
+export type ToolError = { code: ErrorCode; message: string; refusals?: Refusal[]; module?: KitModule; action?: string; next?: string } & Partial<Omit<SendErrorDetails, "code">>;
 
 export type ToolEnvelope =
   | { ok: true; tool: string; result: unknown }
@@ -108,7 +111,7 @@ function errOf(tool: string, e: unknown): ToolEnvelope {
   // First: the message quotes the signer's own words, which the text tests below could misread.
   const sent = sendErrorDetails(e);
   if (sent) return { ok: false, tool, error: { ...sent, message } };
-  const outside = moduleErrorDetails(e);
+  const outside = moduleErrorDetails(e) ?? outsideErrorDetails(e);
   if (outside) return { ok: false, tool, error: { ...outside, message } };
   const stopped = stopErrorDetails(e);
   if (stopped) return { ok: false, tool, error: { ...stopped, message } };
@@ -138,7 +141,7 @@ export function kitSurface(kit: Kit, opts: AdapterOptions = {}): KitSurface {
   async function call(name: string, args: unknown): Promise<ToolEnvelope> {
     const def = byName.get(name) ?? null;
     if (!def) {
-      const outside = gate?.refusalForName(name);
+      const outside = gate?.refusalForName(name) ?? kit.outside?.refusal(name);
       if (outside) return errOf(name, outside);
       return { ok: false, tool: name, error: { code: "unknown_tool", message: `no tool "${name}" in this profile` } };
     }
@@ -182,7 +185,7 @@ export function kitSurface(kit: Kit, opts: AdapterOptions = {}): KitSurface {
     if (name === "actions_describe") {
       const target = resolveTool(toolDefinitions({ actions, toolsets: "all", modules }), String(input.action ?? ""));
       if (!target || !target.oda_id) {
-        const outside = gate?.refusalForName(String(input.action ?? ""));
+        const outside = gate?.refusalForName(String(input.action ?? "")) ?? kit.outside?.refusal(String(input.action ?? ""));
         if (outside) return errOf(name, outside);
         return { ok: false, tool: name, error: { code: "invalid_input", message: `no action "${String(input.action)}"` } };
       }
