@@ -1,5 +1,7 @@
 export { chainReadDescriptor, chainReadAction, chainRead, readOnlyFragment, CHAIN_READ_KINDS } from "./chain_read.js";
 export { swapQuoteDescriptor, swapQuoteAction, swapQuote } from "./swap_quote.js";
+export { swapPreviewDescriptor, swapPreviewAction, swapPreview, SWAP_PREVIEW_URL, SWAP_PREVIEW_TIMEOUT_MS, SWAP_PREVIEW_MAX_BYTES, SWAP_PREVIEW_MAX_AGE_MS } from "./swap_preview.js";
+export type { SwapPreviewInput, SwapPreviewDeps, SwapPreviewResult, SwapPreviewPrice, SwapPreviewNoPrice, SwapPreviewReason, SwapPreviewFee, SwapPreviewQuoteAge, SwapPreviewToken, SwapPreviewVenueGap } from "./swap_preview.js";
 export { swapPrepareDescriptor, swapPrepareAction, buildSwapPrepare } from "./swap_prepare.js";
 export { x402PrepareDescriptor, x402PrepareAction, buildX402Prepare, parseX402Requirements } from "./x402_prepare.js";
 export { erc8004LookupDescriptor, erc8004LookupAction, erc8004Lookup, ERC8004_IDENTITY_REGISTRY } from "./erc8004_lookup.js";

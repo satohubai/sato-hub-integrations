@@ -39,6 +39,10 @@ test("swap.quote default: Sato quote + no-Sato-fee quote, unranked, disclosure v
   assert.deepEqual((l!.upstream_fees as { feeCosts: unknown }).feeCosts, LIFI.estimate.feeCosts);
   assert.equal(l!.buy_amount, LIFI.estimate.toAmount);
   assert.ok(out.quotes.every((q) => q.tx === null && q.error === null));
+  // Each quote says who was asked and whether a Sato Hub fee is in it.
+  assert.deepEqual(out.quotes.map((q) => q.from_sato_hub), [true, false]);
+  assert.match(s!.source, /^Sato Hub, asked for this quote\. .*null the fee is unknown, not zero\.$/);
+  assert.match(l!.source, /^LI\.FI, asked directly by this kit\. This does not come from Sato Hub, and no Sato Hub fee is in it\./);
   assert.equal(f.calls.length, 2);
   for (const c of f.calls) assert.equal(c.headers["user-agent"], TEST_UA);
   const satoCall = f.calls.find((c) => isSato(c.url))!;
@@ -56,6 +60,7 @@ for (const venue of ["direct", "lifi"]) {
     assert.equal(f.calls.filter((c) => isSato(c.url)).length, 0);
     assert.deepEqual(out.quotes.map((q) => q.venue), ["lifi"]);
     assert.equal(out.quotes[0]!.sato_fee_bps, 0);
+    assert.equal(out.quotes[0]!.from_sato_hub, false);
   });
 }
 
@@ -65,6 +70,7 @@ test("swap.quote keeps a failed Sato answer visible instead of dropping it", asy
   assert.equal(out.quotes[0]!.venue, "sato");
   assert.match(out.quotes[0]!.error!, /^http_503/);
   assert.equal(out.quotes[0]!.sato_fee_bps, null);
+  assert.equal(out.quotes[0]!.from_sato_hub, true, "a failed quote keeps its source");
   assert.equal(out.quotes[1]!.error, null);
 });
 
@@ -82,6 +88,7 @@ test("swap.quote venue 0x with a key calls only 0x and passes its fees through",
   assert.ok(f.calls[0]!.url.startsWith("https://api.0x.org/swap/allowance-holder/price?"));
   assert.equal(f.calls[0]!.headers["0x-api-key"], "test-key");
   assert.deepEqual(out.quotes[0]!.upstream_fees, zx.fees);
+  assert.match(out.quotes[0]!.source, /^0x, asked directly by this kit\. .*no Sato Hub fee/);
   assert.equal(out.quotes[0]!.sato_fee_bps, 0);
 });
 

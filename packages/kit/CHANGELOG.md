@@ -188,6 +188,16 @@
   2026 Prime Signal LLC). `src/spec` carries the re-vendored README (§10 Licence), `LICENSE` and
   `NOTICE`; the package ships `LICENSE-ODA` and a `NOTICE` saying `dist/spec` is Apache-2.0 while the
   rest of the kit stays MIT. No code changed.
+- **Price preview without a wallet.** `swapPreview()` and the read action `swap.preview` (tool
+  `swap_preview`, toolset `all`) ask Sato Hub what a swap on Base would give. No wallet, signer, policy
+  or key is needed, and the result holds no transaction. The kit checks Sato Hub's signature and that
+  the answer matches the request before it shows a price. The Sato Hub endpoint is not live yet; until
+  it is, the reason is `not_offered`. Sato Hub writes no quote receipt or referral for a preview, but
+  its ordinary access logging still applies (README, "What is logged").
+- **`swap.quote` names its sources.** Each quote now has `from_sato_hub` and `source`. A LI.FI or 0x
+  quote is asked for directly by the kit: it does not come from Sato Hub and has no Sato Hub fee in it.
+  Quotes, amounts and requests are unchanged. The server instructions now say that venue `direct` asks
+  LI.FI (EVM swap tools) or Jupiter (Solana swap tools); they used to say "other venues".
 
 ## 0.1.1 — policy.json accepts the Sato Scan `scan` block
 

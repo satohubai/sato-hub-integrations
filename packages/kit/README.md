@@ -91,6 +91,7 @@ whether the tool is in the default MCP profile or only under `--toolsets all`.
 | `bridge.prepare` | `bridge_prepare` | prepare | `quote`, `sign`, `broadcast` | reads key: no; key leaves: no; moves funds: with_approval | ethereum, base, arbitrum, optimism, polygon | all |
 | `safe.info` | `safe_info` | read | `read` | reads key: no; key leaves: no; moves funds: never | ethereum, sepolia, base, base-sepolia, arbitrum, optimism, polygon | all |
 | `safe.propose` | `safe_propose` | prepare | `sign` | reads key: no; key leaves: no; moves funds: with_approval | ethereum, sepolia, base, base-sepolia, arbitrum, optimism, polygon | all |
+| `swap.preview` | `swap_preview` | read | `quote` | reads key: no; key leaves: no; moves funds: never | base | all |
 | `solana.read` | `solana_read` | read | `read` | reads key: no; key leaves: no; moves funds: never | solana, solana-devnet | all |
 | `solana.transfer` | `solana_transfer` | prepare | `sign`, `broadcast` | reads key: no; key leaves: no; moves funds: with_approval | solana, solana-devnet | all |
 | `solana.swap.quote` | `solana_swap_quote` | read | `quote` | reads key: no; key leaves: no; moves funds: never | solana | all |
@@ -415,6 +416,62 @@ const kit = createKit({ ...opts, actions: [...coreActions(), ...actions] });
 ## Consuming an existing GOAT plugin (`@satohub/kit/goat`)
 
 `await fromGoatPlugin(plugin, { chain })` works like `fromAgentKitProvider`: reads run as reads; a write runs the plugin's own tool against a capturing wallet that records the one transaction instead of sending it, and that transaction becomes an ordinary intent (simulate, pre-flight, `execute(intent_id)` once with your signer). Message or typed-data signing, a paymaster request, or more than one transaction is refused with the reason. GOAT has been quiet upstream; if your install holds two copies of `@goat-sdk/core`, GOAT's own wallet lookup can miss the wallet — keep one copy.
+
+## Price preview without a wallet
+
+`swapPreview()` asks Sato Hub what a swap on Base would give. It needs no wallet, signer, policy or
+key, and it cannot start a swap: the result is an estimate with no transaction in it.
+
+**The Sato Hub endpoint is not live yet.** Until it is, a call that reaches Sato Hub ends with
+`status: "no_price"` and `reason: "not_offered"`.
+
+```ts
+import { swapPreview } from "@satohub/kit";
+
+const p = await swapPreview({ chain: "base", sell_token: "USDC", buy_token: "WETH", sell_amount: "1000000" });
+console.log(p.message); // what came back, in plain words
+if (p.status === "preview") console.log(p.estimated_buy_amount, p.venue, p.sato_fee.explanation, p.quote.explanation);
+else console.log(p.reason);
+```
+
+The same thing is a read action, `swap.preview` (tool `swap_preview`), under toolset `all`. It is not
+in the default MCP profile. A wrong input throws before anything is sent; every other ending is a
+result with a `reason`.
+
+- **Input.** `sell_amount` is in base units, digits only. A token is a contract address, or one of the
+  few names the kit knows; it does not guess any other name.
+- **What is checked.** The kit checks Sato Hub's signature on the answer, how old the answer is, and
+  that it is about the chain, tokens, amount and decimals you asked for. If any of that fails, you get
+  the reason and no price. The time, size and age limits are exported as `SWAP_PREVIEW_TIMEOUT_MS`,
+  `SWAP_PREVIEW_MAX_BYTES` and `SWAP_PREVIEW_MAX_AGE_MS`.
+- **What you see.** The venue the quote came from, the Sato Hub fee and whether the estimate already
+  has it taken out, how old the quote is, and which venues were out. `null` means unknown, never zero.
+- **Acting on it.** Nothing carries over. `swap.prepare` asks for its own new quote, and the amount can
+  differ.
+
+**What is logged.** Your request holds the chain, the two tokens and the amount: no wallet address, no
+referral and nothing about earlier swaps. By Sato Hub's own description it writes no quote receipt,
+route record or referral for a preview, but ordinary access logging still happens. That includes the
+endpoint, the time, a shortened user agent, a keyed hash of your IP address, your country, and how the
+request ended (status, duration, whether a quote came back). Those rows leave out the tokens and the
+amount. Both are in the request's URL, though, so the hosting provider's own request log may hold them.
+The venues Sato Hub asks receive the chain, tokens, amount and Sato Hub's own slippage and fee settings,
+not your IP address. To check the
+signature the kit also fetches Sato Hub's public key list, and keeps it for a while.
+
+`sato-kit read swap.preview` works too, but the CLI first reads `policy.json` and creates `.sato/`, as
+it does for every action. The function does neither.
+
+### How it differs from `swap.quote`
+
+`swap.quote` is part of the swap path. By default it returns two quotes, and each one says where it came
+from in `from_sato_hub` and `source`:
+
+- `sato`: Sato Hub was asked. Sato Hub can write a quote receipt for that request. Its fee is in
+  `sato_fee_bps`; `null` there means unknown.
+- `lifi`, or `0x` when you ask for it with an API key: a direct quote. The kit asks that venue itself.
+  It does not come from Sato Hub and has no Sato Hub fee in it; the venue's own fees are in
+  `upstream_fees`.
 
 ## Safe proposals
 
