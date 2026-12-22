@@ -20,9 +20,21 @@ import type { FunctionTool } from "@openai/agents";
 import { kitSurface, requiresApproval } from "./_dispatch.js";
 import type { AdapterOptions, ToolEnvelope } from "./_dispatch.js";
 import type { Kit } from "../types.js";
+import type { BridgeResult, BridgeTool } from "../bridge/index.js";
 
 export type SatoKitOpenAIToolsOptions = AdapterOptions;
 export type SatoKitOpenAITool = FunctionTool<unknown, any, ToolEnvelope>;
+
+/** The bridge's tools as OpenAI Agents function tools. The installed kit holds the owner's limits. */
+export function bridgeOpenAITools(tools: readonly BridgeTool[]): FunctionTool<unknown, any, BridgeResult>[] {
+  return tools.map((t) => tool({
+    name: t.name,
+    description: t.description,
+    parameters: t.jsonSchema as any,
+    strict: false,
+    execute: async (input: unknown) => t.execute(input),
+  }) as unknown as FunctionTool<unknown, any, BridgeResult>);
+}
 
 const OPENAI_TOOL_NAME = /^[a-zA-Z0-9_-]{1,64}$/;
 

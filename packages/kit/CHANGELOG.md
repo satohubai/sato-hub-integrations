@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **New: `@satohub/kit/bridge`, tools that drive an installed `sato-agent`.** A framework agent can use the
+  command-line kit's wallet, limits and history. Read tools come by default; tools that spend have to be asked for.
+  Each adapter has one function that takes them (`bridgeAiTools`, `createBridgeSdkServer`, `bridgeOpenAITools`,
+  `bridgeLangChainTools`, `bridgeElizaPlugin`, `bridgeActionProvider`, `bridgeGoatPlugin`). The library's own actions
+  are unchanged. See `docs/bridge.md`.
 - **A `max_per_trade` cap now holds however the asset is spelled (fix).** The kit compared the text of the cap with
   the text the action reported. If the two spelled one asset differently, the cap was not read, so the caller's
   spelling could decide whether your cap applied. These trades went through before and are now refused when they are

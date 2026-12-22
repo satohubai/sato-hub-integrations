@@ -84,6 +84,10 @@
     "./goat": {
       "types": "./dist/adapters/goat.d.ts",
       "default": "./dist/adapters/goat.js"
+    },
+    "./bridge": {
+      "types": "./dist/bridge/index.d.ts",
+      "default": "./dist/bridge/index.js"
     }
   },
   "files": [

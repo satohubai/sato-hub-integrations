@@ -15,6 +15,17 @@ import { DynamicStructuredTool } from "@langchain/core/tools";
 import { approvalSummary, kitSurface, refusedUnapproved, requiresApproval } from "./_dispatch.js";
 import type { AdapterOptions, KitSurface, ToolEnvelope } from "./_dispatch.js";
 import type { Kit } from "../types.js";
+import type { BridgeTool } from "../bridge/index.js";
+
+/** The bridge's tools as LangChain tools; each answers with the result as JSON text. */
+export function bridgeLangChainTools(tools: readonly BridgeTool[]): DynamicStructuredTool[] {
+  return tools.map((t) => new DynamicStructuredTool({
+    name: t.name,
+    description: t.description,
+    schema: t.jsonSchema as any,
+    func: async (input: unknown) => JSON.stringify(await t.execute(input)),
+  }));
+}
 
 export type SatoKitLangChainApprove = (summary: string, call: { tool: string; args: unknown }) => Promise<boolean>;
 

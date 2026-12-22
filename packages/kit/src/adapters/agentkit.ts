@@ -19,6 +19,7 @@ import { z } from "zod";
 import { approvalSummary, kitSurface, refusedUnapproved, requiresApproval } from "./_dispatch.js";
 import type { AdapterOptions, KitSurface, ToolEnvelope } from "./_dispatch.js";
 import type { Kit } from "../types.js";
+import type { BridgeTool } from "../bridge/index.js";
 
 export type SatoKitApprove = (summary: string, call: { tool: string; args: unknown }) => Promise<boolean>;
 
@@ -74,5 +75,33 @@ export class SatoKitActionProvider extends ActionProvider<WalletProvider> {
 
 export function satoKitActionProvider(kit: Kit, opts: SatoKitActionProviderOptions = {}): SatoKitActionProvider {
   return new SatoKitActionProvider(kit, opts);
+}
+
+/** The bridge's tools as an AgentKit provider. They use the installed kit's wallet, never the AgentKit wallet provider. */
+class BridgeActionProvider extends ActionProvider<WalletProvider> {
+  readonly #tools: readonly BridgeTool[];
+
+  constructor(tools: readonly BridgeTool[]) {
+    super("sato-agent", []);
+    this.#tools = tools;
+  }
+
+  /** Every network: the AgentKit wallet's network plays no part. */
+  supportsNetwork(_network: Network): boolean {
+    return true;
+  }
+
+  override getActions(_walletProvider: WalletProvider): Action[] {
+    return this.#tools.map((t) => ({
+      name: t.name,
+      description: t.description,
+      schema: t.schema as unknown as Action["schema"],
+      invoke: async (args: unknown) => JSON.stringify(await t.execute(args)),
+    }));
+  }
+}
+
+export function bridgeActionProvider(tools: readonly BridgeTool[]): ActionProvider<WalletProvider> {
+  return new BridgeActionProvider(tools);
 }
 export * from "./agentkit-consume.js";

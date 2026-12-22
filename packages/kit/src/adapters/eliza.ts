@@ -25,6 +25,7 @@
 import { approvalSummary, kitSurface, refusedUnapproved, requiresApproval } from "./_dispatch.js";
 import type { AdapterOptions, KitSurface, ToolEnvelope } from "./_dispatch.js";
 import type { Kit } from "../types.js";
+import type { BridgeTool } from "../bridge/index.js";
 
 /** elizaOS 1.x ActionResult. */
 export type ActionResult = { text?: string; values?: Record<string, unknown>; data?: Record<string, unknown>; success: boolean; error?: string | Error };
@@ -71,6 +72,29 @@ async function gated(surface: KitSurface, approve: SatoKitElizaApprove | undefin
     }
   }
   return surface.call(name, args);
+}
+
+/** The bridge's tools as an Eliza plugin; actions are SATO_AGENT_*. The installed kit holds the owner's limits. */
+export function bridgeElizaPlugin(tools: readonly BridgeTool[]): Plugin & { actions: Action[] } {
+  const actions: Action[] = tools.map((t) => {
+    const name = t.name.toUpperCase();
+    return {
+      name,
+      similes: [t.name],
+      description: t.description,
+      validate: async () => true,
+      handler: async (_runtime, message, _state, options, callback): Promise<ActionResult> => {
+        const content = isObj(message?.content) ? (message.content as Record<string, unknown>) : {};
+        const result = await t.execute(options?.parameters ?? content.parameters ?? {});
+        const text = JSON.stringify(result);
+        if (callback) await callback({ text, actions: [name] });
+        return result.ok
+          ? { success: true, text, data: { result } }
+          : { success: false, text, error: result.message ?? result.status, data: { result } };
+      },
+    };
+  });
+  return { name: "sato-agent", description: "The installed sato-agent kit: one wallet, one set of limits, one history.", actions };
 }
 
 export function satoKitElizaPlugin(kit: Kit, opts: SatoKitElizaOptions = {}): SatoKitElizaPlugin {

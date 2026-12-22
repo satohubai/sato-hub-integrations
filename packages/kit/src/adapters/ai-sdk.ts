@@ -14,6 +14,20 @@ import { kitSurface, requiresApproval } from "./_dispatch.js";
 import type { AdapterOptions, ToolEnvelope } from "./_dispatch.js";
 import type { Kit } from "../types.js";
 import type { Toolsets } from "../surface/index.js";
+import type { BridgeResult, BridgeTool } from "../bridge/index.js";
+
+/**
+ * The bridge's tools (createKitBridge(...).tools()) as AI SDK tools. No per-call
+ * approval is added here: the installed kit holds the owner's limits.
+ */
+export function bridgeAiTools(tools: readonly BridgeTool[]): Record<string, Tool<Record<string, unknown>, BridgeResult>> {
+  return Object.fromEntries(tools.map((t) => [t.name, tool({
+    title: t.title,
+    description: t.description,
+    inputSchema: jsonSchema<Record<string, unknown>>(t.jsonSchema as any),
+    execute: async (input: Record<string, unknown>) => t.execute(input),
+  }) as Tool<Record<string, unknown>, BridgeResult>]));
+}
 
 export type SatoKitToolsOptions = AdapterOptions & { toolsets?: Toolsets };
 export type SatoKitAiTools = Record<string, Tool<Record<string, unknown>, ToolEnvelope>>;

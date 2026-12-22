@@ -211,6 +211,26 @@ are built at runtime from the provider you pass, and appear under toolset `all`.
 | `@satohub/kit/cli` | the `sato-kit` CLI as a function |
 | `@satohub/kit/sato-os` | `attachToSatoOs`, `proposeIntent` |
 | `@satohub/kit/goat` | `fromGoatPlugin(plugin, { chain })` — consume an existing GOAT plugin with the kit's guarantees |
+| `@satohub/kit/bridge` | `createKitBridge(opts)`: tools that drive an installed `sato-agent` (see below) |
+
+### Bridge to an installed `sato-agent`
+
+If you already run the `sato-agent` command-line kit, or you want its wallet, its limits, perps, gift cards or all
+five of its chains, your framework agent can use it directly. Both then share one wallet, one set of limits and one
+history.
+
+```ts
+import { createKitBridge } from "@satohub/kit/bridge";
+import { bridgeAiTools } from "@satohub/kit/ai-sdk";
+
+const bridge = createKitBridge({ cli: "sato-agent" });
+const tools = bridgeAiTools(bridge.tools());                    // reads only
+const withSpending = bridgeAiTools(bridge.tools({ actions: true }));
+```
+
+The bridge runs the kit's own command line and reads its answer. It does not open the kit's folder, wallet or ledger,
+and it does not apply this library's signers or policy: the kit's limits are the ones that count. Read
+[docs/bridge.md](docs/bridge.md) before you turn on actions.
 
 ### Signers
 

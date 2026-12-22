@@ -1,0 +1,57 @@
+{
+  "_note": "Answers of sato-agent 0.6.7 with --json. refused_no_limits, needs_approval, usage_error and no_job were printed by the kit in a temporary folder with no network; the others are written by hand in the shapes of the kit's src/machine.js and bin/sato-agent.js. The addresses are of a throwaway test wallet.",
+  "ok_read": {
+    "base": "0x0F45fFD502Cb709eE26Af3Bd5ea9a4EBD39fdE68",
+    "solana": "HoWjQBuqCgUhULeZuZCkJ12z7pG4mFt9dofSTPYpwLGA",
+    "sato_agent": { "schema": 1, "version": "0.6.7", "command": "address", "ok": true, "result": "ok", "exit_code": 0, "error": null, "next": null }
+  },
+  "doctor": {
+    "version": "0.6.7",
+    "folder": "present",
+    "wallet": "present",
+    "evm_address": "0x0F45fFD502Cb709eE26Af3Bd5ea9a4EBD39fdE68",
+    "solana_address": "HoWjQBuqCgUhULeZuZCkJ12z7pG4mFt9dofSTPYpwLGA",
+    "authority": "on",
+    "sato_agent": { "schema": 1, "version": "0.6.7", "command": "doctor", "ok": true, "result": "ok", "exit_code": 0, "error": null, "next": null }
+  },
+  "ok_send": {
+    "job_id": "job_0000000000000000",
+    "tx": "0x1111111111111111111111111111111111111111111111111111111111111111",
+    "sato_agent": { "schema": 1, "version": "0.6.7", "command": "send", "ok": true, "result": "ok", "exit_code": 0, "error": null, "next": null }
+  },
+  "dry_run_send": {
+    "dry_run": true,
+    "sato_agent": { "schema": 1, "version": "0.6.7", "command": "send", "ok": true, "result": "ok", "exit_code": 0, "error": null, "next": null }
+  },
+  "error": {
+    "sato_agent": { "schema": 1, "version": "0.6.7", "command": "send", "ok": false, "result": "error", "exit_code": 1, "error": { "code": "error", "message": "the RPC did not answer" }, "next": { "by": "agent", "action": "tell_owner", "args": null, "message": "Tell the owner what `sato_agent.error` says." } }
+  },
+  "usage_error": {
+    "ok": false,
+    "error": { "code": "unknown_option", "message": "Unknown option '--nope'.", "hint": "`sato-agent help --json` lists the commands and how each one is written." },
+    "sato_agent": { "schema": 1, "version": "0.6.7", "command": "send", "ok": false, "result": "usage_error", "exit_code": 2, "error": { "code": "usage", "message": "Unknown option '--nope'." }, "next": { "by": "agent", "action": "fix_command", "args": ["help", "--json"], "message": "Nothing ran." } }
+  },
+  "refused_no_limits": {
+    "job_id": "ul-1",
+    "refused": [{ "rule": "limits_not_set", "limit": null, "observed": null, "message": "no spending limits are set yet: the owner runs `sato-agent policy set`" }],
+    "sato_agent": { "schema": 1, "version": "0.6.7", "command": "send", "ok": false, "result": "refused", "exit_code": 3, "error": { "code": "limits_not_set", "message": "Refused. This run did not sign what was asked for. `refused` lists every reason." }, "next": { "by": "owner", "action": "read_refusal", "args": null, "message": "Tell the owner what was refused and why (`refused`), then stop. Do not look for another way to do it." } }
+  },
+  "unconfirmed": {
+    "job_id": "job_0000000000000000",
+    "sato_agent": { "schema": 1, "version": "0.6.7", "command": "send", "ok": false, "result": "unknown", "exit_code": 4, "error": { "code": "unconfirmed", "message": "Signed, and the outcome is not known yet." }, "next": { "by": "agent", "action": "reconcile", "args": ["reconcile"], "message": "Do not send it again." } }
+  },
+  "needs_approval": {
+    "job_id": "ul-2",
+    "needs_approval": { "code": null, "code_withheld": true, "expires_at": "2026-12-22T22:52:51.463Z", "intent": { "cmd": "send", "chain": "base", "to": "0x000000000000000000000000000000000000dEaD", "amount": "1", "skip_check": true } },
+    "sato_agent": { "schema": 1, "version": "0.6.7", "command": "send", "ok": false, "result": "needs_approval", "exit_code": 5, "error": { "code": "needs_approval", "message": "The owner must approve this exact request first. This run spent nothing." }, "next": { "by": "owner", "action": "approve_or_decline", "args": null, "message": "Show the owner what is asked (`needs_approval`). The one-time code is not in JSON output." } }
+  },
+  "existing_settled": {
+    "job_id": "job-replay-1",
+    "existing": true,
+    "job": { "job_id": "job-replay-1", "state": "settled", "references": ["0x2222222222222222222222222222222222222222222222222222222222222222"], "open": [] },
+    "sato_agent": { "schema": 1, "version": "0.6.7", "command": "send", "ok": true, "result": "ok", "exit_code": 0, "error": null, "next": null }
+  },
+  "no_job": {
+    "sato_agent": { "schema": 1, "version": "0.6.7", "command": "job", "ok": false, "result": "error", "exit_code": 1, "error": { "code": "error", "message": "no job ul-1 is on record here. A command that reserved nothing (a refusal, a dry run) leaves none." }, "next": { "by": "agent", "action": "tell_owner", "args": null, "message": "Tell the owner what `sato_agent.error` says." } }
+  }
+}

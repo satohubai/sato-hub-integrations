@@ -18,8 +18,30 @@ import { KIT_VERSION } from "../version.js";
 import { kitSurface, requiresApproval } from "./_dispatch.js";
 import type { AdapterOptions, ToolEnvelope } from "./_dispatch.js";
 import type { AnyAction, Kit } from "../types.js";
+import type { BridgeTool } from "../bridge/index.js";
 
 export const SATO_KIT_SERVER_NAME = "sato-kit";
+
+/**
+ * The bridge's tools as an in-process MCP server named "sato-agent" (tools are
+ * mcp__sato-agent__sato_agent_*). The installed kit holds the owner's limits.
+ */
+export function createBridgeSdkServer(tools: readonly BridgeTool[]): McpSdkServerConfigWithInstance {
+  return createSdkMcpServer({
+    name: "sato-agent",
+    version: KIT_VERSION,
+    tools: tools.map((t) => tool(
+      t.name,
+      t.description,
+      t.schema as any,
+      async (args: unknown) => {
+        const r = await t.execute(args);
+        return { content: [{ type: "text" as const, text: JSON.stringify(r) }], structuredContent: r as unknown as Record<string, unknown>, ...(r.ok ? {} : { isError: true }) };
+      },
+      { annotations: { title: t.title, readOnlyHint: t.group === "read", destructiveHint: t.group === "action", openWorldHint: true } },
+    )),
+  });
+}
 
 export type SatoKitSdkServerOptions = AdapterOptions & { name?: string };
 
