@@ -15,8 +15,6 @@
   - **0.1.1 has this fault too.** There, `prepare` reads only the list, and `execute` does not call `evaluate` at
     all: it goes by the verdict stored at `prepare`. With 0.1.1, whenever you return `ok: false`, put a refusal in
     the list, under a rule other than the two simulation rules.
-  - Your `evaluate` now gets a copy of the policy. Changing the policy it was handed could switch off rules that
-    the kit applies after it.
   - When your `evaluate` throws or gives no list while a payment is asked for again, the error now says that the
     resource was not asked for and where the payment stands. The first error is its `cause`.
 - **Ask what happened to an intent (additive).** `kit.outcome(intent_id)` and `sato-kit outcome --intent <id>` link

@@ -377,8 +377,8 @@ export function createKit(opts: KitOptions): Kit {
   ): { ok: boolean; refusals: Refusal[] } {
     // evm_tx and solana_tx move funds when sent, so both must simulate and succeed.
     const mustSimulate = unsigned.kind === "evm_tx" || unsigned.kind === "solana_tx";
-    // Copies: the evaluator can be the caller's own, and the rules below read the policy, the facts and the simulation again.
-    const answer = evaluate(structuredClone(policy), structuredClone({ ...facts, usd_spent_today, simulation, ttl_s }));
+    // A copy: the evaluator can be the caller's own, and the rules below read the facts and the simulation again.
+    const answer = evaluate(policy, structuredClone({ ...facts, usd_spent_today, simulation, ttl_s }));
     // The answer is read once, here: one that reads differently a second time must not get past the checks below.
     const { ok, refusals: given } = (answer ?? {}) as Partial<ReturnType<EvaluatePreflight>>;
     // Not a list of refusals (a promise, a Set): no verdict to act on, and a copy of it could come out empty.

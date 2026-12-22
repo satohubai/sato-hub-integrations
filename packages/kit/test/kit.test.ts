@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { createKit } from "../src/kit.js";
 import { memoryIntentStore } from "../src/intent/index.js";
 import { memoryReceiptLog } from "../src/receipts/index.js";
-import type { IntentRecord, IntentStore } from "../src/types.js";
-import type { UnsignedEvmTx } from "../src/spec/index.js";
+import { evaluatePreflight } from "../src/policy/index.js";
+import type { EvaluatePreflight, IntentRecord, IntentStore, PrepareAction } from "../src/types.js";
+import type { SatoPolicy, UnsignedEvmTx, UnsignedPayload } from "../src/spec/index.js";
 import { SECRET, T0, fakeEvaluator, fakeSigner, okSim, policy, readAction, rpc, sendAction } from "./kit-fixtures.js";
 
 function setup(o: { refuseAll?: boolean; noSim?: boolean; store?: IntentStore } = {}) {
@@ -201,6 +202,52 @@ for (const [what, answer, refusals] of LISTED) {
     assert.deepEqual([sent.length, (await receipts.read()).some((r) => r.status === "executed")], [0, false]);
   });
 }
+
+/** The send action with another USD value or payload. */
+const sending = (over: { usd_value?: number; unsigned?: UnsignedPayload }): PrepareAction<{ amount: string }> => ({
+  ...sendAction,
+  async build(input, ctx) {
+    const built = await sendAction.build(input, ctx);
+    return { ...built, unsigned: over.unsigned ?? built.unsigned, facts: { ...built.facts, usd_value: over.usd_value ?? 1 } };
+  },
+});
+
+/** A policy whose cap is a getter on its class, so a copy of its own fields does not have it. */
+class CappedPolicy {
+  constructor() {
+    const { max_usd_per_trade: _cap, ...rest } = policy;
+    Object.assign(this, rest);
+  }
+  get max_usd_per_trade() { return 10; }
+}
+const CHECKS: Array<[string, { evaluate?: EvaluatePreflight }]> = [
+  ["the kit's own check", {}],
+  ["an evaluator that wraps it", { evaluate: (p, facts) => { const v = evaluatePreflight(p, facts); return { ok: v.ok, refusals: v.refusals }; } }],
+];
+for (const [who, check] of CHECKS) {
+  test(`a cap that is a getter on the policy's class still refuses: ${who}`, async () => {
+    const sent: UnsignedEvmTx[] = [];
+    const kit = createKit({ policy: new CappedPolicy() as unknown as SatoPolicy, rpc, secret: SECRET, clock: () => T0, actions: [sending({ usd_value: 60 })],
+      signer: fakeSigner(sent), simulate: async () => okSim, ...check });
+    const p = await kit.prepare("test.send", { amount: "5" });
+    assert.deepEqual([p.policy.ok, p.policy.refusals.map((r) => [r.rule, r.limit, r.observed])], [false, [["max_usd_per_trade", "10", "60"]]]);
+    await assert.rejects(kit.execute({ intent_id: p.intent_id }), /max_usd_per_trade/);
+    assert.equal(sent.length, 0);
+  });
+}
+
+test("typed data: ok: false with only simulation_required is allowed at prepare, and refused once another rule is listed", async () => {
+  const unsigned: UnsignedPayload = {
+    kind: "typed_data", chain: "base-sepolia", chain_id: 84532, signer: "0x0000000000000000000000000000000000000001", domain: { name: "x", chainId: 84532 },
+    types: { Note: [{ name: "n", type: "uint256" }] }, primaryType: "Note", message: { n: "1" }, submit: null,
+  };
+  const NOT_SIMULATED = { rule: "simulation_required", limit: "simulated", observed: "not simulated", message: "Not simulated." };
+  let refusals: object[] = [NOT_SIMULATED];
+  const kit = createKit({ policy, rpc, secret: SECRET, clock: () => T0, actions: [sending({ unsigned })], evaluate: () => ({ ok: false, refusals }) as never });
+  assert.deepEqual((await kit.prepare("test.send", { amount: "5" })).policy, { ok: true, refusals: [] });
+  refusals = [NOT_SIMULATED, LIMIT];
+  assert.deepEqual((await kit.prepare("test.send", { amount: "5" })).policy, { ok: false, refusals: [LIMIT] });
+});
 
 test("no signer -> execute rejected; unknown ids name themselves", async () => {
   const kit = createKit({ policy, rpc, actions: [sendAction, readAction], evaluate: () => ({ ok: true, refusals: [] }), simulate: async () => okSim });
