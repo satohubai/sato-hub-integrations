@@ -87,6 +87,11 @@ export interface Signer {
    * in-memory intent store and receipt log; any other signer needs durable ones,
    * or execute refuses (the daily USD total would otherwise read zero after a
    * restart). Absent = can move real funds.
+   *
+   * SELF-DECLARED: the kit cannot check it. Under a `fork` or `testnet` policy
+   * execute refuses a payload for a mainnet (`network_mainnet_not_enabled`),
+   * except when the signer sets this, so a signer that sets it and still signs
+   * for a mainnet removes that refusal.
    */
   testOnly?: boolean;
 }

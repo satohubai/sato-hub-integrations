@@ -51,6 +51,7 @@ import { sendSignedSolanaTx, simulateSolanaTx } from "./solana/index.js";
 import { proposeToSafeTxService } from "./safe/index.js";
 import { resolveSafeTxService, safeApiKeyFor } from "./safe/service.js";
 import { evaluatePreflight } from "./policy/preflight.js";
+import { payloadNetwork } from "./policy/payload-network.js";
 import { simulateTx } from "./actions/tx_simulate.js";
 import { ActionRefusedError } from "./actions/_util.js";
 import { SignerNotSentError, isProvenNotSent } from "./signers/shared.js";
@@ -493,7 +494,8 @@ export function createKit(opts: KitOptions): Kit {
       //   2. expired: write the `expired` receipt;
       //   3. what prepare refused, or this signer or store cannot do;
       //   4. the CURRENT policy against the bound facts and the day's total
-      //      (reserved and uncertain sends included), then consume the intent.
+      //      (reserved and uncertain sends included), and against the network the
+      //      payload itself is for, then consume the intent.
       // The consumed intent is the reservation: it counts until its outcome
       // receipt says otherwise.
       let reserved = false;
@@ -518,6 +520,15 @@ export function createKit(opts: KitOptions): Kit {
           throw Object.assign(new Error(`intent ${id} was refused by the current policy at execute: ${refusalList(now.refusals)}`), {
             refusals: [...now.refusals],
           });
+        }
+        // The network of the payload itself, not of the bound facts: an intent prepared before the facts
+        // named the chain's network is caught here. Skipped for a signer that declares testOnly, because a
+        // fork intent carries a mainnet chain name; the kit cannot check that declaration. A constant of
+        // the kit, whatever `evaluate` returned.
+        if (policy.network !== "mainnet" && signer.testOnly !== true && payloadNetwork(b.unsigned) === "mainnet") {
+          const refusals = [refusal("network_mainnet_not_enabled", policy.network, "mainnet",
+            `The payload is for a mainnet, or does not name a test chain, and the policy network is ${policy.network}. Nothing was signed.`)];
+          throw Object.assign(new Error(`intent ${id} was refused by the current policy at execute: ${refusalList(refusals)}`), { refusals });
         }
         const once = await store.consume(id);
         if (!once) throw alreadyUsed();

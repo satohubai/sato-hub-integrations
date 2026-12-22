@@ -46,6 +46,11 @@ const NETWORKS: Record<string, OdaChain> = {
   "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1": "solana-devnet",
 };
 
+/** The ODA chain an x402 network id names, or null when the kit does not know the id. */
+export function x402Chain(network: string): OdaChain | null {
+  return Object.hasOwn(NETWORKS, network) ? NETWORKS[network]! : null;
+}
+
 /** USDC, whose base units are 10^-6 USD. Only these get a usd_value; any other asset is null (unknown price). */
 const USDC: Record<string, true> = {
   "base:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913": true,
@@ -151,7 +156,7 @@ export function parseX402Requirements(headers: Headers, body: unknown, url: stri
       x402_version: version,
       scheme: typeof a.scheme === "string" ? a.scheme : "unknown",
       network: a.network,
-      chain: NETWORKS[a.network] ?? null,
+      chain: x402Chain(a.network),
       amount,
       asset: a.asset,
       pay_to: a.payTo,
