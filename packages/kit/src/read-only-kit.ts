@@ -36,6 +36,7 @@ export function createReadOnlyKit(opts: ReadOnlyKitOptions): Kit {
     describe: side.describe,
     search: side.search,
     receipts: {
+      durable: false,
       append: async () => { throw new Error("this kit only reads: it writes no receipt"); },
       read: async () => [],
       verify: async () => ({ ok: true, broken_at: null }),

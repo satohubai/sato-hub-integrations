@@ -45,7 +45,7 @@ import type { KitMode, ToolDef, Toolsets } from "../surface/index.js";
 import { doorMessage, sendErrorDetails } from "../send-errors.js";
 import { chosenModules, loadKitFromEnv, modeFromEnv } from "../config/index.js";
 import type { LoadKitOptions } from "../config/index.js";
-import { GRANT_MODULES, builtInModule, hasGrant, moduleErrorDetails, moduleGate } from "../modules.js";
+import { GRANT_MODULES, builtInModules, hasGrant, moduleErrorDetails, moduleGate } from "../modules.js";
 import { KIT_USER_AGENT, KIT_VERSION } from "../version.js";
 
 export const SERVER_NAME = "sato-kit";
@@ -87,7 +87,7 @@ function actionsFromKit(kit: Kit): AnyAction[] {
   const grant = kit.modules && GRANT_MODULES.find((m) => kit.modules!.includes(m));
   return kit.search("").map((d: ActionDescriptor) => {
     const passive = d.effects.length > 0 && d.effects.every((e) => PASSIVE_EFFECTS.includes(e));
-    const module = kit.modules && (builtInModule(d.id) ?? (passive ? "research" : grant));
+    const module = kit.modules && !builtInModules(d.id) ? (passive ? "research" : grant) : undefined;
     return {
       descriptor: d,
       ...(module ? { module } : {}),

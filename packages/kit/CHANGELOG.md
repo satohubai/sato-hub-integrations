@@ -3,17 +3,24 @@
 ## Unreleased
 
 - **Load only the modules you choose (additive).** `research`, `trading`, `payments`, `identity` and
-  `automation` (nothing to run yet). Set `SATO_MODULES`, pass `--modules` to `read`, `prepare`, `mcp` or
-  `doctor`, or give `createKit` / `loadKitFromEnv` a `modules` list. Research is always included. The kit
-  refuses an action of any other module at `read`, `prepare`, `describe` and `execute`, also for an intent
-  prepared earlier with more modules, with `ModuleNotEnabledError` (code `module_not_enabled`). With no list
-  nothing changes. An action of your own states its `module`; once a list is chosen, one that states none is
-  refused. This does not stop code in the same process, or an agent that can change the configuration or
-  start the CLI itself. See "Modules" in the README.
+  `automation` (nothing to run yet). Set `SATO_MODULES`, pass `--modules` to a command, or give
+  `createKit` / `loadKitFromEnv` a `modules` list. Research is always included. The kit refuses an action
+  of any other module at `read`, `prepare`, `describe` and `execute`, also for an intent prepared earlier
+  with more modules, with `ModuleNotEnabledError` (code `module_not_enabled`). `safe.propose` needs
+  `trading`, `payments` and `identity` together, because the call inside a proposal can be any of them.
+  With no list nothing changes.
+  - `SATO_MODULES` is the setting that holds every command. `--modules` holds only the command it is given
+    to and can only name fewer: with `SATO_MODULES` unset, `execute` without it runs any prepared intent.
+  - An action of your own states its `module`; once a list is chosen, one that states none is refused, and
+    that includes every action from `fromGoatPlugin` and `fromAgentKitProvider`.
+  - This does not stop code in the same process, or an agent that can change the configuration or start the
+    CLI itself, and `proposeIntent` is not held to the list. See "Modules" in the README.
 - **The CLI and the MCP server load signer, Safe, intent and receipt code only when something can be
   prepared (additive).** With research alone they load none of it. `--mode research` with no list still
   loads the code of its Safe lookup, and no signer or intent code. The new entry point
   `@satohub/kit/research` gives the same to library users; the root entry still loads everything.
+  `loadKitFromEnv({ mode: "research" })` now gives a kit whose `receipts.append` throws, where it kept
+  receipts in memory before. Its `receipts.durable` is `false`, as before.
 - **MCP clients no longer report a completed send as an error (fix, additive).** The output schema of
   `execute` required `tx_hash` to be a 32-byte hash. The receipt of a Solana transaction, a signed message or
   a Safe proposal has `tx_hash: null`. An MCP client that checks results against the schema, as the official

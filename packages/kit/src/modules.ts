@@ -19,33 +19,41 @@ export const AUTOMATION_NOTE = "The automation module has nothing to run yet: th
 /** Effects that change nothing. kit.read takes no action with any other. */
 export const PASSIVE_EFFECTS: readonly OdaEffect[] = ["read", "quote", "simulate"];
 
-/** Built-in action id -> its one module, in the order of coreActions(). */
-export const ACTION_MODULES: Readonly<Record<string, KitModule>> = Object.freeze({
-  "chain.read": "research",
-  "swap.quote": "research",
-  "swap.prepare": "trading",
-  "x402.prepare": "payments",
-  "erc8004.lookup": "research",
-  "tx.simulate": "research",
-  "token.approvals.list": "research",
+/**
+ * Built-in action id -> the modules it needs, in the order of coreActions().
+ * Nearly every action needs one. One that names several needs ALL of them on.
+ */
+export const ACTION_MODULES: Readonly<Record<string, readonly KitModule[]>> = frozenTable({
+  "chain.read": ["research"],
+  "swap.quote": ["research"],
+  "swap.prepare": ["trading"],
+  "x402.prepare": ["payments"],
+  "erc8004.lookup": ["research"],
+  "tx.simulate": ["research"],
+  "token.approvals.list": ["research"],
   // Only ever lowers what a trading venue may take, but it is a transaction on a trading approval.
-  "token.approvals.revoke": "trading",
-  "erc8004.register": "identity",
-  "bridge.quote": "research",
-  "bridge.prepare": "trading",
-  // A read, kept with the proposals it serves: research loads no Safe code.
-  "safe.info": "trading",
-  // Its inner call can be anything, a trade included.
-  "safe.propose": "trading",
-  "swap.preview": "research",
-  "solana.read": "research",
-  "solana.transfer": "payments",
-  "solana.swap.quote": "research",
-  "solana.swap.prepare": "trading",
+  "token.approvals.revoke": ["trading"],
+  "erc8004.register": ["identity"],
+  "bridge.quote": ["research"],
+  "bridge.prepare": ["trading"],
+  // A read, kept out of research: research loads no Safe code.
+  "safe.info": ["trading"],
+  // Its inner call can be anything: a trade, a token transfer, a registration. So it needs all three.
+  "safe.propose": ["trading", "payments", "identity"],
+  "swap.preview": ["research"],
+  "solana.read": ["research"],
+  "solana.transfer": ["payments"],
+  "solana.swap.quote": ["research"],
+  "solana.swap.prepare": ["trading"],
 });
 
-/** The module of a built-in action, or null for an id the kit does not ship. */
-export function builtInModule(id: string): KitModule | null {
+function frozenTable(table: Record<string, KitModule[]>): Readonly<Record<string, readonly KitModule[]>> {
+  for (const needs of Object.values(table)) Object.freeze(needs);
+  return Object.freeze(table);
+}
+
+/** The modules a built-in action needs, all of them, or null for an id the kit does not ship. */
+export function builtInModules(id: string): readonly KitModule[] | null {
   return Object.hasOwn(ACTION_MODULES, id) ? ACTION_MODULES[id]! : null;
 }
 
@@ -83,9 +91,9 @@ export function hasGrant(modules: readonly KitModule[]): boolean {
   return modules.some((m) => (GRANT_MODULES as readonly KitModule[]).includes(m));
 }
 
-const HOW = "Only the owner can add a module, when the kit is started: --modules or SATO_MODULES for the CLI and the MCP server, the modules option in code. Nothing in this session can add one.";
+const HOW = "Only the owner can add a module, when the kit is started: SATO_MODULES for the CLI and the MCP server, the modules option in code. --modules can only narrow SATO_MODULES; it is the list itself where SATO_MODULES is not set. Nothing in this session can add one.";
 
-/** An action the chosen modules do not cover. `module` is the one it needs, or null when no single module would allow it. */
+/** An action the chosen modules do not cover. `module` is the one that is missing, or null when no single module would allow it: the message names each. */
 export class ModuleNotEnabledError extends Error {
   readonly code = "module_not_enabled" as const;
   constructor(message: string, readonly action: string, readonly module: KitModule | null) {
@@ -101,6 +109,7 @@ export function moduleErrorDetails(e: unknown): { code: "module_not_enabled"; mo
 }
 
 const enabled = (modules: readonly KitModule[]) => `enabled here: ${modules.join(", ")}`;
+const and = (names: readonly KitModule[]) => names.join(", ").replace(/, ([^,]+)$/, " and $1");
 
 /** The refusal of `execute` where no module that prepares anything is enabled. */
 export function nothingToExecute(modules: readonly KitModule[]): ModuleNotEnabledError {
@@ -112,8 +121,8 @@ export function nothingToExecute(modules: readonly KitModule[]): ModuleNotEnable
 
 export type ModuleGate = {
   readonly modules: readonly KitModule[];
-  /** The module of an action known by this id, else null. */
-  moduleOf(id: string): KitModule | null;
+  /** The modules an action known by this id needs, else null. */
+  modulesOf(id: string): readonly KitModule[] | null;
   /** Why the action with this id may not be found, described, read or prepared; null when it may, or when nothing is known by that id. */
   refusal(id: string): ModuleNotEnabledError | null;
   /** The same for running an intent that names this action. An action nothing is known about is refused. */
@@ -124,48 +133,53 @@ export type ModuleGate = {
 };
 
 /**
- * The check for one chosen set. A built-in id has the module of the table,
- * whatever the object registered under it says. A custom action has the module
- * it states; with none stated it is refused, as is a "research" action that
- * prepares something or declares an effect beyond read, quote and simulate, and
- * any action that states "automation". Read once, when the kit is made.
+ * The check for one chosen set. A built-in id needs the modules of the table,
+ * all of them, whatever the object registered under it says. A custom action
+ * needs the module it states; with none stated it is refused, as is a
+ * "research" action that has a `build` or declares an effect beyond read, quote
+ * and simulate, and any action that states "automation". What the code of a
+ * custom action does is not looked at. Read once, when the kit is made.
  */
 export function moduleGate(modules: readonly KitModule[], actions: readonly AnyAction[]): ModuleGate {
-  const own = new Map<string, { module: KitModule | null; problem: string | null }>();
+  const own = new Map<string, { needs: readonly KitModule[] | null; problem: string | null }>();
   const names = new Map<string, string>();
   for (const id of Object.keys(ACTION_MODULES)) names.set(id, id).set(id.replace(/\./g, "_"), id);
   for (const a of actions) {
     const { id, name, effects } = a.descriptor;
     const stated: unknown = a.module;
     if (stated !== undefined && !isModule(stated)) throw new Error(`action "${id}" states an unknown module ${JSON.stringify(stated)}; the modules are ${KIT_MODULES.join(", ")}`);
-    const module = builtInModule(id) ?? stated ?? null;
+    const needs = builtInModules(id) ?? (stated ? [stated] : null);
     const passive = typeof (a as { build?: unknown }).build !== "function" && effects.length > 0 && effects.every((e) => PASSIVE_EFFECTS.includes(e));
-    const problem = module === null ? `does not say which module it belongs to; its developer states one with "module" on the action`
-      : module === "automation" ? `states the automation module, and nothing runs under that one yet`
-      : module === "research" && !passive ? "cannot be a research action: it prepares something, or declares an effect other than read, quote and simulate"
+    const problem = needs === null ? `does not say which module it belongs to; its developer states one with "module" on the action`
+      : needs.includes("automation") ? `states the automation module, and nothing runs under that one yet`
+      : needs.includes("research") && !passive ? "cannot be a research action: it prepares something, or declares an effect other than read, quote and simulate"
       : null;
-    own.set(id, { module, problem });
+    own.set(id, { needs, problem });
     names.set(id, id).set(name, id);
   }
 
-  function refusal(id: string): ModuleNotEnabledError | null {
-    const a = own.get(id) ?? { module: builtInModule(id), problem: null };
-    if (a.problem) return new ModuleNotEnabledError(`"${id}" ${a.problem}. While modules are chosen (${enabled(modules)}) it is refused.`, id, null);
-    if (a.module === null || modules.includes(a.module)) return null;
-    return new ModuleNotEnabledError(`"${id}" needs the ${a.module} module, which is not on (${enabled(modules)}). ${HOW}`, id, a.module);
-  }
+  const modulesOf = (id: string) => own.get(id)?.needs ?? builtInModules(id);
 
-  const moduleOf = (id: string) => own.get(id)?.module ?? builtInModule(id);
+  function refusal(id: string): ModuleNotEnabledError | null {
+    const problem = own.get(id)?.problem;
+    if (problem) return new ModuleNotEnabledError(`"${id}" ${problem}. While modules are chosen (${enabled(modules)}) it is refused.`, id, null);
+    const needs = modulesOf(id) ?? [];
+    const missing = needs.filter((m) => !modules.includes(m));
+    if (missing.length === 0) return null;
+    const what = needs.length === 1 ? `the ${needs[0]} module, which is not on`
+      : `the ${and(needs)} modules together, and ${and(missing)} ${missing.length === 1 ? "is" : "are"} not on`;
+    return new ModuleNotEnabledError(`"${id}" needs ${what} (${enabled(modules)}). ${HOW}`, id, missing.length === 1 ? missing[0]! : null);
+  }
 
   return {
     modules,
-    moduleOf,
+    modulesOf,
     refusal,
     executeRefusal(id) {
       const r = refusal(id);
       if (r) return r;
-      const module = moduleOf(id);
-      if (module !== null && module !== "research") return null;
+      const needs = modulesOf(id);
+      if (needs !== null && !needs.includes("research")) return null;
       return new ModuleNotEnabledError(`this kit cannot tell which module "${id}" belongs to, so while modules are chosen (${enabled(modules)}) it does not run its intent. Nothing was signed.`, id, null);
     },
     refusalForName(name) {

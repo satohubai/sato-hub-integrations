@@ -95,7 +95,7 @@ const CASES: Case[] = [
     input: (chain) => ({ chain, owner: ME, agent_uri: "https://example.com/agent.json" }),
   },
   {
-    caller: "actions/token_approvals.ts", action: "token.approvals.revoke", actions: core, mainnet: "base", testnet: "base-sepolia",
+    caller: "actions/token_approvals_revoke.ts", action: "token.approvals.revoke", actions: core, mainnet: "base", testnet: "base-sepolia",
     input: (chain) => ({ chain, owner: ME, token: TOKEN, spender: DEST }),
   },
   {

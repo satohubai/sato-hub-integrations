@@ -78,6 +78,7 @@ import { CHECK_FIRST, IdempotencyConflictError, checkedRequest, requestIdOf, ter
 import { serialQueue } from "./intent/lock.js";
 import { memoryReceiptLog } from "./receipts/log.js";
 import { readSide } from "./read-side.js";
+import { hasGrant } from "./modules.js";
 import { KIT_USER_AGENT } from "./version.js";
 
 /** simulateTx(unsigned, ctx) as exported by actions/tx_simulate.ts. */
@@ -130,14 +131,16 @@ export function createKit(opts: KitOptions): Kit {
   const policy = opts.policy;
   const policyDigest = paramsDigest(policy);
   const { gate, lookup, read, describe, search } = readSide(opts.actions ?? [], opts.modules);
+  // Where the chosen modules can prepare nothing, no action is handed the signer.
+  const shown = gate && !hasGrant(gate.modules) ? undefined : opts.signer;
 
   const ctx: ActionContext = {
     fetch: opts.fetch ?? ((...args: Parameters<typeof fetch>) => globalThis.fetch(...args)),
     clock,
     rpc: opts.rpc,
     solanaRpc: opts.solanaRpc,
-    signer: evmSigner(opts.signer) ?? undefined,
-    configuredSigner: opts.signer,
+    signer: evmSigner(shown) ?? undefined,
+    configuredSigner: shown,
     policy,
     userAgent: opts.userAgent ?? KIT_USER_AGENT,
     fixtures: opts.fixtures,
