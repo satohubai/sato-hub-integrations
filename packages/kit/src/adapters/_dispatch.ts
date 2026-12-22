@@ -6,6 +6,11 @@
 //   { ok: true,  tool, result }
 //   { ok: false, tool, error: { code, message, refusals? }, intent? }
 //
+// A send that may have gone out, or did go out and could not be recorded, has
+// its own codes, "uncertain_send" and "sent_not_recorded". Those errors also
+// carry { send_state, counted, intent_id, receipt } and any hash or signature,
+// so a host never mistakes one for bad input and tries again.
+//
 // There is no per-action glue here: a tool's `kind` (read / prepare / execute /
 // meta) decides which kit method runs. A new registered action becomes a tool
 // in every host with no edit to this file.
@@ -18,6 +23,8 @@ import type { ToolDef, Toolsets } from "../surface/index.js";
 import { coreActions } from "../actions/registry.js";
 import { approvalHints } from "../spec/index.js";
 import type { PreparedIntent, Refusal, SatoPolicy } from "../spec/index.js";
+import { sendErrorDetails } from "../send-errors.js";
+import type { SendErrorDetails } from "../send-errors.js";
 import type { AnyAction, Kit } from "../types.js";
 
 export type AdapterOptions = {
@@ -41,9 +48,12 @@ export type ErrorCode =
   | "approval_required"
   | "approval_denied"
   | "not_configured"
+  | "uncertain_send"
+  | "sent_not_recorded"
   | "error";
 
-export type ToolError = { code: ErrorCode; message: string; refusals?: Refusal[] };
+/** The send fields are present only with the codes "uncertain_send" and "sent_not_recorded". */
+export type ToolError = { code: ErrorCode; message: string; refusals?: Refusal[] } & Partial<Omit<SendErrorDetails, "code">>;
 
 export type ToolEnvelope =
   | { ok: true; tool: string; result: unknown }
@@ -86,6 +96,9 @@ function refusalText(r: readonly Refusal[]): string {
 
 function errOf(tool: string, e: unknown): ToolEnvelope {
   const message = e instanceof Error ? e.message : String(e);
+  // First: the message quotes the signer's own words, which the text tests below could misread.
+  const sent = sendErrorDetails(e);
+  if (sent) return { ok: false, tool, error: { ...sent, message } };
   const refusals = (e as { refusals?: unknown })?.refusals;
   if (Array.isArray(refusals) && refusals.length) {
     return { ok: false, tool, error: { code: "policy_refused", message, refusals: refusals as Refusal[] } };

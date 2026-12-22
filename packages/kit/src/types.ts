@@ -81,11 +81,12 @@ export interface Signer {
   sendSolanaTransaction?(tx: UnsignedSolanaTx): Promise<{ signature: string }>;
   nativePolicy?: NativeSignerPolicy;
   /**
-   * OPTIONAL (additive). True only for a signer that refuses every mainnet (fork,
-   * testnet or devnet only), so nothing it signs can move real funds. Such a
-   * signer may run with the in-memory intent store and receipt log; any other
-   * signer needs durable ones, or execute refuses (the daily USD total would
-   * otherwise read zero after a restart). Absent = can move real funds.
+   * OPTIONAL (additive). True only for a signer meant for forks, testnets or
+   * devnet that refuses everything else: transactions for any other chain, and
+   * typed data not bound to one of its chain ids. Such a signer may run with the
+   * in-memory intent store and receipt log; any other signer needs durable ones,
+   * or execute refuses (the daily USD total would otherwise read zero after a
+   * restart). Absent = can move real funds.
    */
   testOnly?: boolean;
 }
@@ -141,8 +142,9 @@ export interface IntentStore {
   /**
    * OPTIONAL (additive). True once consume() has taken this intent. The kit
    * counts a consumed intent with no outcome receipt yet (at the signer, or its
-   * process stopped there) toward the daily USD total. Without it, only intents
-   * in flight in this process are counted that way.
+   * process stopped there) toward the daily USD total, from the UTC day it was
+   * prepared to the UTC day it expires. Without it, only intents in flight in
+   * this process are counted that way.
    */
   consumed?(intent_id: string): Promise<boolean>;
   /**
@@ -150,7 +152,8 @@ export interface IntentStore {
    * exclusive across every kit that shares the store (fileIntentStore: across
    * processes on one machine sharing the directory). The kit reads the day's
    * total, judges the current policy and consumes the intent inside it.
-   * Without it, the kit serialises executes in its own process only.
+   * Without it, each kit object serialises only its own executes: two kits on
+   * the store, even in one process, can both reserve the same budget.
    */
   withLock?<T>(fn: () => Promise<T>): Promise<T>;
   /** OPTIONAL (additive). false = lost on restart (memoryIntentStore). Absent = treated as durable. */

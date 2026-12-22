@@ -15,7 +15,7 @@
 import { createWalletClient, custom, defineChain } from "viem";
 import type { OdaChain, UnsignedEvmTx } from "../spec/index.js";
 import type { RpcProvider, Signer, TypedDataInput } from "../types.js";
-import { assertFromMatches, assertUnsignedEvmTx } from "./shared.js";
+import { assertFromMatches, assertUnsignedEvmTx, beforeSigning } from "./shared.js";
 
 /** The subset of a viem LocalAccount an OWS-backed account provides. */
 export type OwsViemAccount = {
@@ -52,20 +52,23 @@ export function owsSigner(opts: OwsSignerOptions): Signer {
       return account.address;
     },
     async sendTransaction(tx: UnsignedEvmTx) {
-      assertUnsignedEvmTx(tx);
-      assertFromMatches(tx, account.address);
-      if (!opts.rpc) throw new Error("owsSigner: `rpc` is required to send a transaction");
-      const client = opts.rpc(tx.chain as OdaChain);
-      const chain = defineChain({
-        id: tx.chain_id,
-        name: tx.chain,
-        nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
-        rpcUrls: { default: { http: [] } },
-      });
-      const wallet = createWalletClient({
-        account: account as any,
-        chain,
-        transport: custom({ request: (args: any) => client.request(args) }),
+      const { wallet, chain } = await beforeSigning(() => {
+        assertUnsignedEvmTx(tx);
+        assertFromMatches(tx, account.address);
+        if (!opts.rpc) throw new Error("owsSigner: `rpc` is required to send a transaction");
+        const client = opts.rpc(tx.chain as OdaChain);
+        const chain = defineChain({
+          id: tx.chain_id,
+          name: tx.chain,
+          nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
+          rpcUrls: { default: { http: [] } },
+        });
+        const wallet = createWalletClient({
+          account: account as any,
+          chain,
+          transport: custom({ request: (args: any) => client.request(args) }),
+        });
+        return { wallet, chain };
       });
       const hash = await wallet.sendTransaction({
         account: account as any,

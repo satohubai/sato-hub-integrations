@@ -2,7 +2,7 @@
 //
 // consume() is exactly-once: the record is marked consumed BEFORE it is
 // returned, and every later consume() returns null (the kit turns that into
-// "already executed"). fileIntentStore makes the mark with an atomic rename,
+// "already used"). fileIntentStore makes the mark with an atomic rename,
 // so two processes sharing a directory cannot both consume one intent.
 //
 // consume() is also the kit's spend RESERVATION: the kit consumes an intent

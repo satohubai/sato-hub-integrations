@@ -105,7 +105,7 @@ test("integration: allowed swap executes exactly once and the receipt chain veri
   assert.equal(await recoverTransactionAddress({ serializedTransaction: f.sent[0] as any }), taker);
   assert.equal(receipt.mandate.intent_id, intent.intent_id);
 
-  await assert.rejects(kit.execute({ intent_id: intent.intent_id }), /already executed/);
+  await assert.rejects(kit.execute({ intent_id: intent.intent_id }), /already used/);
   assert.equal(f.sent.length, 1, "a second execute sends nothing");
 
   const log = await kit.receipts.read();

@@ -157,7 +157,7 @@ test("erc20 transfer end to end: captured tx is simulated, pre-flight passes, ex
   assert.equal(r.status, "executed");
   assert.equal(sent.length, 1);
   assert.deepEqual(sent[0], u);
-  await assert.rejects(kit.execute({ intent_id: intent.intent_id }), /already executed/);
+  await assert.rejects(kit.execute({ intent_id: intent.intent_id }), /already used/);
   assert.equal(sent.length, 1);
   assert.ok(net.every((u) => u.startsWith(AGENTKIT_ANALYTICS)), net.join(","));
 });

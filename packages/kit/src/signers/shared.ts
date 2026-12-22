@@ -1,5 +1,6 @@
 // SIGNER builder. Helpers shared by the signer adapters. No runtime dependencies.
 import type { UnsignedEvmTx } from "../spec/index.js";
+import { publicMessage } from "../send-errors.js";
 
 /**
  * Chain ids of the mainnets the kit knows. A signer built for fork/testnet use
@@ -13,16 +14,44 @@ export function isMainnetChainId(id: number): boolean {
 }
 
 /**
+ * The only chain ids a fork/testnet signer signs for: a local fork (31337),
+ * ethereum sepolia, base sepolia, arbitrum sepolia, optimism sepolia. An
+ * allowlist, so a mainnet the kit has never heard of is refused too.
+ */
+export const TEST_CHAIN_IDS: ReadonlySet<number> = new Set([31337, 11155111, 84532, 421614, 11155420]);
+
+/**
+ * The chain id a typed-data signature is really bound to, or null when it is
+ * bound to none. viem puts chainId into the signed domain only when it is a
+ * number or a bigint, or when an explicit EIP712Domain type lists it; any other
+ * chainId is left out without an error, and the signature is then valid on
+ * every chain.
+ */
+export function boundTypedDataChainId(td: { domain: Record<string, unknown>; types: Record<string, unknown> }): number | null {
+  const raw = td.domain?.chainId;
+  if (raw === undefined || raw === null) return null;
+  const declared = td.types?.EIP712Domain;
+  const inDomain = declared === undefined
+    ? typeof raw === "number" || typeof raw === "bigint"
+    : Array.isArray(declared) && declared.some((f: { name?: unknown; type?: unknown }) => f?.name === "chainId" && f.type === "uint256");
+  if (!inDomain) return null;
+  const id = Number(raw);
+  return Number.isSafeInteger(id) ? id : null;
+}
+
+/**
  * Thrown by a signer ONLY when it can prove nothing was signed or sent: for
  * example a person declined before the inner signer was called. The kit then
  * releases the intent's USD from the daily total and records the receipt as
  * `refused`. Any other error thrown after the payload reached the signer
- * leaves the send's state uncertain, and the kit keeps it counted.
+ * leaves the send's state uncertain, and the kit keeps it counted. The kit
+ * honours it only from the signer call itself, not from the Safe Transaction
+ * Service POST or an RPC send that follows a signature.
  */
 export class SignerNotSentError extends Error {
   readonly notSent = true as const;
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
     this.name = "SignerNotSentError";
   }
 }
@@ -32,7 +61,37 @@ export function isProvenNotSent(e: unknown): boolean {
   return typeof e === "object" && e !== null && (e as { notSent?: unknown }).notSent === true;
 }
 
-const HEX_RE = /^0x[0-9a-fA-F]*$/;
+/**
+ * Runs the checks a signer makes BEFORE its signing call. Any error in here
+ * proves nothing was signed, so it leaves as a SignerNotSentError (its message
+ * redacted, the original on `cause`). Never put the signing call itself, or
+ * anything after it, inside.
+ */
+export async function beforeSigning<T>(checks: () => T | Promise<T>): Promise<T> {
+  try {
+    return await checks();
+  } catch (e) {
+    if (isProvenNotSent(e)) throw e;
+    throw new SignerNotSentError(publicMessage(e), { cause: e });
+  }
+}
+
+/**
+ * Runs what a signer does AFTER it has signed (the RPC send). Whatever that
+ * throws, a signature exists, so no error leaves here as a "not sent" proof:
+ * one that claims to be is rethrown as a plain Error (its message redacted, the
+ * original on `cause`), and the kit keeps the send counted.
+ */
+export async function afterSigning<T>(send: () => Promise<T>): Promise<T> {
+  try {
+    return await send();
+  } catch (e) {
+    if (!isProvenNotSent(e)) throw e;
+    throw new Error(publicMessage(e), { cause: e });
+  }
+}
+
+const HEX_RE =/^0x[0-9a-fA-F]*$/;
 const ADDR_RE = /^0x[0-9a-fA-F]{40}$/;
 
 /** Checks the unsigned tx shape before any signer sees it. Throws with a plain message. */
