@@ -12,7 +12,7 @@ import { ActionInputError } from "../src/actions/_util.js";
 import { kitSurface } from "../src/adapters/_dispatch.js";
 import { HUB_JWKS_URL, resetHubKeyCache } from "../src/hub/signature.js";
 import { createKitMcpServer } from "../src/mcp/server.js";
-import { FX, PINNED, REQUEST, SIGNED_MS, USDC, WETH, captured, forge, hub } from "./fixtures/preview-harness.js";
+import { FX, PINNED, REQUEST, SIGNED_MS, OWN, USDC, WETH, captured, forge, hub } from "./fixtures/preview-harness.js";
 import { policy } from "./kit-fixtures.js";
 
 beforeEach(resetHubKeyCache);
@@ -58,6 +58,10 @@ const ENDINGS: Array<[string, Parameters<typeof hub>[0], string | null, Input?]>
   ["timeout", () => new Promise<Response>(() => {}), "timeout"],
   ["not JSON", { body: "<html>" }, "unreadable_answer"],
   ["unsigned", { body: { status: "preview", expected_out: "1" } }, "signature_unverified"],
+  // Valid JSON whose date throws when it is turned into text.
+  ["signed_at is an object", { body: { status: "preview", meta: { signature: { alg: "EdDSA", kid: OWN.kid, sig: "AA", signed_at: { toString: 0 } } } } }, "signature_unverified"],
+  ["missing holds an object", changed("needs_input", (b) => { b.missing = [{ toString: 0 }]; }), "response_mismatch"],
+  ["unreadable holds an object", changed("needs_input", (b) => { b.missing = []; b.unreadable = [{ toString: 0 }]; }), "response_mismatch"],
   ["other pair", captured("preview_eth_out"), "response_mismatch"],
 ];
 
@@ -331,6 +335,15 @@ test("bounds: time, size after decompression, control characters and list length
   // A fetch that ignores its signal, and a body that never ends.
   assert.match((await none(() => new Promise(() => {}), "timeout", REQUEST, { timeoutMs: 20 })).message, /within 0\.02 s\. It was asked once/);
   await none(() => new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode("{")); } })), "timeout", REQUEST, { timeoutMs: 20 });
+
+  // The reader is let go when the time is up: mid-body, and when the answer itself only came after that.
+  for (const delay of [0, 40]) {
+    let cancelled = 0;
+    const stalled = () => new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode("{")); }, cancel() { cancelled++; } }));
+    await none(() => new Promise<Response>((done) => setTimeout(() => done(stalled()), delay)), "timeout", REQUEST, { timeoutMs: 20 });
+    await new Promise((done) => setTimeout(done, 60));
+    assert.equal(cancelled, 1, `answer after ${delay} ms`);
+  }
 
   let pulled = 0;
   const chunk = new Uint8Array(64 * 1024).fill(32);

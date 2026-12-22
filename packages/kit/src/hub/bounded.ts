@@ -38,18 +38,22 @@ async function within<T>(ms: number, work: (signal: AbortSignal) => Promise<T>):
   }
 }
 
-/** The body as text, or null once it is larger than `maxBytes`. */
-async function readCapped(res: Response, maxBytes: number): Promise<string | null> {
+/** The body as text, or null once it is larger than `maxBytes`. Stops reading on abort, even when the fetch behind it does not. */
+async function readCapped(res: Response, maxBytes: number, signal: AbortSignal): Promise<string | null> {
   if (!res.body) return "";
   const reader = res.body.getReader();
+  const stop = () => void reader.cancel().catch(() => {});
+  if (signal.aborted) stop();
+  else signal.addEventListener("abort", stop, { once: true });
   const chunks: Uint8Array[] = [];
   let size = 0;
   for (;;) {
     const { done, value } = await reader.read();
+    if (signal.aborted) throw new TimedOutError(); // a cancelled read ends like a finished one
     if (done) return Buffer.concat(chunks).toString("utf8");
     size += value.byteLength;
     if (size > maxBytes) {
-      reader.cancel().catch(() => {});
+      stop();
       return null;
     }
     chunks.push(value);
@@ -76,7 +80,7 @@ export async function getBounded(
       redirect: "error",
       signal,
     });
-    if (opts.read.includes(res.status)) return { status: res.status, headers: res.headers, text: await readCapped(res, opts.maxBytes) };
+    if (opts.read.includes(res.status)) return { status: res.status, headers: res.headers, text: await readCapped(res, opts.maxBytes, signal) };
     res.body?.cancel().catch(() => {});
     return { status: res.status, headers: res.headers, text: null };
   });

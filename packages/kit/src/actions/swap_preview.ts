@@ -247,7 +247,8 @@ function tooOld(signedAt: number, now: number): SwapPreviewNoPrice {
 
 /** `stale` and `future` are only said once the signature held, so those two are Sato Hub's own answers with the wrong date. */
 function signatureRefusal(err: HubSignatureError, body: Obj, now: number): SwapPreviewNoPrice {
-  const at = Date.parse(String(asObj(asObj(body.meta).signature).signed_at));
+  const signed = asObj(asObj(body.meta).signature).signed_at;
+  const at = typeof signed === "string" ? Date.parse(signed) : NaN; // always a readable string for the two codes that use it
   if (err.code === "stale") return tooOld(at, now);
   if (err.code === "future") {
     return noPrice(
@@ -514,9 +515,9 @@ export async function swapPreview(input: unknown, deps: SwapPreviewDeps & SwapPr
     const { missing, unreadable } = body;
     // The chain, both tokens and the amount are always sent, so an answer that misses one is about another request.
     if (!Array.isArray(missing) || !Array.isArray(unreadable)) return mismatch(["it does not say which inputs it needs"]);
-    if (missing.length) return mismatch([`it says ${words(missing.join(", "))} was missing, and this kit sent the chain, both tokens and the amount`]);
+    if (missing.length) return mismatch([`it says ${words(missing.filter((f) => typeof f === "string").join(", "))} was missing, and this kit sent the chain, both tokens and the amount`]);
     const other = unreadable.filter((f) => !["token_in", "token_out", "amount"].includes(f as string));
-    if (other.length) return mismatch([`it could not read ${words(String(other[0]))}, which this request sent as one plain value or not at all`]);
+    if (other.length) return mismatch([`it could not read ${words(other[0])}, which this request sent as one plain value or not at all`]);
     const said = sentence(body.message);
     const names: Record<string, string> = { token_in: "sell_token", token_out: "buy_token", amount: "sell_amount" };
     return noPrice(

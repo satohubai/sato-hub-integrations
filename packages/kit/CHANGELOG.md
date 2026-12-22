@@ -15,7 +15,7 @@
 - **`swap.quote` names its sources.** Each quote now has `from_sato_hub` and `source`. A LI.FI or 0x
   quote is asked for directly by the kit: it does not come from Sato Hub and has no Sato Hub fee in it.
   Quotes, amounts and requests are unchanged. The server instructions now say that venue `direct` asks
-  LI.FI only; they used to say "other venues".
+  LI.FI (EVM swap tools) or Jupiter (Solana swap tools); they used to say "other venues".
 
 ## 0.1.1 — policy.json accepts the Sato Scan `scan` block
 
