@@ -52,7 +52,7 @@ execute. Without --mode it is trade when SATO_SIGNER is set, else research.
 --modules <list> holds the command to these, separated by commas:
   research    reads and quotes; always on, and alone it loads no signer, key or .sato/
   trading     swaps, bridges, approval revokes, multisig lookups (proposals need payments and identity too)
-  payments    x402 payments, Solana transfers
+  payments    x402 payments, Solana transfers; with trading, bridges to another address
   identity    ERC-8004 registration
   automation  nothing to run yet
 SATO_MODULES holds every command, and --modules can only name fewer. A flag holds only the command

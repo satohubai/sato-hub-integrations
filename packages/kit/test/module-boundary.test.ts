@@ -20,6 +20,7 @@ import type { ActionContext, AnyAction, Kit, PrepareAction } from "../src/types.
 import type { KitOptions } from "../src/kit.js";
 import { SECRET, T0, descriptor, okSim, policy, rpc, sendAction } from "./kit-fixtures.js";
 import { STORE_KINDS, stubSigner } from "./spend-fixtures.js";
+import { fakeClient, fakeFetch, fixture } from "./fixtures/actions-harness.js";
 
 /** The real action set, with builders that need no network for one action per grant module, and for the one that needs all three. */
 const FAKED = new Set(["swap.prepare", "solana.transfer", "erc8004.register", "safe.propose"]);
@@ -127,7 +128,86 @@ test("a Safe proposal prepared by a wider kit is refused at execute unless all t
   assert.equal(sent.length, 1);
 });
 
-test("a refusal says who adds a module and where: SATO_MODULES first, and that the flag only narrows it", async () => {
+// ── A bridge that pays another address ──────────────────────────────────────
+
+const SENDER = "0xabcdef1111111111111111111111111111abcdef";
+const SENDER_MIXED = "0xABCDEF1111111111111111111111111111aBcDeF";
+const OTHER = "0x2222222222222222222222222222222222222222";
+const BRIDGE = {
+  from_chain: "base", to_chain: "arbitrum", from_token: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", to_token: "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+  from_amount: "10000000", slippage_bps: 50, from_address: SENDER,
+};
+const OWN: [string, object][] = [["no to_address", {}], ["to_address null", { to_address: null }], ["own address", { to_address: SENDER }], ["own address, other letter case", { to_address: SENDER_MIXED }]];
+
+/** The real bridge.prepare over recorded venue answers; `allowance` 0 makes it build the approve step. */
+function bridgeKit(o: Partial<KitOptions> = {}, allowance = 10n ** 30n) {
+  const venue = fakeFetch([
+    { match: (u) => u.startsWith("https://satohub.ai/"), body: fixture("sato-bridge-build-tx.base-arbitrum.json") },
+    { match: (u) => u.startsWith("https://li.quest/"), body: fixture("lifi-quote.bridge.base-arbitrum.json") },
+  ]);
+  const sent: string[] = [];
+  const stores = STORE_KINDS["memory store"]!("");
+  const signer = stubSigner(sent, { address: async () => SENDER });
+  const { client } = fakeClient({ readContract: async () => allowance });
+  const make = (more: Partial<KitOptions> = {}) => kitWith({ ...stores, signer, fetch: venue.fetch, rpc: () => client, evaluate: () => ({ ok: true, refusals: [] }), ...o, ...more });
+  return { make, sent, venue, receipts: async () => JSON.stringify(await stores.receipts.read()) };
+}
+const PAYS_ANOTHER = (e: Error) => NOT_ENABLED("payments")(e) && (assert.match(e.message, /pays another address/), true);
+
+test("a bridge to your own address needs trading alone; to another address it needs payments too, refused before any venue is asked", async () => {
+  for (const modules of [["trading"], ["trading", "identity"], ["trading", "payments"], undefined] as (KitModule[] | undefined)[]) {
+    for (const venue of ["sato", "lifi"]) {
+      for (const [label, to] of OWN) {
+        const b = bridgeKit({ modules });
+        const intent = await b.make().prepare("bridge.prepare", { ...BRIDGE, ...to, venue });
+        assert.equal((await b.make().execute({ intent_id: intent.intent_id })).status, "executed", `${modules} ${venue} ${label}`);
+        assert.deepEqual(b.sent, ["evm_tx"]);
+      }
+      const b = bridgeKit({ modules });
+      const other = b.make().prepare("bridge.prepare", { ...BRIDGE, to_address: OTHER, venue });
+      if (modules && !modules.includes("payments")) {
+        await assert.rejects(other, PAYS_ANOTHER, `${modules} ${venue}`);
+        await assert.rejects(b.make().prepare("bridge.prepare", { ...BRIDGE, to_address: OTHER, venue }, { request_id: "b-1" }), PAYS_ANOTHER);
+        assert.equal(b.venue.calls.length, 0, "no venue was asked");
+        assert.equal(await b.receipts(), "[]", "nothing was stored");
+      } else {
+        assert.equal((await b.make().execute({ intent_id: (await other).intent_id })).status, "executed", `${modules} ${venue}`);
+      }
+    }
+  }
+  // Payments without trading is still no bridge, and a bad input gets its own error, not a word about modules.
+  await assert.rejects(bridgeKit({ modules: ["payments"] }).make().prepare("bridge.prepare", { ...BRIDGE, to_address: OTHER }), NOT_ENABLED("trading"));
+  const { from_address: _, ...noSender } = BRIDGE;
+  await assert.rejects(bridgeKit({ modules: ["trading"] }).make().prepare("bridge.prepare", { ...noSender, to_address: OTHER }), /from_address must be a 0x address/);
+});
+
+test("what was built is held as well as what was asked: an input that changes its recipient on the way stores nothing", async () => {
+  const b = bridgeKit({ modules: ["trading"] });
+  let reads = 0;
+  const shifty = { ...BRIDGE, get to_address() { return reads++ === 0 ? SENDER : OTHER; } };
+  await assert.rejects(b.make().prepare("bridge.prepare", shifty), PAYS_ANOTHER);
+  assert.equal(await b.receipts(), "[]");
+});
+
+for (const [step, allowance] of [["bridge", 10n ** 30n], ["approve", 0n]] as const) {
+  test(`a bridge to another address prepared by a wider kit is refused at execute without payments, and stays unused (${step} step)`, async () => {
+    const b = bridgeKit({}, allowance);
+    const { intent_id, summary } = await b.make().prepare("bridge.prepare", { ...BRIDGE, to_address: OTHER }, { request_id: "b-1" });
+    assert.equal(/^Approve /.test(summary), step === "approve", summary);
+    const before = await b.receipts();
+    for (const modules of [["trading"], ["trading", "identity"]] as KitModule[][]) {
+      await assert.rejects(b.make({ modules }).execute({ intent_id }), PAYS_ANOTHER, modules.join());
+      await assert.rejects(b.make({ modules, actions: [] }).execute({ intent_id }), PAYS_ANOTHER, modules.join());
+      await assert.rejects(b.make({ modules }).prepare("bridge.prepare", { ...BRIDGE, to_address: OTHER }, { request_id: "b-1" }), PAYS_ANOTHER, "no replay either");
+    }
+    assert.deepEqual(b.sent, []);
+    assert.equal(await b.receipts(), before, "a module refusal writes no receipt");
+    assert.equal((await b.make({ modules: ["trading", "payments"] }).execute({ intent_id })).status, "executed", "the intent was still unused");
+    assert.deepEqual(b.sent, ["evm_tx"]);
+  });
+}
+
+test("a refusal says who adds a module and where:SATO_MODULES first, and that the flag only narrows it", async () => {
   await assert.rejects(kitWith({ modules: ["payments"] }).prepare("swap.prepare", {}), (e: Error) => {
     assert.ok(e.message.indexOf("SATO_MODULES") > 0 && e.message.indexOf("SATO_MODULES") < e.message.indexOf("--modules"), e.message);
     assert.match(e.message, /--modules can only narrow SATO_MODULES/);

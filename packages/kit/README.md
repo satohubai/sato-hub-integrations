@@ -248,7 +248,7 @@ takes `--modules`, which holds that one command; `SATO_MODULES` holds them all.
 ### Modules
 
 Choose what a kit may do when you start it. `ACTION_MODULES` lists the modules each built-in action
-needs. It is one for every action but `safe.propose`:
+needs. It is one for every action but `safe.propose`, and a bridge to another address needs one more:
 
 | module | actions |
 | --- | --- |
@@ -256,6 +256,7 @@ needs. It is one for every action but `safe.propose`:
 | `trading` | `swap.prepare`, `solana.swap.prepare`, `bridge.prepare`, `token.approvals.revoke`, `safe.info` |
 | `payments` | `x402.prepare`, `solana.transfer` |
 | `identity` | `erc8004.register` |
+| `trading` and `payments`, both | `bridge.prepare` when its `to_address` is not its `from_address`: such a bridge pays another address. Its approve step too |
 | `trading`, `payments` and `identity`, all three | `safe.propose`: the call inside a proposal can be a trade, a transfer or a registration |
 | `automation` | nothing to run yet |
 

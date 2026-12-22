@@ -403,6 +403,8 @@ export function createKit(opts: KitOptions): Kit {
     async prepare(id: string, input: unknown, prepareOpts?: PrepareOptions): Promise<PreparedRequest> {
       const a = lookup(id);
       if (!isPrepareAction(a)) throw new Error(`action "${id}" has no prepare step; use read`);
+      const holdTerms = (terms: unknown) => { const r = gate?.termsRefusal(id, terms); if (r) throw r; };
+      holdTerms(input); // before any request, and before a replay
       const request_id = requestIdOf(prepareOpts);
       let request: BoundIntent["request"];
       let digestUnder: (policy_network: string) => string = () => "";
@@ -427,6 +429,7 @@ export function createKit(opts: KitOptions): Kit {
         }
         throw e;
       }
+      holdTerms(built?.params); // what was built, with its defaults filled in
       // The kit's own copy: what is simulated, judged, bound and stored is one payload, whatever the action does to its object.
       let unsigned: UnsignedPayload | undefined;
       let unknownKind: string | null;
@@ -614,7 +617,7 @@ export function createKit(opts: KitOptions): Kit {
           }
           throw new Error(`intent ${id} expired at ${record.intent.expires_at}; prepare a new intent${b.request ? " under a new request_id" : ""}`);
         }
-        const outside = gate?.executeRefusal(record.intent.action); // the action the HMAC binds
+        const outside = gate?.executeRefusal(record.intent.action, b.params); // both are bound by the HMAC
         if (outside) throw outside;
         const signer = assertExecutable(record, b);
         const now = judge(b.unsigned, b.facts, b.simulation, null, await usdSpentToday(), b.ttl_s);

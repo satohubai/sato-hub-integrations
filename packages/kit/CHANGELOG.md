@@ -8,7 +8,8 @@
   of any other module at `read`, `prepare`, `describe` and `execute`, also for an intent prepared earlier
   with more modules, with `ModuleNotEnabledError` (code `module_not_enabled`). `safe.propose` needs
   `trading`, `payments` and `identity` together, because the call inside a proposal can be any of them.
-  With no list nothing changes.
+  `bridge.prepare` needs `trading`, and `payments` as well when its `to_address` is not its `from_address`,
+  because that bridge pays another address. With no list nothing changes.
   - `SATO_MODULES` is the setting that holds every command. `--modules` holds only the command it is given
     to and can only name fewer: with `SATO_MODULES` unset, `execute` without it runs any prepared intent.
   - An action of your own states its `module`; once a list is chosen, one that states none is refused, and

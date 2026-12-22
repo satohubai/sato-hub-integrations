@@ -22,6 +22,7 @@ export const PASSIVE_EFFECTS: readonly OdaEffect[] = ["read", "quote", "simulate
 /**
  * Built-in action id -> the modules it needs, in the order of coreActions().
  * Nearly every action needs one. One that names several needs ALL of them on.
+ * What one call may need on top of this is in alsoNeeds, below.
  */
 export const ACTION_MODULES: Readonly<Record<string, readonly KitModule[]>> = frozenTable({
   "chain.read": ["research"],
@@ -55,6 +56,19 @@ function frozenTable(table: Record<string, KitModule[]>): Readonly<Record<string
 /** The modules a built-in action needs, all of them, or null for an id the kit does not ship. */
 export function builtInModules(id: string): readonly KitModule[] | null {
   return Object.hasOwn(ACTION_MODULES, id) ? ACTION_MODULES[id]! : null;
+}
+
+/**
+ * What one call needs on top of the table, by its terms: the input asked for, or
+ * the params an intent holds. A bridge to an address other than the sender's pays
+ * that address. With no `to_address` it goes to the sender. `bridge.prepare` does
+ * not build without a sender, so terms that lack one get its own input error.
+ */
+function alsoNeeds(id: string, terms: unknown): { module: KitModule; why: string } | null {
+  if (id !== "bridge.prepare" || typeof terms !== "object" || terms === null) return null;
+  const { from_address: from, to_address: to } = terms as { from_address?: unknown; to_address?: unknown };
+  if (typeof from !== "string" || typeof to !== "string" || from.toLowerCase() === to.toLowerCase()) return null;
+  return { module: "payments", why: "this bridge pays another address (its to_address is not its from_address)" };
 }
 
 /** Built-in actions in the order of the table; one the table does not have goes last, never missing. */
@@ -125,8 +139,10 @@ export type ModuleGate = {
   modulesOf(id: string): readonly KitModule[] | null;
   /** Why the action with this id may not be found, described, read or prepared; null when it may, or when nothing is known by that id. */
   refusal(id: string): ModuleNotEnabledError | null;
-  /** The same for running an intent that names this action. An action nothing is known about is refused. */
-  executeRefusal(id: string): ModuleNotEnabledError | null;
+  /** Why this one call may not be prepared though its action may: its terms need one more module. */
+  termsRefusal(id: string, terms: unknown): ModuleNotEnabledError | null;
+  /** Both, for running an intent that names this action and holds these params. An action nothing is known about is refused. */
+  executeRefusal(id: string, params: unknown): ModuleNotEnabledError | null;
   /** The same for what a caller typed: an action id or a tool name. */
   refusalForName(name: string): ModuleNotEnabledError | null;
   allows(a: AnyAction): boolean;
@@ -171,12 +187,19 @@ export function moduleGate(modules: readonly KitModule[], actions: readonly AnyA
     return new ModuleNotEnabledError(`"${id}" needs ${what} (${enabled(modules)}). ${HOW}`, id, missing.length === 1 ? missing[0]! : null);
   }
 
+  function termsRefusal(id: string, terms: unknown): ModuleNotEnabledError | null {
+    const more = alsoNeeds(id, terms);
+    if (more === null || modules.includes(more.module)) return null;
+    return new ModuleNotEnabledError(`"${id}" needs the ${more.module} module too here, because ${more.why}, and ${more.module} is not on (${enabled(modules)}). ${HOW}`, id, more.module);
+  }
+
   return {
     modules,
     modulesOf,
     refusal,
-    executeRefusal(id) {
-      const r = refusal(id);
+    termsRefusal,
+    executeRefusal(id, params) {
+      const r = refusal(id) ?? termsRefusal(id, params);
       if (r) return r;
       const needs = modulesOf(id);
       if (needs !== null && !needs.includes("research")) return null;
