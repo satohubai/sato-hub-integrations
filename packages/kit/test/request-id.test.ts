@@ -1,69 +1,19 @@
 // Slice 4: a durable request id. The same request_id with the same terms gives back the stored
 // state, at whatever stage it reached, and never sends again; changed terms are a conflict.
-//
-// `prepare` is called through an untyped helper on purpose: this file compiles against a kit
-// without request ids too, so it fails there on behaviour and not on types.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdir, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { createKit } from "../src/kit.js";
 import type { SatoPolicy } from "../src/spec/index.js";
-import type { IntentStore, Kit, PrepareAction, Signer } from "../src/types.js";
+import type { IntentStore } from "../src/types.js";
 import { SignerNotSentError } from "../src/signers/shared.js";
-import { SECRET, T0, descriptor, okSim, rpc, tx } from "./kit-fixtures.js";
+import { T0 } from "./kit-fixtures.js";
+import { MAINNET, OTHER, PAY, RID, each, payKit, plain, prep, requestFiles } from "./request-fixtures.js";
+import type { Built } from "./request-fixtures.js";
 import { STORE_KINDS, TTL_MS, TX_HASH, capped, inTemp, stubSigner, thrown } from "./spend-fixtures.js";
 import type { Stores } from "./spend-fixtures.js";
-
-const PAYEE = "0x000000000000000000000000000000000000dEaD";
-const OTHER = "0x000000000000000000000000000000000000bEEF";
-const PAY = { amount: "60", to: PAYEE, asset: "USDC", chain: "base-sepolia" };
-const RID = "019b4c1e-7d2a-7c3e-9a51-5f0c8f6b2d10";
-
-type Built = { count: number; fail?: boolean; hold?: () => Promise<void> };
-function payAction(id: string, built: Built): PrepareAction<typeof PAY> {
-  return {
-    descriptor: descriptor(id, ["sign", "broadcast"], "Pay"),
-    async build(input) {
-      built.count += 1;
-      if (built.fail) throw new Error("rpc down");
-      const usd = Number(input.amount);
-      if (built.hold) await built.hold();
-      return {
-        params: { ...input },
-        unsigned: { ...tx, ...(input.chain === "base" ? { chain: "base", chain_id: 8453 } : {}), to: input.to as `0x${string}`, value: input.amount },
-        facts: { action: id, chain: "base-sepolia", network: "fork", usd_value: usd, usd_spent_today: 0 },
-        summary: `Pay ${input.amount}`, fee_disclosure: null,
-      };
-    },
-  };
-}
-
-type Opts = { signer?: Signer; clock?: () => number; built?: Built; policy?: SatoPolicy; secret?: Uint8Array };
-function payKit(stores: Stores, o: Opts = {}): Kit {
-  const built = o.built ?? { count: 0 };
-  return createKit({
-    policy: o.policy ?? capped, rpc, secret: o.secret ?? SECRET, clock: o.clock ?? (() => T0), signer: o.signer ?? stubSigner([]),
-    actions: [payAction("test.pay", built), payAction("test.refund", built)], simulate: async () => okSim, ...stores,
-    fetch: (async () => { throw new Error("no network in tests"); }) as typeof fetch,
-  });
-}
-
-type Req = { request_id: string; replayed: boolean; state: string; durable: boolean; receipt: { status: string; tx_hash: string | null } | null };
-type Res = { intent_id: string; policy: { ok: boolean }; request?: Req };
-const prep = (kit: Kit, input: unknown, opts: unknown = { request_id: RID }, action = "test.pay"): Promise<Res> =>
-  (kit.prepare as (...a: unknown[]) => Promise<Res>)(action, input, opts);
-
-/** prepare as a caller without a request id calls it: two arguments. */
-const plain = (kit: Kit, input: unknown): Promise<Res> => kit.prepare("test.pay", input);
-
-const REQUEST_STORES = ["file store", "memory store"] as const;
-const each = (name: string, fn: (stores: Stores, dir: string) => Promise<void>) => {
-  for (const kind of REQUEST_STORES) test(`${name} (${kind})`, () => inTemp((dir) => fn(STORE_KINDS[kind]!(dir), dir)));
-};
-const requestFiles = async (dir: string) => (await readdir(join(dir, "intents", "requests"))).map((f) => join(dir, "intents", "requests", f));
 
 // ── same id, same terms ──────────────────────────────────────────────────────
 
@@ -312,8 +262,6 @@ for (const [name, c] of Object.entries(CHANGES)) {
     assert.deepEqual([built.count, sent.length, (await stores.receipts.read()).length], [1, 0, before]);
   });
 }
-
-const MAINNET = { ...capped, network: "mainnet" } as SatoPolicy;
 
 each("the policy moved from fork to mainnet: a request never sent is a conflict that asks for a new request_id", async (stores) => {
   let now = T0;
