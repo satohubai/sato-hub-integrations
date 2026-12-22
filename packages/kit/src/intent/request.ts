@@ -11,28 +11,40 @@
 // of the same terms (a default written out, "1.0" for "1") is a conflict, never
 // a match; only object key order and the letter case of a 0x address are ignored.
 import { isIntentId } from "../spec/index.js";
-import type { PrepareOptions, RequestRecord } from "../types.js";
+import type { PrepareOptions, RequestRecord, RequestStatus } from "../types.js";
 import { paramsDigest } from "./hmac.js";
 
 const REQUEST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const EVM_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
 const DIGEST_RE = /^sha256:[0-9a-f]{64}$/;
 
+/** How every error ends that cannot rule out an earlier send. */
+export const CHECK_FIRST = "This call signed nothing: check the receipts and the chain before using another request_id";
+
 /**
  * Thrown by prepare when a request_id was already used for different terms (or
- * another action or policy network). Nothing was built, stored or signed.
- * `intent_id` is the intent the request_id belongs to.
+ * another action), or under another policy network. Nothing was built or
+ * signed. `intent_id` is the intent the request_id belongs to, and `state` is
+ * where that one stands. `networks` is set only when the policy's network is
+ * all that changed: that intent was not sent, and is retired by then, so a new
+ * request_id cannot pay twice.
  */
 export class IdempotencyConflictError extends Error {
   readonly code = "idempotency_conflict" as const;
   readonly request_id: string;
   readonly intent_id: string;
-  constructor(request_id: string, intent_id: string, why = "has different terms") {
+  readonly state: RequestStatus;
+  constructor(request_id: string, intent_id: string, state: RequestStatus, networks?: { was: string; is: string }) {
     super(
-      `idempotency_conflict: request_id ${request_id} already belongs to intent ${intent_id}, which ${why}. ` +
-        "This call signed nothing. Use a new request_id for a new request",
+      `idempotency_conflict: request_id ${request_id} already belongs to intent ${intent_id}, ` +
+        (networks
+          ? `which was made under the policy network ${networks.was}; it is ${networks.is} now. This kit did not send that intent and no longer can ` +
+            `(state "${state}"). This call signed nothing. Unless you sent that intent some other way, use a new request_id to ask again under ${networks.is}`
+          : `which has different terms (state "${state}"). This call signed nothing. If this is a retry of the same payment, do not use a new id: ` +
+            "ask again with the terms of the first call. A different payment needs a request_id of its own"),
     );
     this.name = "IdempotencyConflictError";
+    this.state = state;
     this.request_id = request_id;
     this.intent_id = intent_id;
   }
@@ -57,7 +69,12 @@ export function requestIdOf(opts: PrepareOptions | undefined): string | null {
   return id;
 }
 
-/** A copy of plain JSON data with 0x addresses in lower case. Throws on anything JSON would change or drop. */
+/**
+ * A copy of plain JSON data with 0x addresses in lower case. undefined passes:
+ * canonicalJson then leaves the property out, or writes null in an array.
+ * Everything else that JSON cannot carry (a Date, a Map, a bigint, NaN, a
+ * function) throws.
+ */
 function normalized(v: unknown, path: string): unknown {
   if (typeof v === "string") return EVM_ADDRESS_RE.test(v) ? v.toLowerCase() : v;
   if (v === null || v === undefined || typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v))) return v;
@@ -86,8 +103,7 @@ export function checkedRequest(request_id: string, rec: RequestRecord | null | u
   if (rec === null || rec === undefined) return null;
   if (typeof rec !== "object" || rec.request_id !== request_id || !isIntentId(rec.intent_id) || typeof rec.terms_digest !== "string" || !DIGEST_RE.test(rec.terms_digest)) {
     throw new Error(
-      `the stored record of request_id ${request_id} is damaged, so an earlier send cannot be ruled out. Nothing was signed: ` +
-        "check the receipts and the chain before using another request_id",
+      `the stored record of request_id ${request_id} is damaged, so an earlier send cannot be ruled out. ${CHECK_FIRST}`,
     );
   }
   return rec;

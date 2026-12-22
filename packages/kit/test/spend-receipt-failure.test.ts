@@ -110,10 +110,10 @@ test("finding 2: the shared lock says only that it is held; the reserve step add
     const { intent_id } = await kit.prepare("test.spend_evm_tx", { n: 1 });
     await holdLock(lock);
     const bare = await thrown(withFileLock(lock, async () => "ran", { waitMs: 20 }));
-    assert.doesNotMatch(bare.message, /nothing was signed/i);
+    assert.doesNotMatch(bare.message, /signed/i);
     assert.ok(bare.message.includes(lock));
     const e = await thrown(kit.execute({ intent_id }));
-    assert.match(e.message, /nothing was signed/i);
+    assert.match(e.message, /this call signed nothing/i);
     assert.ok(e.message.includes(lock));
     assert.deepEqual(log, []);
   });

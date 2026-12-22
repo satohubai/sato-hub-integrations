@@ -216,8 +216,11 @@ test("an intent whose prepare stopped before the claim never runs, and the reque
   assert.equal(sent.length, 1);
 });
 
-test("an execute that takes the intent while its state is read is not reported as prepared", async () => {
-  const base = STORE_KINDS["memory store"]!("");
+test("without withLock(), an execute that takes the intent while its state is read is not reported as prepared", async () => {
+  const kind = STORE_KINDS["memory store"]!("");
+  const { withLock: _none, ...intents } = kind.intents; // with it, that execute waits
+  void _none;
+  const base = { ...kind, intents };
   let during: (() => Promise<unknown>) | null = null;
   const receipts = { ...base.receipts, read: async () => { const log = await base.receipts.read(); const d = during; during = null; await d?.(); return log; } };
   const reader = payKit({ ...base, receipts });
@@ -251,7 +254,8 @@ const CHANGES: Record<string, { input?: Partial<typeof PAY>; action?: string; po
   action: { action: "test.refund" },
 };
 for (const [name, c] of Object.entries(CHANGES)) {
-  each(`changed ${name}: idempotency_conflict, nothing built, stored or signed`, async (stores) => {
+  const retired = c.policy ? 1 : 0; // the policy network moved: the old intent is retired, with a receipt
+  each(`changed ${name}: idempotency_conflict, nothing built, prepared or signed`, async (stores) => {
     const built: Built = { count: 0 };
     const sent: string[] = [];
     const a = await prep(payKit(stores, { built, signer: stubSigner(sent) }), PAY);
@@ -259,22 +263,28 @@ for (const [name, c] of Object.entries(CHANGES)) {
     const kit = payKit(stores, { built, signer: stubSigner(sent), policy: c.policy });
     const e = await thrown<{ code: string; request_id: string; intent_id: string }>(prep(kit, { ...PAY, ...c.input }, { request_id: RID }, c.action));
     assert.deepEqual([e.code, e.request_id, e.intent_id], ["idempotency_conflict", RID, a.intent_id]);
-    assert.deepEqual([built.count, sent.length, (await stores.receipts.read()).length], [1, 0, before]);
+    assert.deepEqual([built.count, sent.length, (await stores.receipts.read()).length], [1, 0, before + retired]);
   });
 }
 
 each("the policy moved from fork to mainnet: a request never sent is a conflict that asks for a new request_id", async (stores) => {
   let now = T0;
   const clock = () => now;
-  const a = await prep(payKit(stores, { clock }), PAY);
-  const moved = payKit(stores, { policy: MAINNET, clock });
-  for (const when of ["unused", "expired"]) {
-    const e = await thrown<{ code: string; intent_id: string }>(prep(moved, PAY));
-    assert.deepEqual([e.code, e.intent_id], ["idempotency_conflict", a.intent_id], when);
-    assert.match(e.message, /fork.*mainnet.*new request_id/, when);
-    assert.doesNotMatch(e.message, /prepare (it )?again|prepare a new intent/, when);
-    now = T0 + TTL_MS;
+  const sent: string[] = [];
+  const signer = stubSigner(sent);
+  const fork = payKit(stores, { clock, signer });
+  const moved = payKit(stores, { policy: MAINNET, clock, signer });
+  for (const [rid, wait, state] of [["unused", 0, "not_sent"], ["expired", TTL_MS, "expired"]] as const) {
+    const a = await prep(fork, PAY, { request_id: rid });
+    now += wait;
+    const e = await thrown<{ code: string; intent_id: string; state: string }>(prep(moved, PAY, { request_id: rid }));
+    assert.deepEqual([e.code, e.intent_id, e.state], ["idempotency_conflict", a.intent_id, state]);
+    assert.match(e.message, /fork.*mainnet.*new request_id/);
+    assert.doesNotMatch(e.message, /prepare (it )?again|prepare a new intent/);
+    now = T0;
+    for (const kit of [moved, fork]) await assert.rejects(kit.execute({ intent_id: a.intent_id }), /already used|expired/);
   }
+  assert.equal(sent.length, 0);
   const b = await prep(moved, PAY, { request_id: "after-the-move" });
   assert.deepEqual([b.request?.state, b.request?.replayed], ["prepared", false]);
 });
@@ -308,6 +318,7 @@ test("a mainnet payment refused at execute under fork, after the move to mainnet
   const e = await thrown<{ code: string }>(prep(main, pay));
   assert.equal(e.code, "idempotency_conflict");
   assert.match(e.message, /fork.*mainnet.*new request_id/);
+  for (const kit of [main, fork]) await assert.rejects(kit.execute({ intent_id: old.intent_id }), /already used/); // retired
   const next = await prep(main, pay, { request_id: "second" });
   assert.equal((next as unknown as { policy_network: string }).policy_network, "mainnet");
   await main.execute({ intent_id: next.intent_id });

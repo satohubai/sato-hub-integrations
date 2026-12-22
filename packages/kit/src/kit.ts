@@ -67,7 +67,7 @@ import { SentNotRecordedError, UncertainSendError, publicMessage, storeMessage }
 import type { SendReference } from "./send-errors.js";
 import { computeIntentId, newNonce, paramsDigest, randomIntentSecret, verifyIntentId } from "./intent/hmac.js";
 import { memoryIntentStore } from "./intent/store.js";
-import { IdempotencyConflictError, checkedRequest, requestIdOf, termsDigest } from "./intent/request.js";
+import { CHECK_FIRST, IdempotencyConflictError, checkedRequest, requestIdOf, termsDigest } from "./intent/request.js";
 import { serialQueue } from "./intent/lock.js";
 import { memoryReceiptLog } from "./receipts/log.js";
 import { KIT_USER_AGENT } from "./version.js";
@@ -171,7 +171,7 @@ export function createKit(opts: KitOptions): Kit {
       return await (store.withLock ? store.withLock(run) : ownQueue(run));
     } catch (e) {
       if (own) throw (own as { error: unknown }).error;
-      throw new Error(`could not take the spend lock (${storeMessage(e)}). Nothing was signed.`, { cause: e });
+      throw new Error(`could not take the spend lock (${storeMessage(e)}). This call signed nothing.`, { cause: e });
     }
   }
 
@@ -231,7 +231,9 @@ export function createKit(opts: KitOptions): Kit {
    * uncertain. An intent THIS kit has at the signer counts on every day until
    * it comes back. One consumed by another process, or by one that stopped, is
    * known only from the store, and counts from its `prepared` day to its expiry
-   * day. An `expired` receipt does not release it.
+   * day. An `expired` receipt does not release it, unless the intent has a
+   * request_id: that receipt is then written only by the one that consumed the
+   * intent to retire it unsent (see retire).
    *
    * The sidecar is read only when the stored record still matches the receipt's
    * params_digest, and only a finite USD value >= 0 is used; anything else makes
@@ -281,7 +283,9 @@ export function createKit(opts: KitOptions): Kit {
       }
       if (!counted) continue;
       const rec = await store.get(id);
-      if (!rec || paramsDigest(rec.params) !== counted.params_digest) return null;
+      if (!rec || rec.params === undefined || paramsDigest(rec.params) !== counted.params_digest) return null;
+      // An intent with a request_id that has an `expired` receipt was consumed by whoever wrote it, to retire it unsent.
+      if (!isSend(counted) && (rec.params as BoundIntent).request && rs.some((r) => r.status === "expired")) continue;
       const usd = boundUsd(rec);
       if (usd === null) return null;
       total += usd;
@@ -507,7 +511,11 @@ export function createKit(opts: KitOptions): Kit {
 
       const record = await store.get(id);
       if (!record) throw new Error(`unknown intent_id ${id}`);
-      const integrityError = () => unusableError(id, `intent ${id} failed its integrity check (HMAC mismatch)`);
+      // Read before the MAC is checked, so it only ever picks the more careful wording.
+      // A record too damaged to say counts as one made for a request_id.
+      const stored = record.params as Partial<BoundIntent> | null | undefined;
+      const forRequest = typeof stored !== "object" || stored === null || stored.request !== undefined;
+      const integrityError = () => unusableError(id, `intent ${id} failed its integrity check (HMAC mismatch)`, forRequest);
 
       // Re-verify the MAC over what is stored. The HMAC covers action,
       // params_digest, expires_at and nonce; params_digest covers the bound
@@ -518,6 +526,7 @@ export function createKit(opts: KitOptions): Kit {
         throw await unusableError(
           id,
           `intent ${id} was prepared by an older kit (0.1.x) that does not bind the facts execute re-checks against the current policy`,
+          forRequest,
         );
       }
       const b = bound as BoundIntent;
@@ -532,9 +541,10 @@ export function createKit(opts: KitOptions): Kit {
       // RESERVE, atomically. Everything that decides whether this intent may
       // still run happens in ONE section under the spend lock, in this order:
       //   1. already taken (at the signer, or consumed before): say so, write nothing;
-      //   2. expired: write the `expired` receipt;
-      //   3. what prepare refused, or this signer or store cannot do;
-      //   4. the CURRENT policy against the bound facts and the day's total
+      //   2. expired, or recorded as expired before: write the `expired` receipt if there is none;
+      //   3. made for a request_id whose record does not name it: refuse, write nothing;
+      //   4. what prepare refused, or this signer or store cannot do;
+      //   5. the CURRENT policy against the bound facts and the day's total
       //      (reserved and uncertain sends included), and against the network the
       //      payload itself is for, then consume the intent.
       // The consumed intent is the reservation: it counts until its outcome
@@ -545,15 +555,22 @@ export function createKit(opts: KitOptions): Kit {
         const alreadyUsed = () => new Error(`intent ${id} was already used; see its receipt`);
         const atSigner = inFlight.has(id); // before the read: it can come back during it
         const past = (await receipts.read()).filter((r) => r.intent_id === id);
-        if (atSigner || unrecorded.has(id) || past.some((r) => isSend(r)) || (store.consumed && (await store.consumed(id)))) throw alreadyUsed();
-        if (clock() >= expiresMs) {
-          if (!past.some((r) => r.status === "expired")) {
+        const expired = past.some((r) => r.status === "expired");
+        const retired = expired && b.request !== undefined; // consumed by the one that wrote that receipt (see retire)
+        if (atSigner || unrecorded.has(id) || past.some((r) => isSend(r)) || (!retired && store.consumed && (await store.consumed(id)))) throw alreadyUsed();
+        // Recorded as expired once is expired for good, also when the clock has moved back since.
+        if (expired || clock() >= expiresMs) {
+          if (!expired) {
             // A store without consumed() cannot say whether an execute took this intent and stopped, so ask it to
             // consume: null means it did. (An expired intent can never run, so consuming it here costs nothing.)
-            if (!store.consumed && !(await store.consume(id))) throw alreadyUsed();
-            await writeReceipt(record, "expired", null, "none");
+            if (b.request) {
+              if (!(await retire(record, "expired"))) throw alreadyUsed();
+            } else {
+              if (!store.consumed && !(await store.consume(id))) throw alreadyUsed();
+              await writeReceipt(record, "expired", null, "none");
+            }
           }
-          throw new Error(`intent ${id} expired at ${record.intent.expires_at}; prepare a new intent`);
+          throw new Error(`intent ${id} expired at ${record.intent.expires_at}; prepare a new intent${b.request ? " under a new request_id" : ""}`);
         }
         if (b.request) await assertRequestOwns(b.request, id);
         const signer = assertExecutable(record, b);
@@ -609,7 +626,8 @@ export function createKit(opts: KitOptions): Kit {
    * when none is recorded. It never decides anything: the intent is refused
    * either way.
    */
-  async function unusableError(id: string, why: string): Promise<Error> {
+  async function unusableError(id: string, why: string, forRequest: boolean): Promise<Error> {
+    if (forRequest) return doubtfulError(id, why); // "prepare a new intent" would need a new request_id
     const atSigner = inFlight.has(id); // before the read: it can come back during it
     let sent: Receipt | undefined;
     let used: boolean;
@@ -624,13 +642,14 @@ export function createKit(opts: KitOptions): Kit {
       );
     }
     if (!used) return new Error(`${why}. No earlier send of it is recorded and this call sent nothing; prepare a new intent`);
-    const ref = sent?.tx_hash ?? sent?.signature ?? sent?.safe_tx_hash; // a typed-data signature stays in the receipt
-    const known = sent ? `its receipt says ${sent.status}${ref ? ` (${ref})` : ""}` : "it has no receipt of a send, and may have been sent";
+    const known = sent ? `its receipt says ${sent.status}${refOf(sent)}` : "it has no receipt of a send, and may have been sent";
     return new Error(`${why}. It was already used: ${known}. Check that before preparing the same action again`);
   }
 
   /** The stored record is the one prepare wrote: its id is the HMAC of its action, bound object, expiry and nonce. */
   function macHolds(record: IntentRecord, id: string): boolean {
+    // A store can hand back a file that is JSON and no intent at all, such as {}.
+    if (typeof record.intent !== "object" || record.intent === null || record.params === undefined || typeof record.nonce !== "string") return false;
     const digest = paramsDigest(record.params);
     const macOk = verifyIntentId(secret, id, { action: record.intent.action, params_digest: digest, expires_at: record.intent.expires_at, nonce: record.nonce });
     return digest === record.params_digest && macOk && record.intent.intent_id === id;
@@ -661,7 +680,7 @@ export function createKit(opts: KitOptions): Kit {
     } catch (e) {
       throw new Error(
         `the stored record of request_id ${request_id} could not be read (${storeMessage(e)}), so an earlier send cannot be ruled out. ` +
-          "Nothing was signed: check the receipts and the chain before using another request_id",
+          CHECK_FIRST,
         { cause: e },
       );
     }
@@ -678,16 +697,20 @@ export function createKit(opts: KitOptions): Kit {
     if (rec?.intent_id === id && rec.terms_digest === request.terms_digest) return;
     const why = !rec ? "is missing" : rec.intent_id !== id ? `names intent ${rec.intent_id}` : "has other terms";
     throw new Error(
-      `intent ${id} was made for request_id ${request.id}, whose record ${why}. Nothing was signed: ` +
-        "check the receipts and the chain before preparing the same action again",
+      `intent ${id} was made for request_id ${request.id}, whose record ${why}, so an earlier send cannot be ruled out. ${CHECK_FIRST}`,
     );
   }
 
   /**
    * The answer to a request_id that already has an intent: that intent and
-   * where it stands, or IdempotencyConflictError when the terms differ. Builds,
-   * writes and sends nothing. The stored intent is verified first, and the
-   * terms compared are the ones under its HMAC, not the request record's copy.
+   * where it stands, or IdempotencyConflictError when the terms differ. Builds
+   * and sends nothing. The stored intent is verified first, and the terms
+   * compared are the ones under its HMAC, not the request record's copy.
+   *
+   * It runs under the spend lock, so no execute is between its own clock check
+   * and its consume while the state is read. The one thing it changes: an
+   * intent it reports as out of use (expired, or made under another policy
+   * network) is first taken out of use (see retire).
    *
    * The policy's network is one of the terms, and the owner can move it between
    * two calls. When only that moved, an intent that was sent, or may have been,
@@ -699,35 +722,80 @@ export function createKit(opts: KitOptions): Kit {
     digestUnder: (policy_network: string) => string,
   ): Promise<PreparedRequest> {
     const why = `request_id ${asked.id} was used before, and `;
-    const unusable = async (what: string) => {
-      const e = await unusableError(rec!.intent_id, `${why}${what}`);
-      e.message += " under a new request_id"; // the old one stays taken
-      return e;
-    };
-    if (!rec) throw new Error(`${why}its record is gone. Nothing was signed: check the receipts and the chain before using another request_id`);
+    if (!rec) throw new Error(`${why}its record is gone, so an earlier send cannot be ruled out. ${CHECK_FIRST}`);
     const id = rec.intent_id;
-    const record = await store.get(id);
-    if (!record) throw await unusable(`its intent ${id} is missing from the store`);
-    const bound = macHolds(record, id) ? (record.params as BoundIntent) : null;
-    if (!bound || bound.binding !== INTENT_BINDING_VERSION || !matchesBinding(record, bound)) {
-      throw await unusable(`its intent ${id} failed its integrity check (an edited file, or another intent secret)`);
+    let record: IntentRecord | null;
+    try {
+      record = await store.get(id);
+    } catch (e) {
+      throw await doubtfulError(id, `${why}its intent ${id} could not be read (${storeMessage(e)})`, e);
+    }
+    if (!record) throw await doubtfulError(id, `${why}its intent ${id} is missing from the store`);
+    const intact = record;
+    const bound = macHolds(intact, id) ? (intact.params as BoundIntent) : null;
+    if (!bound || bound.binding !== INTENT_BINDING_VERSION || !matchesBinding(intact, bound)) {
+      throw await doubtfulError(id, `${why}its intent ${id} failed its integrity check (an edited file, or another intent secret)`);
     }
     if (bound.request?.id !== asked.id || bound.request.terms_digest !== rec.terms_digest) {
-      throw await unusable(`its record does not match intent ${id}`);
+      throw await doubtfulError(id, `${why}its record does not match intent ${id}`);
     }
     const made = bound.request;
-    if (made.terms_digest !== digestUnder(made.policy_network)) throw new IdempotencyConflictError(asked.id, id);
-    const now = await standing(record, bound);
-    if (made.policy_network !== asked.policy_network && !(now.state === "executed" || now.state === "uncertain" || now.state === "in_flight")) {
-      throw new IdempotencyConflictError(asked.id, id, `was made under the policy network ${made.policy_network}; it is ${asked.policy_network} now`);
-    }
-    return { ...record.intent, request: { request_id: asked.id, replayed: true, ...now, durable: store.durable !== false } };
+    return spendLock(async () => {
+      let now = await standing(intact, bound);
+      if (made.terms_digest !== digestUnder(made.policy_network)) throw new IdempotencyConflictError(asked.id, id, now.state);
+      if (made.policy_network !== asked.policy_network) {
+        // Only `prepared` can still be sent. Taken by something else meanwhile: that is its state.
+        if (now.state === "prepared") {
+          now = (await retire(intact, "refused")) ? { state: "not_sent", receipt: null } : await standing(intact, bound);
+          if (now.state === "prepared") now = { state: "uncertain", receipt: null }; // it would not be taken, and nothing says why
+        }
+        if (now.state === "refused" || now.state === "expired" || now.state === "not_sent") {
+          throw new IdempotencyConflictError(asked.id, id, now.state, { was: made.policy_network, is: asked.policy_network });
+        }
+      }
+      return { ...intact.intent, request: { request_id: asked.id, replayed: true, ...now, durable: store.durable !== false } };
+    });
   }
 
   /**
-   * Where a verified intent stands. Whether an execute took it is read BEFORE
-   * the receipts: one that did and has no outcome receipt is then still out, not
-   * just settled. One that takes it during the read is caught after, and read again.
+   * The error for a request_id whose intent this kit cannot read or verify.
+   * Another process, another secret or a restored file may still send it, so
+   * this never says that nothing was sent and never offers a new request_id.
+   */
+  async function doubtfulError(id: string, why: string, cause?: unknown): Promise<Error> {
+    let known = "";
+    try {
+      const sent = (await receipts.read()).filter((r) => r.intent_id === id && isSend(r)).pop();
+      if (sent) known = ` Its receipt says ${sent.status}${refOf(sent)}.`;
+    } catch (e) {
+      known = ` The receipts could not be read (${storeMessage(e)}).`;
+    }
+    return new Error(`${why}, so an earlier send cannot be ruled out.${known} ${CHECK_FIRST}`, { cause });
+  }
+
+  /**
+   * Takes an unsent intent of a request_id out of use for good, then records
+   * why. consume() is atomic on every store, one without withLock too: from
+   * here on no execute and no proposeIntent gets the intent. So for an intent
+   * with a request_id an `expired` receipt always means "retired, never sent".
+   * null = something else took it first. A stop between the two steps leaves it
+   * consumed without a receipt, which reads `uncertain`.
+   */
+  async function retire(record: IntentRecord, status: "expired" | "refused"): Promise<Receipt | null> {
+    const id = record.intent.intent_id;
+    if (!(await store.consume(id))) return null;
+    try {
+      return await writeReceipt(record, status, null, "none");
+    } catch (e) {
+      throw await doubtfulError(id, `intent ${id} was taken out of use, but its receipt could not be written (${storeMessage(e)})`, e);
+    }
+  }
+
+  /**
+   * Where a verified intent stands; call it under the spend lock. Whether an
+   * execute took it is read BEFORE the receipts: one that did and has no outcome
+   * receipt is then still out, not just settled. On a store without withLock one
+   * can take it during the read: that is caught after, and read again.
    */
   async function standing(record: IntentRecord, bound: BoundIntent): Promise<Pick<RequestState, "state" | "receipt">> {
     const id = record.intent.intent_id;
@@ -743,10 +811,14 @@ export function createKit(opts: KitOptions): Kit {
     if (!bound.verdict.ok) return { state: "refused", receipt: refused };
     if (refused) return { state: "not_sent", receipt: refused };
     if (unrecorded.has(id)) return { state: "uncertain", receipt: null };
+    const expired = last("expired");
+    if (expired) return { state: "expired", receipt: expired }; // written only by the one that took it (retire)
     if (taken) return { state: atSigner ? "in_flight" : "uncertain", receipt: null };
     if (inFlight.has(id) || (await store.consumed!(id))) return standing(record, bound); // once: a consumed intent stays consumed
-    const expired = last("expired");
-    if (expired || clock() >= Date.parse(record.intent.expires_at)) return { state: "expired", receipt: expired };
+    if (clock() >= Date.parse(record.intent.expires_at)) {
+      const receipt = await retire(record, "expired");
+      return receipt ? { state: "expired", receipt } : { state: "uncertain", receipt: null };
+    }
     return { state: "prepared", receipt: last("prepared") };
   }
 
@@ -911,6 +983,12 @@ function bindableFacts(facts: PrepareBuild["facts"]): BoundFacts {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(rest)) out[k] = typeof v === "number" && !Number.isFinite(v) ? null : v;
   return out as BoundFacts;
+}
+
+/** " (hash or signature)" of a receipt, or "". A typed-data signature stays in the receipt. */
+function refOf(r: Receipt): string {
+  const ref = r.tx_hash ?? r.signature ?? r.safe_tx_hash;
+  return ref ? ` (${ref})` : "";
 }
 
 /** A receipt that says the payload reached the signer: `executed`, or `failed` (uncertain, counted). */

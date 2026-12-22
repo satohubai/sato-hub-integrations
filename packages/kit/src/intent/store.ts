@@ -66,13 +66,23 @@ function assertId(id: string): void {
   if (!isIntentId(id)) throw new Error("not an intent id");
 }
 
+/** An intent record, or null only when the file does not exist. One that is not a JSON object throws; the kit checks the rest. */
 async function readJson(path: string): Promise<IntentRecord | null> {
+  let text: string;
   try {
-    return JSON.parse(await readFile(path, "utf8")) as IntentRecord;
+    text = await readFile(path, "utf8");
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw e;
   }
+  let rec: unknown;
+  try {
+    rec = JSON.parse(text);
+  } catch {
+    rec = null;
+  }
+  if (typeof rec !== "object" || rec === null) throw new Error(`the intent record ${path} is damaged`);
+  return rec as IntentRecord;
 }
 
 /** A request record, or null only when the file does not exist. Empty, half-written or unreadable throws. */
