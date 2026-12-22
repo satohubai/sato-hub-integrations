@@ -56,6 +56,12 @@ Execute (only after approval; takes the intent id and nothing else):
 npx -y @satohub/kit@0.1 execute --intent si_... --json
 ```
 
+After an x402 payment, or when its answer was lost, look before you pay again (nothing is signed):
+
+```bash
+npx -y @satohub/kit@0.1 payment --intent si_... --json
+```
+
 Check the setup:
 
 ```bash

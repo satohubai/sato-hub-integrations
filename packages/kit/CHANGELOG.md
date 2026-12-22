@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- **`execute` pays an x402 intent (new; it moves money).** Before, it refused to. It pays the `exact` scheme with
+  EIP-3009 `transferWithAuthorization` on the EVM chains `x402.prepare` knows, in x402 v1 and v2. Solana, Permit2
+  and other schemes are still refused, with a message that names what works.
+  - Just before signing it asks the seller for the terms again, and signs nothing if they changed. The
+    authorization ends when the seller's `maxTimeoutSeconds` is over, and after 300 seconds at the latest.
+  - One intent, or one `request_id`, gets one authorization, written to the intent store before the signer is
+    asked. A lost answer, a crash, a second process or a repeated call never makes a second one.
+  - The result has `payment`, with four separate facts: `signed`, `sent`, `settled` and `delivered`. Each is
+    `yes`, `no` or `unknown`. The seller's settlement header is shown as `seller_claim`; only a chain read makes
+    `settled` say `yes`.
+  - When it is not known whether the payment went through, `execute` throws `UncertainSendError` (with `payment`)
+    and the USD stays counted. It is freed only when the chain shows that the authorization is unused at a
+    finalized block later than its end.
+  - New: `kit.payment(intent_id, { ask_again })`, `sato-kit payment --intent <id> [--ask-again if-settled|always]`,
+    and `intent_id` and `ask_again` on the `status` tool. They say where a payment stands and can ask the seller
+    for the resource again with the same authorization. They never sign.
+  - `prepare` takes a `request_id` for an x402 payment.
+  - The signed authorization is kept in `.sato/intents/x402/` with mode 0600. Whoever has it can settle that one
+    payment until it ends. A custom store needs the new optional `claimPayment`, `addPayment` and `getPayment`,
+    plus `consumed`; without them `execute` refuses an x402 payment.
+  - An agent that could prepare x402 payments with an earlier version can now also pay them. To keep it from
+    that, leave `payments` out of `SATO_MODULES`. See "Paying an x402 resource" in the README.
 - **Stop a project's kit with one command (additive).** `sato-kit stop` writes `.sato/stop.json`. Every process
   that uses that folder with this version then refuses to prepare and execute, also an intent prepared and
   approved before, with `KitStoppedError` (code `kit_stopped`). The kit reads the file again as the last step
@@ -316,8 +338,6 @@
     unless the signer is `testOnly`, and then `request.durable` is false. A custom store needs the new
     optional `getRequest` and `claimRequest`, plus `consumed`; without them a `request_id` is refused.
     With a durable store, `createKit` must be given a `secret`, or a `request_id` is refused.
-  - `prepare` refuses a `request_id` for an x402 payment: `execute` never sends one, so the kit could
-    not say whether it was made.
   - `fileIntentStore` keeps the records in `<dir>/requests/`. It uses hard links to write them, so a
     filesystem without those refuses a `request_id`.
   - `proposeIntent` refuses an intent whose `request.state` is not `prepared` (`refused_intent`), and

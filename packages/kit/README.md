@@ -66,9 +66,9 @@ if you use its subpath.
     `solana` or `solana-devnet` label, so point `solanaRpc` for `solana-devnet` at devnet.
   - Network fields inside a typed message, for example a chain name in the message body, are not read.
     Of what a typed-data signature covers, only the signed domain is.
-- **x402 execution scope.** `x402.prepare` reads what an x402 resource asks to be paid and returns a
-  priced, policy-checked intent. `execute` does not send x402 payments: it sends EVM transactions,
-  EIP-712 typed data (Safe proposals) and Solana transactions only. Pay through your x402 client.
+- **x402 execution scope.** `execute` pays the `exact` scheme on EVM chains, with a token that has
+  EIP-3009 `transferWithAuthorization` (USDC does). It refuses an x402 payment on Solana, with Permit2, or
+  of another scheme, though `x402.prepare` can prepare one on Solana. See "Paying an x402 resource".
 - **AgentKit's own analytics call.** AgentKit's `@CreateAction` decorator posts an invocation event
   to `cca-lite.coinbase.com` on every invoke. Actions consumed through `fromAgentKitProvider` still
   make that call; the kit neither blocks nor adds to it.
@@ -236,6 +236,7 @@ the reason, so a rule the provider cannot express is never silently dropped.
 sato-kit read <action> --input '<json>'      run a read-only action
 sato-kit prepare <action> --input '<json>'   build an intent; nothing is signed
 sato-kit execute --intent <intent_id>        hand one prepared intent to the signer
+sato-kit payment --intent <intent_id>        where an x402 payment stands; signs nothing
 sato-kit mcp [--mode research|trade] [--toolsets default|all]  local MCP server over stdio
 sato-kit doctor                              check config, Sato Status and template drift
 sato-kit stop | resume                       stop this folder's kit; only its owner should resume it
@@ -496,8 +497,10 @@ if (p.request?.state === "prepared") await kit.execute({ intent_id: p.intent_id 
 - **It follows `execute` only.** If you submitted the intent another way (another wallet, or a
   proposal made without `intents`), the kit cannot know: do not retry on `prepared` or `expired`.
   `proposeIntent` needs the kit's store for such an intent (see "Sato OS hand-off"), and the request
-  then reads `uncertain`. `prepare` refuses an id for an x402 payment, because `execute` never sends
-  one.
+  then reads `uncertain`.
+- **An x402 payment says more.** `request.payment` has its four facts (see "Paying an x402 resource"). Its
+  state is `executed` once the resource came or the chain shows it settled, and `not_sent` once the chain
+  shows that the authorization ran out unused.
 - **Other terms under the same id throw** `IdempotencyConflictError` (`code: "idempotency_conflict"`).
   The terms are the action, the policy's `network` and `input`, compared as given. The error has the
   earlier intent's `state`. If you are retrying the same payment, ask again with the first call's
@@ -523,6 +526,84 @@ if (p.request?.state === "prepared") await kit.execute({ intent_id: p.intent_id 
 - **Never delete `.sato/intents/requests`.** A deleted record makes its id look new, and nothing can
   tell. A damaged one is an error.
 - **It covers one store on one machine,** like the daily total. A second machine does not know the id.
+
+### Paying an x402 resource
+
+```ts
+const p = await kit.prepare("x402.prepare", { url, max_amount_base_units: "10000" }, { request_id: order.id });
+if (p.request?.state === "prepared") {
+  const { payment } = await kit.execute({ intent_id: p.intent_id });
+  payment?.resource?.body; // what the seller sent back, unchecked
+}
+const now = await kit.payment(p.intent_id); // later, or after an error: where it stands
+```
+
+`execute` takes these steps, and stops at the first that fails:
+
+1. It asks the seller for its terms again. If the payee, asset, network, amount, scheme, resource, x402 version
+   or transfer method is not the intent's, nothing is signed.
+2. It makes one EIP-3009 authorization with its own nonce. It ends when the seller's `maxTimeoutSeconds` is
+   over, and after 300 seconds at the latest. For each chain's own USDC the kit knows the signing domain. For
+   any other token it asks the token contract, which needs an RPC.
+3. It writes the authorization to the intent store, reads the stop and the expiry, and calls the signer
+   (`signTypedData`). A signature that is not the paying account's own is not sent. So a contract account (a
+   smart wallet) cannot pay this way.
+4. It writes the signature down, reads the stop once more, and sends one request to the URL in the intent. A
+   redirect is not followed. It waits 30 seconds at most and reads 1 MB at most.
+5. It reads the chain, when the kit has an RPC for it.
+
+**Four facts, each on its own.** `payment` is on the result of `execute`, on `UncertainSendError`, and comes from
+`kit.payment(intent_id)`:
+
+| Field | `yes` | `no` |
+| --- | --- | --- |
+| `signed` | the payer's signature is on record | the signer was not asked |
+| `sent` | the seller answered a paid request | no paid request left the kit |
+| `settled` | the kit read on chain that this authorization was used | nothing was signed, or the chain shows that it ran out unused |
+| `delivered` | the seller answered with a 2xx and a body the kit read whole | it answered something else, or was not asked |
+
+Each can also be `unknown`, which never means `no`: a timeout, a 402, a 5xx and silence leave `settled`
+unknown. `seller_claim` is what the seller's settlement header says. It is the seller's word, and changes none
+of the four. `counted` says whether the USD is held in the daily total, and `next` says in words what can be
+done.
+
+`execute` returns an `executed` receipt when the resource came or the chain shows the payment settled. Anything
+else after the signer was asked throws `UncertainSendError`, and the USD stays counted.
+
+**A lost response is not a reason to pay again.** The kit never signs a second authorization for an intent, or
+for its `request_id`. `kit.payment(intent_id, { ask_again: "if_settled" })` asks the seller for the resource
+once more with the authorization that is already signed, but only when the chain shows that it settled. With
+`ask_again: true` it also asks when that is not known; the seller can then settle the payment, which can happen
+once. x402 does not say what a seller must do with a repeated payment, so a seller may refuse it. Asking again
+needs no new approval. The stop, the modules and the current policy hold it, without the daily total, in which
+the payment is counted already.
+
+The `status` tool (MCP, adapters) takes the `intent_id` too, and `ask_again: true`, which there always means
+`if_settled`. `sato-kit payment` takes `--ask-again if-settled` or `--ask-again always`.
+
+**When the USD is freed.** Only with proof: the token says that the authorization is unused at a finalized
+block whose own time is later than the authorization's end. This computer's clock does not count. Nothing
+looks on its own: call `kit.payment` or `status` with the `intent_id`, with an RPC set. Until then the USD
+stays counted on the days the kit counts any send that may have gone out.
+
+**What to know before you use it:**
+
+- **The signed authorization is on the disk,** in `.sato/intents/x402/` (mode 0600). Whoever has it can settle
+  that one payment until it ends, to that payee and for that amount. Treat the folder like the key file next to
+  it. The kit puts it in no receipt, result or error, and takes it out of a seller's answer when the answer
+  repeats it as it was sent or in hex. A seller that rewrites it in another form is not noticed.
+- **An approval must fit in the seller's window,** often 60 seconds. A yes that comes later signs nothing, and
+  the USD is released.
+- **`resource`, and every text in it, was written by the seller.** The kit does not check it or keep it: it is
+  only in the answer to the call that received it.
+- **`http://` URLs and addresses in your own network are not refused.** The kit has no rule for them, at
+  `prepare` or at `execute`. Over `http://` anyone on the way can read the authorization.
+- **`settled: "yes"` with no `settled_tx`** means that the token shows the authorization as used and no
+  transaction was checked. The paying account can also cancel an authorization, and that looks the same.
+- **Under a `fork` policy the chain is not read,** because a fork does not show what the seller did. A seller on
+  a test network can be paid there, with test tokens.
+- **The payment needs a store that keeps it** (`fileIntentStore`, `memoryIntentStore`, or your own with
+  `claimPayment`, `addPayment` and `getPayment`) and a fixed `secret`.
 
 ### Upgrading
 
