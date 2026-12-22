@@ -26,7 +26,7 @@ import { owsSigner } from "@satohub/kit/signers";
 const signer = owsSigner({ wallet: owsToViemAccount("agent-wallet", { chain: "eip155:84532" }), rpc });
 ```
 
-Enforcement lives in OWS (its pre-signing policy). The kit's `policy.json` is a pre-flight that explains refusals. It does not enforce.
+OWS checks its own pre-signing policy before it decrypts a key, for operations made with an OWS API key. The engine is part of the native core and the vault is on the same machine: the package's README calls the signing core "in-process", and nothing in it describes a separate process. So `owsSigner` lists the policy under `checks`, and not under `enforces`, which is for controls outside the agent's process. The kit's `policy.json` is a pre-flight that explains refusals. It does not enforce.
 
 ## Revisit when
 

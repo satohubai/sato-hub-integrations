@@ -7,7 +7,7 @@
  *   and the Ethereum, Base, Arbitrum and Optimism Sepolia testnets) unless
  *   constructed with `allowMainnet: true`. That option is NOT recommended: a raw
  *   key in process memory has no enforcement boundary. For real funds use a
- *   signer whose policy is enforced outside the agent process (OWS, CDP, Privy,
+ *   signer whose policy is enforced outside the agent process (CDP, Privy,
  *   Turnkey, Safe).
  * - Under the same rule it refuses typed data whose signature would not be bound
  *   to one of those chain ids. A domain with no chainId (a Safe below 1.3.0) is

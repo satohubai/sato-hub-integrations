@@ -7,10 +7,12 @@
  * e.g. `owsToViemAccount("agent-wallet")` from `@open-wallet-standard/adapters/viem`.
  * See OWS.md for the research behind this.
  *
- * Enforcement lives in OWS: its pre-signing policy engine gates API-key
- * operations before the key is decrypted, inside the OWS signing path. The
- * kit's policy is only a pre-flight that explains refusals. Attach a compiled
- * OWS policy document with `nativePolicy` so it travels with the signer.
+ * OWS has a policy engine of its own: it checks API-key operations before the
+ * key is decrypted. That engine is part of the same native core and the vault is
+ * on this machine, so all of it runs in the process that signs. It is a check
+ * here, not a control outside the agent's process, and the signer states it as
+ * one. Attach a compiled OWS policy document with `nativePolicy` so it travels
+ * with the signer.
  */
 import { createWalletClient, custom, defineChain } from "viem";
 import type { OdaChain, UnsignedEvmTx } from "../spec/index.js";
@@ -96,8 +98,11 @@ export function owsSigner(opts: OwsSignerOptions): Signer {
         operations: { ...(opts.rpc ? { send_transaction: "signer" as const } : {}), sign_typed_data: "kit" },
       },
     },
-    enforces: [{ control: "the policy attached to the OWS API key in use, checked before the key is decrypted", by: "OWS", applies: "if_configured" }],
-    checks: ["the transaction's chain name matches its chain_id"],
+    enforces: [],
+    checks: [
+      "the transaction's chain name matches its chain_id",
+      "the policy attached to the OWS API key in use, if there is one: OWS's own code checks it in this process, before it decrypts the key",
+    ],
     approval: "none",
   });
 }

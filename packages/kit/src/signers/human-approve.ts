@@ -4,11 +4,15 @@
  * and refuses unless it resolves exactly `true`. A rejection, a thrown error or
  * any other value is a refusal. Enforcement of what gets signed still lives in
  * the inner signer; this wrapper adds a person to the loop.
+ *
+ * The payload is copied when it arrives. `approve` is given another copy, so an
+ * edit in the callback, or by the caller while a person decides, changes nothing
+ * that is signed. Approval is a yes or a no, never a change.
  */
 import type { OdaChain, UnsignedEvmTx, UnsignedSolanaTx } from "../spec/index.js";
 import type { AnySigner, Signer, SolanaSigner, TypedDataInput } from "../types.js";
 import { described } from "./family.js";
-import { SignerNotSentError } from "./shared.js";
+import { SignerNotSentError, beforeSigning } from "./shared.js";
 
 export type ApprovalSummary =
   | { kind: "evm_tx"; signer: Signer["kind"]; tx: UnsignedEvmTx }
@@ -36,6 +40,13 @@ async function approved(approve: ApproveFn, s: ApprovalSummary): Promise<boolean
   }
 }
 
+/** The wrapper's own copy of `payload`, once `approve` has said yes to another. Throws when it does not. */
+async function cleared<T>(approve: ApproveFn, payload: T, what: string, summary: (shown: T) => ApprovalSummary): Promise<T> {
+  const own = await beforeSigning(() => structuredClone(payload));
+  if (!(await approved(approve, summary(structuredClone(own))))) throw new ApprovalRefusedError(what);
+  return own;
+}
+
 /**
  * The wrapper has the methods its inner signer has, and states what the inner
  * one states, plus `approval: "each_action"`. That says the callback is asked
@@ -51,32 +62,20 @@ export function humanApprove(inner: AnySigner, approve: ApproveFn): AnySigner {
   const evmMethods: Omit<Signer, "kind"> | Record<string, never> = evm === null ? {} : {
     address: (chain: OdaChain) => evm.address(chain),
     async sendTransaction(tx: UnsignedEvmTx) {
-      if (!(await approved(approve, { kind: "evm_tx", signer: inner.kind, tx }))) throw new ApprovalRefusedError("transaction");
-      return evm.sendTransaction(tx);
+      return evm.sendTransaction(await cleared(approve, tx, "transaction", (shown) => ({ kind: "evm_tx", signer: inner.kind, tx: shown })));
     },
     async signTypedData(td: TypedDataInput) {
-      if (!(await approved(approve, { kind: "typed_data", signer: inner.kind, typed_data: td }))) {
-        throw new ApprovalRefusedError("typed data");
-      }
-      return evm.signTypedData(td);
+      return evm.signTypedData(await cleared(approve, td, "typed data", (shown) => ({ kind: "typed_data", signer: inner.kind, typed_data: shown })));
     },
   };
+  const clearedSolana = (tx: UnsignedSolanaTx) =>
+    cleared(approve, tx, "Solana transaction", (shown) => ({ kind: "solana_tx", signer: inner.kind, tx: shown }));
   const s = { kind: "human-approve", ...evmMethods } as AnySigner;
   // The optional Solana capabilities are exposed only when the inner signer has them, each behind approval.
   const innerSign = inner.signSolanaTransaction?.bind(inner);
   const innerSend = inner.sendSolanaTransaction?.bind(inner);
-  if (innerSign) {
-    s.signSolanaTransaction = async (tx: UnsignedSolanaTx) => {
-      if (!(await approved(approve, { kind: "solana_tx", signer: inner.kind, tx }))) throw new ApprovalRefusedError("Solana transaction");
-      return innerSign(tx);
-    };
-  }
-  if (innerSend) {
-    s.sendSolanaTransaction = async (tx: UnsignedSolanaTx) => {
-      if (!(await approved(approve, { kind: "solana_tx", signer: inner.kind, tx }))) throw new ApprovalRefusedError("Solana transaction");
-      return innerSend(tx);
-    };
-  }
+  if (innerSign) s.signSolanaTransaction = async (tx: UnsignedSolanaTx) => innerSign(await clearedSolana(tx));
+  if (innerSend) s.sendSolanaTransaction = async (tx: UnsignedSolanaTx) => innerSend(await clearedSolana(tx));
   if (inner.nativePolicy) s.nativePolicy = inner.nativePolicy;
   if (inner.testOnly === true) s.testOnly = true;
   return described(s, { ...inner.signerDescription, approval: "each_action" });

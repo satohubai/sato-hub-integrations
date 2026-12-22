@@ -4,6 +4,9 @@
  * after. A failure of the second is an ordinary Error, so execute keeps the send
  * counted: something may have been signed or sent. No message here quotes what a
  * signer or an RPC returned, which could be anything.
+ *
+ * `u` is always execute's own copy. The signer is given another one, so an edit
+ * it makes to its payload is never read back here as what was asked for.
  */
 import { compactSignatureToSignature, hashTypedData, parseCompactSignature, recoverAddress, serializeSignature } from "viem";
 import type { UnsignedEvmTx, UnsignedSolanaTx, UnsignedTypedData } from "../spec/index.js";
@@ -15,14 +18,35 @@ const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
 const TX_HASH_RE = /^0x[0-9a-fA-F]{64}$/;
 /** 65 bytes, or the 64-byte compact form (EIP-2098). */
 const TYPED_DATA_SIGNATURE_RE = /^0x(?:[0-9a-fA-F]{128}|[0-9a-fA-F]{130})$/;
-/** A Safe takes signatures of other lengths too, such as a contract owner's. */
-const SAFE_SIGNATURE_RE = /^0x(?:[0-9a-fA-F]{2})+$/;
+/** Any whole number of bytes: a contract account's signature (ERC-1271, ERC-6492), or a Safe owner's. */
+const BYTES_RE = /^0x(?:[0-9a-fA-F]{2})+$/;
+/** 64 KiB, as `0x` and hex. An ERC-6492 signature carries the calldata that deploys its account, which is far shorter. */
+const MAX_SIGNATURE_CHARS = 2 + 2 * 65_536;
 
 const field = (value: unknown, name: string): unknown =>
   typeof value === "object" && value !== null ? (value as Record<string, unknown>)[name] : undefined;
 
-/** The requested transaction in parts, or null when the kit cannot read it (then only shapes are checked). */
+/** The requested transaction in parts, or null when the kit cannot read it. */
 const parts = (u: UnsignedSolanaTx) => splitTransaction(fromBase64(u.transaction_base64));
+
+/** Solana signatures an operator can look up after a mismatch. Each is known to be 64 bytes of base58. */
+export type LookupFields = {
+  /** What the signer or the RPC returned, which does not match what the kit asked for or sent. */
+  unmatched_signature?: string;
+  /** The signature of the transaction the kit itself sent, when the RPC then named another. */
+  sent_signature?: string;
+};
+
+/** A return of the right shape that does not match. The fields carry it; the message never does. */
+class UnmatchedReturnError extends Error {
+  constructor(message: string, readonly fields: LookupFields) {
+    super(message);
+    this.name = "UnmatchedReturnError";
+  }
+}
+
+/** The lookup fields of an error raised here. Empty for any other error: a signer's own can carry anything. */
+export const lookupFields = (e: unknown): LookupFields => (e instanceof UnmatchedReturnError ? { ...e.fields } : {});
 
 // ── before the signer is called ─────────────────────────────────────────────────
 
@@ -70,6 +94,16 @@ export async function assertSolanaAccount(signer: AnySigner, u: UnsignedSolanaTx
   return account !== null;
 }
 
+/**
+ * Refuses a payload the kit cannot read, on the route where the kit sends what
+ * the signer signed: it could not tell whether that is the transaction asked for.
+ */
+export function assertReadableTransaction(u: UnsignedSolanaTx, intentId: string): void {
+  if (parts(u) === null) {
+    throw new Error(`intent ${intentId}: the kit cannot read its Solana transaction (it reads legacy and v0), so it could not check what the signer signs before sending it`);
+  }
+}
+
 // ── after the signer has returned ───────────────────────────────────────────────
 
 /** The transaction hash. A hash alone cannot show which transaction it is for, so only its shape is checked. */
@@ -94,37 +128,43 @@ function solanaSignature(value: unknown, from: string): string {
  * The signature of a transaction the signer sent. When the signer states its
  * account, it is also checked to be the fee payer's over the requested message.
  * One that states nothing may have changed the transaction before it signed
- * (a newer blockhash), which 0.1.1 allowed, so only the shape is checked.
+ * (a newer blockhash), which 0.1.1 allowed, so only the shape is checked. So it
+ * is for a payload the kit cannot read.
  */
 export function sentSignature(accountStated: boolean, u: UnsignedSolanaTx, returned: unknown): string {
   const signature = solanaSignature(field(returned, "signature"), "the signer");
   const asked = accountStated ? parts(u) : null;
   if (asked && !verifySolanaSignature(u.fee_payer, asked.message, base58Decode(signature))) {
-    throw new Error("the signer returned a signature that is not the fee payer's signature of the requested transaction");
+    throw new UnmatchedReturnError("the signer returned a signature that is not the fee payer's signature of the requested transaction", { unmatched_signature: signature });
   }
   return signature;
 }
 
-/** A signed transaction the kit is about to send: the message asked for, with the fee payer's own signature on it. */
+/**
+ * A signed transaction the kit is about to send: the message asked for, with the
+ * fee payer's own signature on it. assertReadableTransaction came first.
+ */
 export function signedTransaction(u: UnsignedSolanaTx, returned: unknown): SignedSolanaTx {
   const signature = solanaSignature(field(returned, "signature"), "the signer");
+  const unmatched = (message: string) => new UnmatchedReturnError(`${message}; the kit did not send it`, { unmatched_signature: signature });
   const transaction_base64 = field(returned, "transaction_base64");
-  if (typeof transaction_base64 !== "string" || transaction_base64 === "") throw new Error("the signer returned no signed transaction");
+  if (typeof transaction_base64 !== "string" || transaction_base64 === "") throw unmatched("the signer returned no signed transaction");
   const asked = parts(u);
-  if (asked) {
-    const signed = splitTransaction(fromBase64(transaction_base64));
-    if (!signed) throw new Error("the signer returned bytes that are not a signed transaction");
-    if (!Buffer.from(signed.message).equals(asked.message)) throw new Error("the signer returned a different transaction from the one requested; the kit did not send it");
-    const own = signed.signatures[0]!;
-    if (!verifySolanaSignature(u.fee_payer, asked.message, own)) throw new Error("the returned transaction does not carry the fee payer's signature; the kit did not send it");
-    if (base58Encode(own) !== signature) throw new Error("the signer returned a signature that is not the one on its transaction; the kit did not send it");
-  }
+  const signed = splitTransaction(fromBase64(transaction_base64));
+  if (!asked || !signed) throw unmatched("the signer returned bytes that are not a signed transaction");
+  if (!Buffer.from(signed.message).equals(asked.message)) throw unmatched("the signer returned a different transaction from the one requested");
+  const own = signed.signatures[0]!;
+  if (!verifySolanaSignature(u.fee_payer, asked.message, own)) throw unmatched("the returned transaction does not carry the fee payer's signature");
+  if (base58Encode(own) !== signature) throw unmatched("the signer returned a signature that is not the one on its transaction");
   return { transaction_base64, signature };
 }
 
 /** What the RPC answered to a send: it must name the transaction the kit sent. */
 export function rpcSignature(answered: unknown, signed: SignedSolanaTx): string {
-  if (solanaSignature(answered, "the RPC") !== signed.signature) throw new Error("the RPC answered with the signature of another transaction");
+  const named = solanaSignature(answered, "the RPC");
+  if (named !== signed.signature) {
+    throw new UnmatchedReturnError("the RPC answered with the signature of another transaction", { unmatched_signature: named, sent_signature: signed.signature });
+  }
   return signed.signature;
 }
 
@@ -140,14 +180,17 @@ function agreedHash(u: UnsignedTypedData): `0x${string}` | null {
 }
 
 /**
- * A typed-data signature. For a signer that states its account is its key, it
- * is also checked to recover to `u.signer`. A contract account's does not.
+ * A typed-data signature. For a signer that states its account is its key, it is
+ * 64 or 65 bytes (a Safe takes other lengths) and is also checked to recover to
+ * `u.signer`. Any other signer's account may be a contract, whose signature has
+ * no fixed length and recovers to nothing, so only whole bytes are asked for.
  */
 export async function typedDataSignature(signer: AnySigner, u: UnsignedTypedData, returned: unknown): Promise<`0x${string}`> {
-  const shape = u.submit ? SAFE_SIGNATURE_RE : TYPED_DATA_SIGNATURE_RE;
-  if (typeof returned !== "string" || !shape.test(returned)) throw new Error("the signer returned no typed-data signature");
+  const isKey = accountIsKey(signer);
+  const shape = isKey && !u.submit ? TYPED_DATA_SIGNATURE_RE : BYTES_RE;
+  if (typeof returned !== "string" || returned.length > MAX_SIGNATURE_CHARS || !shape.test(returned)) throw new Error("the signer returned no typed-data signature");
   const signature = returned as `0x${string}`;
-  const hash = accountIsKey(signer) ? agreedHash(u) : null;
+  const hash = isKey ? agreedHash(u) : null;
   if (hash !== null) {
     let by: string | null = null;
     try {

@@ -107,13 +107,44 @@ test("two spellings of one chain agree, and a local fork keeps the forked chain'
   assert.equal(chainMismatchRefusal("polygon", evm("base", 31337))?.observed, "polygon", "the fork's name is still compared");
 });
 
-test("a chain the kit does not know, on either side, is not compared: as before", async () => {
-  for (const [reported, u] of [["gnosis", evm("gnosis", 100)], ["base", evm("gnosis", 100)], ["gnosis", evm("base", 8453)]] as Array<[string, UnsignedPayload]>) {
-    assert.equal(chainMismatchRefusal(reported, u), null);
-    const t = own(u, reported);
-    await t.kit.execute({ intent_id: (await t.kit.prepare("test.own", {})).intent_id });
-    assert.deepEqual(t.sent.length, 1);
+test("a known chain reported for a payload that names one the kit does not know is refused, by name or by id", async () => {
+  const data = note("0x000000000000000000000000000000000000dEaD");
+  const typed = (chain: string, chain_id: number, chainId: unknown) => ({ ...data, chain, chain_id, domain: { name: "x", chainId } }) as UnsignedPayload;
+  const cases: Array<[string, UnsignedPayload, RegExp]> = [
+    ["base", evm("gnosis", 100), /names gnosis, .*reports the chain base/],
+    ["base", evm("base", 43114), /names chain id 43114, .*reports the chain base/],
+    ["base", evm("gnosis", 8453), /names gnosis, /],
+    ["bnb", evm("gnosis", 100), /names gnosis, .*reports the chain BNB Chain/],
+    ["base", evm("gnosis", 31337), /names gnosis, /],
+    ["base", typed("base", 8453, 43114), /names chain id 43114, /],
+    ["base", typed("base", 8453, "0x64"), /names chain id 0x64, /],
+    ["base", typed("base", 43114, 8453), /names chain id 43114, /],
+    ["solana-devnet", solanaTx(OTHER_SOL, 1n, { chain: "eclipse" as never }), /names eclipse, /],
+    ["base", x402("eip155:100"), /names eip155:100, /],
+  ];
+  const allOk: EvaluatePreflight = () => ({ ok: true, refusals: [] });
+  for (const [reported, u, message] of cases) {
+    for (const evaluate of [undefined, allOk]) await refusedBothTimes(u, reported, message, evaluate);
   }
+  assert.ok(chainMismatchRefusal("base", evm("x".repeat(500), 8453))!.message.length < 400, "a long name is cut");
+});
+
+test("an unknown chain reported as itself, a local fork, and typed data with no chain id keep working", async () => {
+  const data = note("0x0000000000000000000000000000000000000001");
+  const unbound = { ...data, chain: "base", chain_id: 8453, domain: { name: "x" } } as UnsignedPayload;
+  const { chain_id: _id, ...none } = unbound as unknown as Record<string, unknown>;
+  const passes: Array<[string, UnsignedPayload]> = [
+    ["gnosis", evm("gnosis", 100)], ["base", evm("base", 31337)], ["base", unbound], ["base", none as unknown as UnsignedPayload],
+    // The report is what the kit does not know: there is nothing to hold the payload to.
+    ["gnosis", evm("base", 8453)],
+  ];
+  for (const [reported, u] of passes) {
+    assert.equal(chainMismatchRefusal(reported, u), null, `${reported}: ${JSON.stringify(u)}`);
+    const t = own(u, reported);
+    const r = await t.kit.execute({ intent_id: (await t.kit.prepare("test.own", {})).intent_id });
+    assert.equal(r.status, "executed");
+  }
+  assert.equal(chainMismatchRefusal("base", x402("eip155:31337")), null, "a fork written as a network id names no chain either");
 });
 
 // ── payload kinds ───────────────────────────────────────────────────────────

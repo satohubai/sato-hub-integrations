@@ -50,7 +50,7 @@ export function isChainName(chain: string): chain is OdaChain {
 
 /** The network a chain is on. A chain that is not in the table counts as mainnet. */
 export function chainNetwork(chain: string): "mainnet" | "testnet" {
-  return Object.hasOwn(CHAIN_NETWORKS, chain) ?CHAIN_NETWORKS[chain as OdaChain] : "mainnet";
+  return Object.hasOwn(CHAIN_NETWORKS, chain) ? CHAIN_NETWORKS[chain as OdaChain] : "mainnet";
 }
 
 /**

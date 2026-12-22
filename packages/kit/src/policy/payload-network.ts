@@ -104,9 +104,12 @@ function knownChain(v: unknown): string | null {
   const name = written.toLowerCase();
   if (isChainName(name)) return name;
   if (isBnbName(v)) return BNB;
-  const id = chainId(/^eip155:(\d+)$/.exec(name)?.[1] ?? v);
+  const id = writtenId(v);
   return (id === null ? undefined : CHAIN_BY_ID.get(id)) ?? x402Chain(written) ?? x402Chain(name);
 }
+
+/** The chain id a value is, also when it is written as an x402 network id (eip155:8453). */
+const writtenId = (v: unknown): bigint | null => chainId(/^eip155:(\d+)$/.exec(String(v).toLowerCase())?.[1] ?? v);
 
 /**
  * The refusal for a payload that names a chain other than the one the action
@@ -115,19 +118,30 @@ function knownChain(v: unknown): string | null {
  * against the reported chain, which this holds to the payload's own.
  *
  * Two spellings of one chain agree. 31337 names no chain: a local fork keeps
- * the forked chain's name. A chain the kit does not know, on either side, is
- * not compared.
+ * the forked chain's name. A name or id the kit does not know is not the known
+ * chain an action reports, so it is refused too. When the REPORT is a chain the
+ * kit does not know, there is nothing to hold the payload to.
  */
 export function chainMismatchRefusal(reported: string, u: UnsignedPayload): Refusal | null {
   const { names, ids } = chainsNamed(u);
-  const named = [...new Set([...names, ...ids.filter((id) => chainId(id) !== FORK_ID)].map(knownChain).filter((c) => c !== null))];
-  const refuse = (observed: string, message: string): Refusal => ({ rule: "chain_allowlist", limit: named[0]!, observed, message });
+  const present = (v: unknown) => v !== undefined && v !== null && writtenId(v) !== FORK_ID;
+  // Each name and id with the words for it in a message, cut because an action can write anything there.
+  const cut = (v: unknown) => String(v).slice(0, 40);
+  const written = [
+    ...names.filter(present).map((v) => ({ v, says: cut(v) })),
+    ...ids.filter(present).map((v) => ({ v, says: `chain id ${cut(v)}` })),
+  ];
+  const named = [...new Set(written.map((w) => knownChain(w.v)).filter((c) => c !== null))];
+  const refuse = (limit: string, observed: string, message: string): Refusal => ({ rule: "chain_allowlist", limit, observed, message });
   if (named.length > 1) {
-    return refuse(named.slice(1).join(","), `The payload names more than one chain: ${named.map(chainLabel).join(", ")}. The kit cannot tell which one it is for.`);
+    return refuse(named[0]!, named.slice(1).join(","), `The payload names more than one chain: ${named.map(chainLabel).join(", ")}. The kit cannot tell which one it is for.`);
   }
   const facts = knownChain(reported);
-  if (named.length === 0 || facts === null || facts === named[0]) return null;
-  return refuse(facts, `The payload is for ${chainLabel(named[0]!)}, and the action reports the chain ${chainLabel(facts)}. The policy's token, contract, recipient and amount limits would be read for the wrong chain.`);
+  if (facts === null) return null;
+  const report = `and the action reports the chain ${chainLabel(facts)}. The policy's token, contract, recipient and amount limits would be read for the wrong chain.`;
+  if (named.length === 1 && named[0] !== facts) return refuse(named[0]!, facts, `The payload is for ${chainLabel(named[0]!)}, ${report}`);
+  const unknown = written.find((w) => knownChain(w.v) === null);
+  return unknown ? refuse(cut(unknown.v), facts, `The payload names ${unknown.says}, which is not a chain the kit knows, ${report}`) : null;
 }
 
 /** The payload kinds the kit has rules for. The type below fails tsc when the contract gains one. */

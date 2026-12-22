@@ -65,7 +65,10 @@ import { simulateTx } from "./actions/tx_simulate.js";
 import { ActionRefusedError } from "./actions/_util.js";
 import { SignerNotSentError, isProvenNotSent } from "./signers/shared.js";
 import { evmSigner, submitterOf, supportsText } from "./signers/family.js";
-import { assertEvmAccount, assertSolanaAccount, assertTypedDataSigner, evmHash, rpcSignature, sentSignature, signedTransaction, typedDataSignature } from "./signers/match.js";
+import {
+  assertEvmAccount, assertReadableTransaction, assertSolanaAccount, assertTypedDataSigner,
+  evmHash, lookupFields, rpcSignature, sentSignature, signedTransaction, typedDataSignature,
+} from "./signers/match.js";
 import { SentNotRecordedError, UncertainSendError, publicMessage, readableParts, storeMessage, withReadable } from "./send-errors.js";
 import type { SendReference } from "./send-errors.js";
 import { computeIntentId, newNonce, paramsDigest, randomIntentSecret, verifyIntentId } from "./intent/hmac.js";
@@ -312,7 +315,8 @@ export function createKit(opts: KitOptions): Kit {
   ): { ok: boolean; refusals: Refusal[] } {
     // evm_tx and solana_tx move funds when sent, so both must simulate and succeed.
     const mustSimulate = unsigned.kind === "evm_tx" || unsigned.kind === "solana_tx";
-    const verdict = evaluate(policy, { ...facts, usd_spent_today, simulation, ttl_s });
+    // A copy: the evaluator can be the caller's own, and the rules below read the facts and the simulation again.
+    const verdict = evaluate(policy, structuredClone({ ...facts, usd_spent_today, simulation, ttl_s }));
     // simulation_required applies to EVM transactions; an x402 payment is a signed
     // authorization with no transaction to simulate, so those rules do not apply.
     // typed_data likewise has no on-chain effect until the Safe's owners execute.
@@ -348,7 +352,9 @@ export function createKit(opts: KitOptions): Kit {
    * signature itself, so it lands on the receipt instead of being lost.
    * `at()` marks the stage: "signer" just before the payload reaches the signer,
    * "after" once the signer call has returned. What it returned is checked after
-   * that mark, so a bad return is an uncertain send.
+   * that mark, so a bad return is an uncertain send. The signer gets its own copy
+   * of the payload, here and in every other call, made before "signer": `u` stays
+   * what the kit asked for, whatever the signer does to its copy.
    */
   async function executeTypedData(
     u: UnsignedTypedData,
@@ -356,8 +362,9 @@ export function createKit(opts: KitOptions): Kit {
     at: (s: SendStage) => void,
   ): Promise<{ safe_tx_hash: string } | { typed_data_signature: string }> {
     await assertTypedDataSigner(signer, u);
+    const theirs = structuredClone({ domain: u.domain, types: u.types, primaryType: u.primaryType, message: u.message });
     at("signer");
-    const returned: unknown = await signer.signTypedData({ domain: u.domain, types: u.types, primaryType: u.primaryType, message: u.message });
+    const returned: unknown = await signer.signTypedData(theirs);
     at("after");
     const signature = await typedDataSignature(signer, u, returned);
     if (!u.submit) return { typed_data_signature: signature };
@@ -381,15 +388,17 @@ export function createKit(opts: KitOptions): Kit {
   /** Sends by solanaRoute, after the account check. The kit sends only the message it asked to be signed. */
   async function executeSolana(id: string, u: UnsignedSolanaTx, signer: AnySigner, at: (s: SendStage) => void): Promise<string> {
     const accountStated = await assertSolanaAccount(signer, u, id);
+    const theirs = structuredClone(u);
     if (solanaRoute(signer) === "send") {
       at("signer");
-      const returned: unknown = await signer.sendSolanaTransaction!(u);
+      const returned: unknown = await signer.sendSolanaTransaction!(theirs);
       at("after");
       return sentSignature(accountStated, u, returned);
     }
+    assertReadableTransaction(u, id);
     const rpc = ctx.solanaRpc!(u.chain); // before signing: a missing RPC then provably sent nothing
     at("signer");
-    const returned: unknown = await signer.signSolanaTransaction!(u);
+    const returned: unknown = await signer.signSolanaTransaction!(theirs);
     at("after");
     const signed = signedTransaction(u, returned);
     return rpcSignature(await sendSignedSolanaTx(rpc, signed), signed);
@@ -434,9 +443,17 @@ export function createKit(opts: KitOptions): Kit {
         }
         throw e;
       }
-      const unknownKind = unknownKindReason(built?.unsigned);
-      if (unknownKind) throw new Error(`action "${id}" was refused at prepare: ${unknownKind}. Nothing was stored or signed`);
-      if (request && built.unsigned.kind === "x402_payment") {
+      // The kit's own copy: what is simulated, judged, bound and stored is one payload, whatever the action does to its object.
+      let unsigned: UnsignedPayload | undefined;
+      let unknownKind: string | null;
+      try {
+        unsigned = structuredClone(built?.unsigned);
+        unknownKind = unknownKindReason(unsigned);
+      } catch {
+        unknownKind = unknownKindReason(built?.unsigned) ?? "its payload holds a value that is not plain data, so the kit cannot make its own copy of it";
+      }
+      if (unknownKind || !unsigned) throw new Error(`action "${id}" was refused at prepare: ${unknownKind}. Nothing was stored or signed`);
+      if (request && unsigned.kind === "x402_payment") {
         throw new Error(
           "a request_id does not work for an x402 payment: execute never sends one, so the kit cannot track that payment and could not tell a " +
             "retry whether it was made. Nothing was stored or signed. Leave request_id out and keep your own record of the payment",
@@ -446,18 +463,18 @@ export function createKit(opts: KitOptions): Kit {
       // Simulate FIRST, then the pre-flight sees the result.
       let simulation: SimulationResult | null = null;
       let simError: string | null = null;
-      const kind = built.unsigned.kind;
-      if (built.unsigned.kind === "solana_tx") {
+      const kind = unsigned.kind;
+      if (unsigned.kind === "solana_tx") {
         try {
-          simulation = await (opts.simulateSolana ?? simulateSolanaTx)(built.unsigned, ctx);
+          simulation = await (opts.simulateSolana ?? simulateSolanaTx)(structuredClone(unsigned), ctx);
         } catch (e) {
           simError = publicMessage(e); // it goes into the refusal and the receipt, and can quote an RPC URL
         }
-      } else if (built.unsigned.kind === "evm_tx") {
+      } else if (unsigned.kind === "evm_tx") {
         const simulate: SimulateTx | undefined = opts.simulate ?? simulateTx;
         if (simulate) {
           try {
-            simulation = await simulate(built.unsigned, ctx);
+            simulation = await simulate(structuredClone(unsigned), ctx);
           } catch (e) {
             simError = publicMessage(e);
           }
@@ -468,7 +485,7 @@ export function createKit(opts: KitOptions): Kit {
 
       const ttl_s = policy.intent_ttl_s;
       const facts = bindableFacts(built.facts);
-      const verdict = judge(built.unsigned, facts, simulation, simError, await usdSpentToday(), ttl_s);
+      const verdict = judge(unsigned, facts, simulation, simError, await usdSpentToday(), ttl_s);
       const summary = kind === "typed_data" && !built.summary.includes(TYPED_DATA_NO_SIMULATION_REASON)
         ? `${built.summary} ${TYPED_DATA_NO_SIMULATION_REASON}`
         : built.summary;
@@ -482,7 +499,7 @@ export function createKit(opts: KitOptions): Kit {
       const bound: BoundIntent = {
         binding: INTENT_BINDING_VERSION,
         params: built.params,
-        unsigned: built.unsigned,
+        unsigned,
         usd_value: facts.usd_value,
         facts,
         simulation,
@@ -507,11 +524,11 @@ export function createKit(opts: KitOptions): Kit {
         policy: { ok: verdict.ok, refusals: [...verdict.refusals] },
         simulation,
         fee_disclosure: built.fee_disclosure,
-        unsigned: built.unsigned,
+        unsigned,
         policy_network: policy.network,
       };
       // expires_at_ms stays in the record for stores and readers built on 0.1.x; execute does not read it.
-      const record: IntentRecord = { intent, params: bound, params_digest, unsigned: built.unsigned, nonce, expires_at_ms };
+      const record: IntentRecord = { intent, params: bound, params_digest, unsigned, nonce, expires_at_ms };
       const status = verdict.ok ? "prepared" : "refused";
       if (!request) {
         await store.put(record);
@@ -539,7 +556,8 @@ export function createKit(opts: KitOptions): Kit {
       if (!parsed.ok) throw new Error(parsed.error);
       const id = parsed.request.intent_id;
 
-      const record = await store.get(id);
+      // A copy: a store can hand out its own live record, and what is checked below must be what is signed.
+      const record = structuredClone(await store.get(id));
       if (!record) throw new Error(`unknown intent_id ${id}`);
       // Read before the MAC is checked, so it only ever picks the more careful wording.
       // A record too damaged to say counts as one made for a request_id.
@@ -982,8 +1000,9 @@ export function createKit(opts: KitOptions): Kit {
         ref = { signature: await executeSolana(id, u, signer, at) };
       } else if (u.kind === "evm_tx") {
         await assertEvmAccount(signer, u, id);
+        const theirs = structuredClone(u);
         at("signer");
-        const returned: unknown = await (signer as Signer).sendTransaction(u);
+        const returned: unknown = await (signer as Signer).sendTransaction(theirs);
         at("after");
         ref = { tx_hash: evmHash(returned) };
       } else {
@@ -997,9 +1016,10 @@ export function createKit(opts: KitOptions): Kit {
         failed = await writeReceipt(record, "failed", null, approval);
       } catch (receiptError) {
         countUnrecorded(record);
-        throw new UncertainSendError(id, e, null, receiptError);
+        throw Object.assign(new UncertainSendError(id, e, null, receiptError), lookupFields(e));
       }
-      throw new UncertainSendError(id, e, failed);
+      // A signature that came back and did not match, for an operator to look up. A field: the message never quotes it.
+      throw Object.assign(new UncertainSendError(id, e, failed), lookupFields(e));
     }
     try {
       const { tx_hash = null, ...extra } = ref;

@@ -5,31 +5,52 @@
 - **Signers state what they are (additive).** `describeSigner(signer)` returns the network families a
   signer serves, its account and operations in each, who submits, what is enforced outside your process,
   what the signer's own code checks, and whether a person approves each action. The built-in signers
-  state all of it: the local keys enforce nothing; OWS and Coinbase enforce the policies you set up with
-  them, and nothing if you set up none. A signer of your own can state it in `signerDescription`. Without
-  one it works as before, and its facts read "not stated". New types: `SignerDescription`,
-  `SolanaSigner`, `AnySigner`.
+  state all of it: Coinbase enforces the policies registered with it, and nothing if there are none; the
+  local keys and OWS enforce nothing outside your process. OWS does check the policy of the API key in
+  use, and it does so in your process, so that is listed under `checks`. A signer of your own can state its
+  facts in `signerDescription`. Without one they read "not stated", and the checks below still apply. New
+  types: `SignerDescription`, `SolanaSigner`, `AnySigner`.
 - **`solanaLocalSigner` has no EVM methods (changes a type).** `address`, `sendTransaction` and
   `signTypedData` only threw, and are gone. Its type is `SolanaSigner`; type a variable that can hold
   either kind as `AnySigner`. In an action, `ctx.signer` is set only when the signer has an EVM account,
   and `ctx.configuredSigner` is the signer you passed. `Signer` itself is unchanged for a signer you wrote.
+- **`solanaLocalSigner` without `rpc` is refused before the intent is reserved,** also when `createKit` has
+  a `solanaRpc`. 0.1.1 refused it inside the signer, after the intent was used. Pass `rpc` to
+  `solanaLocalSigner`: it then sends, after it has checked the devnet genesis.
 - **`execute` checks the signer against the payload (stricter).** Refused before the intent is reserved,
   so it stays unused: a signer that does not serve the payload's family or operation. The error names the
   signer and what it supports. Refused before the signer is called, with the USD released: a transaction
   whose `from` is not the signer's account, and a Solana transaction whose `fee_payer` is not the signer's
-  stated account or not the fee payer inside its bytes. If your signer's `address()` gives an owner key
-  while `from` is a contract account, return the contract account's address instead.
+  stated account or not the fee payer inside its bytes, and a Solana transaction the kit is to send and
+  cannot read (it reads legacy and v0). If your signer's `address()` gives an owner key while `from` is a
+  contract account, return the contract account's address instead.
+- **A signer, an approval callback and a hook get copies of the payload (stricter).** `execute` compares
+  what came back with its own copy, so a signer that edits the payload in place (a refreshed blockhash, for
+  example) can no longer have the edited one sent and recorded. An edit in the `humanApprove` callback
+  changes nothing that is signed. `simulate` and `simulateSolana` get a copy of the payload, and `evaluate`
+  gets a copy of the facts and the simulation. `prepare` copies the payload an action built, and refuses one
+  holding a value that is not plain data, such as a function.
 - **`execute` checks what the signer returned (stricter).** A missing or malformed hash or signature could
   be recorded as executed. It is now an uncertain send: the USD stay counted and nothing is sent again.
   The same goes for a Solana transaction signed for the kit to send that is not the one asked for (a
   refreshed blockhash included) or lacks the fee payer's signature, which the kit does not send; for an
   RPC that answers with another transaction's signature; and for a signature that does not match the
-  account, when the signer states its account (Solana) or that its account is its key (typed data).
+  account, when the signer states its account (Solana) or that its account is its key (typed data). A
+  signer that does not state that its account is its key can return a typed-data signature of any whole
+  number of bytes up to 64 KiB, as a contract account does (ERC-1271, ERC-6492); the receipt records it in
+  full, as 0.1.1 did, and `validateReceipt` reports one that is not 64 or 65 bytes as invalid.
+- **An uncertain send can name the signature that did not match (additive).** The error's
+  `unmatched_signature` is a well-formed Solana signature that came back and does not match. When the RPC
+  named another transaction, `sent_signature` is the one the kit sent. The message, the receipt, the CLI
+  and the MCP server do not carry them.
 - **The payload's chain must be the one the action reports (stricter).** `prepare` and `execute` refuse a
   payload for one chain reported as another, and a payload that names two chains, with the rule
   `chain_allowlist`. Before, facts saying `base` let a Polygon payload pass `allow_chains: ["base"]`. This
   was so for BNB Chain only; it now holds for every chain the kit knows, also with an `evaluate` of your
-  own. A chain the kit does not know is not compared. 31337 keeps working with any chain name.
+  own. A payload that names a chain or an id the kit does not know is refused too when the action reports
+  one it knows (`base` reported for `gnosis`, or for a payload named `base` with id 43114). When the action
+  reports a chain the kit does not know, the payload is not compared with it. 31337 keeps working with any
+  chain name.
 - **`viemLocalSigner` and `cdpSigner` refuse a chain name and chain id that disagree (stricter),** as
   `owsSigner` does. `cdpSigner` also refuses 31337: Coinbase would send on the live network of that name.
 - **An unknown payload kind is refused (stricter),** at `prepare` and at `execute`. The kit has rules for

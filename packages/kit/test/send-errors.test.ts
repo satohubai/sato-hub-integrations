@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { HttpRequestError } from "viem";
 import { SignerNotSentError } from "../src/signers/index.js";
 import type { Signer } from "../src/types.js";
-import { SOL_SIG, STORE_KINDS, inTemp, spendKit, spentToday, stubSigner, thrown } from "./spend-fixtures.js";
+import { STORE_KINDS, inTemp, signedSolTx, spendKit, spentToday, stubSigner, thrown } from "./spend-fixtures.js";
 
 const FAKE_KEY = "fakekey0123456789abcdef0123456789";
 const RPC_URL = `https://base-mainnet.example.invalid/v2/${FAKE_KEY}`;
@@ -39,7 +39,7 @@ test("finding 10: 'not sent' is honoured only from the signer call, not from the
     { action: "test.spend_safe", signer: {}, counted: 60, o: { fetch: (async () => { throw claim(); }) as typeof fetch } },
     {
       action: "test.spend_solana_tx", counted: 60,
-      signer: { sendSolanaTransaction: undefined, async signSolanaTransaction() { return { transaction_base64: "AA==", signature: SOL_SIG }; } },
+      signer: { sendSolanaTransaction: undefined, async signSolanaTransaction() { return signedSolTx(); } },
       o: { solanaRpc: () => ({ async request() { throw claim(); } }) },
     },
   ];

@@ -91,9 +91,12 @@ const SUBJECTS: SignerSubject[] = [
     checks: ["the transaction's chain name is one Coinbase sends on and matches its chain_id"],
   } },
   { name: "ows", family: "evm", make: ows, states: {
-    kind: "ows", families: EVM, approval: "none",
-    enforces: [{ control: "the policy attached to the OWS API key in use, checked before the key is decrypted", by: "OWS", applies: "if_configured" }],
-    checks: ["the transaction's chain name matches its chain_id"],
+    // OWS embeds its core in the process that calls it, so its policy is a check there and no outside control.
+    kind: "ows", families: EVM, approval: "none", enforces: [],
+    checks: [
+      "the transaction's chain name matches its chain_id",
+      "the policy attached to the OWS API key in use, if there is one: OWS's own code checks it in this process, before it decrypts the key",
+    ],
   } },
   { name: "solana-local", family: "solana", make: solanaLocal, states: SOLANA },
   { name: "human-approve over viem-local", family: "evm", make: approvedBy(viemLocal), states: { ...VIEM, kind: "human-approve", approval: "each_action" } },

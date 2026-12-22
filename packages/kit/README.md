@@ -42,13 +42,16 @@ if you use its subpath.
 - **Pre-flight, not enforcement.** `evaluatePreflight` runs before an intent is returned and names
   each refused rule with its limit and the observed value. Once a key is in play the kit enforces
   nothing: enforcement is the signer's (a CDP, Privy or Turnkey policy compiled from the same
-  `policy.json`, OWS's policy engine, or a Safe's owners). A local key enforces nothing: the mainnet
-  refusal of `viemLocalSigner` is a check in the same process that holds the key.
+  `policy.json`, or a Safe's owners). A local key enforces nothing: the mainnet refusal of
+  `viemLocalSigner` is a check in the same process that holds the key. So is OWS's policy engine,
+  which runs inside the process that signs.
 - **The chain is read from the payload.** `prepare` and `execute` refuse a payload whose chain is not
   the one the action reports, or that names two chains, because the token, contract, recipient and
   amount limits are looked up by the reported chain. An `evaluate` of your own cannot drop this. Three
   limits:
-  - A chain the kit does not know, in the payload or in the report, is not compared.
+  - When the action reports a chain the kit does not know, the payload is not compared with it. When it
+    reports one the kit knows, every chain name and id in the payload must be that chain: a name or id
+    the kit does not know is refused.
   - Chain id 31337 names no chain, so a local fork can keep the name of the chain it forked.
   - A typed-data signature that names no chain id is not tied to any chain, so the chain rule cannot
     see which chain it will be used on. This includes data that carries the chain only in `domain.salt`.
@@ -150,8 +153,8 @@ are built at runtime from the provider you pass, and appear under toolset `all`.
   only for the test chain ids in `TEST_CHAIN_IDS`: 31337 (a local fork), 11155111, 84532, 421614 and
   11155420 (Ethereum, Base, Arbitrum and Optimism Sepolia). It refuses any other chain id, and typed
   data with no `chainId` in its signed domain. `generate: true` makes a throwaway in-memory key.
-- `owsSigner` — a structural adapter over an Open Wallet Standard account; OWS's policy engine
-  enforces. See `src/signers/OWS.md`.
+- `owsSigner` — a structural adapter over an Open Wallet Standard account. OWS checks the policy of the
+  API key in use before it decrypts the key, in this process. See `src/signers/OWS.md`.
 - `cdpSigner` — a structural adapter over a Coinbase CDP server account; CDP enforces its policies.
   Pass a compiled policy as `nativePolicy` to carry it with the signer (the adapter does not register it).
 - `solanaLocalSigner` — local Solana signing for devnet and tests only; refuses any payload not
@@ -165,17 +168,19 @@ A signer serves a network family, EVM or Solana, and has only the methods of the
 | Signer | Family and account | Who submits | Enforced outside this process | Approval |
 | --- | --- | --- | --- | --- |
 | `viemLocalSigner` | EVM, the key's address | the signer; typed-data signatures come back to the kit | nothing | none |
-| `owsSigner` | EVM, the OWS account | the signer, only with `rpc`; typed-data signatures come back to the kit | the OWS policy, if you attached one | none |
+| `owsSigner` | EVM, the OWS account | the signer, only with `rpc`; typed-data signatures come back to the kit | nothing; the OWS policy, if there is one, is a check in this process | none |
 | `cdpSigner` | EVM, the CDP account | Coinbase; typed-data signatures come back to the kit | policies registered with Coinbase, if any; the adapter registers none | none |
 | `solanaLocalSigner` | Solana devnet, the key's address | the signer, only with `rpc`; what `signSolanaTransaction` returns is yours to submit | nothing | none |
 | `humanApprove(signer)` | the wrapped signer's | the wrapped signer's | the wrapped signer's | each action |
 
 `describeSigner` lists checks the signer's own code makes under `checks`, apart from `enforces`: code in
 your process can be changed or bypassed by whatever else runs there. `humanApprove` calls your
-callback before each action; the kit cannot see who answers it.
+callback before each action; the kit cannot see who answers it. The callback gets a copy of the payload:
+an edit there changes nothing that is signed.
 
-**Your own signer.** One written for 0.1.1 keeps working as it is, and every fact it does not state
-reads "not stated". To state them, set `signerDescription` (type `SignerDescription`). State only what
+**Your own signer.** One written for 0.1.1 needs no change to be accepted, and every fact it does not
+state reads "not stated". `execute` now checks more around it, so some setups that ran on 0.1.1 are
+refused: "Upgrading" below lists each one. To state its facts, set `signerDescription` (type `SignerDescription`). State only what
 is true: the kit cannot check a claim of enforcement. If you list families or operations, the list is
 complete, and the kit refuses the others. A Solana-only signer implements `SolanaSigner` and has no EVM
 methods.
@@ -184,15 +189,37 @@ methods.
 
 - Before the intent is reserved: the signer serves the payload's family and operation. If not, the
   error names the signer and what it supports, and the intent stays unused.
-- Before the signer is called: its account is the one the intent was prepared for. If not, nothing is
-  signed and the USD is released.
+- Before the signer is called: its account is the one the intent was prepared for, and a Solana
+  transaction that the kit is to send is one it can read (legacy or v0). If not, nothing is signed and
+  the USD is released.
 - After it returns: an EVM hash, a Solana signature, or a typed-data signature of the right shape. A
   Solana transaction that the kit sends must be the one it asked for, with the fee payer's own
   signature. A typed-data signature must recover to the account when the signer states that its account
   is its key. Anything else is an uncertain send: the USD stay counted, the intent is not run again, and
   you check the chain.
 
-An EVM hash cannot show which transaction it is for, so only its shape is checked.
+The signer gets its own copy of the payload. The checks, the receipt and what the kit sends use the kit's
+copy, so an edit by the signer is never taken for what was asked.
+
+The account is not compared when:
+
+- a transaction's `from` is null: the intent names no account;
+- an EVM signer states no account, and its `address()` throws or returns something that is not an address
+  (transactions only; for typed data, a signer whose `address()` throws is refused);
+- a Solana signer states no account. A signature from one that sends by itself is then checked for its
+  shape only. What the kit sends must still carry the fee payer's signature.
+
+Only the shape is checked for:
+
+- an EVM hash, which cannot show which transaction it is for;
+- a signature from a Solana signer that sends by itself, when the kit cannot read the payload;
+- a typed-data signature when the signer does not state that its account is its key. A contract account's
+  signature (ERC-1271, ERC-6492) has no fixed length, so any whole number of bytes up to 64 KiB is taken,
+  and the receipt records it in full. The vendored `sato.receipt/v1` pattern allows 64 or 65 bytes, so
+  `validateReceipt` reports a receipt with a longer signature as invalid. The receipt log and its
+  `verify()` take it;
+- a typed-data signature over data the kit cannot hash, or that wallets can hash in more than one way (a
+  `chainId` written as a string with no `EIP712Domain` in `types`).
 
 ### Policy compilers
 
@@ -369,7 +396,34 @@ Also expect:
   `signTypedData`; those only threw. Use `publicKey()` for its address, and type a variable that can
   hold either kind as `AnySigner`. In an action of your own, `ctx.signer` is now set only when the
   signer has an EVM account; `ctx.configuredSigner` is the signer you passed.
-- **An action must report the chain its payload is for.** One that reports another chain is refused.
+- **`solanaLocalSigner` without `rpc` is refused, also when `createKit` has a `solanaRpc`.** Pass `rpc` to
+  `solanaLocalSigner` itself: it then sends, after it has checked the devnet genesis. The kit's
+  `solanaRpc` is for signers that sign for the kit to send. 0.1.x stopped here too, but inside the signer,
+  after the intent was used and recorded as `failed`. The intent now stays unused.
+- **An action must report the chain its payload is for.** One that reports another chain is refused. When
+  it reports a chain the kit knows, so is a payload that names a chain or an id the kit does not know:
+  `base` reported for `gnosis`, for a payload named `base` with chain id 43114, or for a name of your own
+  such as `base-mainnet`. Write the kit's name for the chain, or report the payload's own. 31337 keeps
+  working with any chain name.
+- **`execute` checks more around a signer of your own.** These ran on 0.1.1:
+  - `address()` returns an owner's key while a transaction's `from` is a contract account: refused, with
+    nothing signed. Return the contract account's address. The same goes for any other address that is not
+    `from`;
+  - a Solana transaction whose `fee_payer` is not the fee payer inside its bytes: refused, with nothing
+    signed;
+  - a signer that only signs, for the kit to send, and changes the transaction, a refreshed blockhash
+    included: an uncertain send, and the kit does not send it. Refresh the blockhash when you build the
+    payload, or give the signer a `sendSolanaTransaction` and state no account;
+  - the same route with a transaction the kit cannot read (anything but legacy and v0): refused, with
+    nothing signed;
+  - a missing or malformed hash or signature, or an RPC that answers a Solana send with the signature of
+    another transaction: an uncertain send, where 0.1.1 wrote `executed`;
+  - a signer or an approval callback that edits the payload it is given: it has a copy, so the edit
+    changes neither what the kit checks and sends nor what is signed after an approval.
+- **`viemLocalSigner` and `cdpSigner` refuse a chain name and `chain_id` that disagree,** and `cdpSigner`
+  refuses chain id 31337.
+- **A payload kind the kit has no rules for is refused** at `prepare` and at `execute`. So is, at
+  `prepare`, a payload holding a value that is not plain data, such as a function: the kit cannot copy it.
 - **Intents prepared by 0.1.x and not yet used must be prepared again.** If 0.1.x already used one,
   `execute` says so: check its receipt or the chain first, because it may have been sent.
 - **On the day you upgrade, 0.1.x `failed` receipts from that UTC day count,** declined approvals
@@ -476,6 +530,12 @@ Neither is a reason to try again. Both errors also carry `send_state`
 receipt, or null when none was written) and any `tx_hash`, `safe_tx_hash`,
 `signature` or `typed_data_signature`. The CLI's `--json` error and the MCP
 server's `_meta["ai.satohub/error"]` carry the same fields; the CLI exits 1.
+
+In code, an `uncertain_send` error can also have `unmatched_signature`: a Solana signature that came back
+and does not match what the kit asked for or sent, for you to look up. When the RPC named another
+transaction, `sent_signature` is the one the kit sent. Both are 64 bytes of base58, and neither is proof of
+a send. They are not in the message or the receipt, and the CLI and the MCP server do not pass them on. A
+return of any other shape is never attached.
 
 On the MCP server a refused prepare is a normal result whose
 `structuredContent.policy.refusals` names each rule; a failed call sets

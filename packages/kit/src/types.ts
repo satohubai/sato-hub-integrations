@@ -86,8 +86,9 @@ export type SignerFamilyFacts = {
   operations?: Partial<Record<SignerOperation, SignerSubmitter>>;
   /**
    * EVM only. true = the account is the address of the key itself, so execute
-   * checks that a typed-data signature recovers to it. Leave it out for a
-   * contract account (ERC-1271), whose signature does not.
+   * checks that a typed-data signature is 64 or 65 bytes and recovers to it.
+   * Leave it out for a contract account (ERC-1271, ERC-6492), whose signature
+   * does not and can be longer: then any whole number of bytes is taken.
    */
   account_is_key?: boolean;
 };
