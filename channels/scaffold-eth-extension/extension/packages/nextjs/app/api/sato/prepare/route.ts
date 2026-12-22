@@ -14,7 +14,7 @@ async function readPolicy(): Promise<unknown> {
   try {
     return JSON.parse(await readFile(join(process.cwd(), "policy.json"), "utf8"));
   } catch {
-    return {}; // the kit's default policy: network "fork"
+    return {}; // missing or not JSON: {} has no `schema`, so the kit is not built and the route answers with that error
   }
 }
 
@@ -29,9 +29,9 @@ export async function POST(req: Request) {
   }
   if (!body.input) return NextResponse.json({ ok: false, error: "input is required" }, { status: 400 });
   try {
-    const kit = buildGuardedSwapKit({ policy: await readPolicy(), rpcUrl });
+    const swapKit = buildGuardedSwapKit({ policy: await readPolicy(), rpcUrl });
     if (body.mode === "quote") {
-      const quote = await kit.read("swap.quote", {
+      const quote = await swapKit.kit.read("swap.quote", {
         chain: body.input.chain,
         sell_token: body.input.sell_token,
         buy_token: body.input.buy_token,
@@ -40,7 +40,7 @@ export async function POST(req: Request) {
       });
       return NextResponse.json({ ok: true, quote });
     }
-    return NextResponse.json(await prepareGuardedSwap(kit, body.input));
+    return NextResponse.json(await prepareGuardedSwap(swapKit, body.input));
   } catch (e) {
     return NextResponse.json({ ok: false, error: e instanceof Error ? e.message : String(e) }, { status: 500 });
   }

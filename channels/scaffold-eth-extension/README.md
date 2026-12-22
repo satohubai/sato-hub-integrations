@@ -22,7 +22,8 @@ extension/
 `utils/sato/*.ts` is typechecked against the local kit (`channels/tsconfig.json`), and
 `channels/test/channels.test.mjs` runs `walletTxFor` and `prepareGuardedSwap` against recorded
 fixtures: a refused intent, a failed simulation and an expired intent are never turned into a
-wallet request.
+wallet request, and the chain id the wallet is asked for follows the policy's `network` (31337 under
+`fork`).
 
 ## Local test with create-eth (keyless)
 

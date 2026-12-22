@@ -25,7 +25,7 @@ import type {
   ActionDescriptor,
   FeeDisclosure,
   OdaEffect,
-  PreparedIntent,
+  PolicyNetwork,
   Receipt,
   ReceiptStatus,
   Refusal,
@@ -43,6 +43,7 @@ import type {
   IntentRecord,
   IntentStore,
   Kit,
+  KitPreparedIntent,
   PrepareAction,
   PrepareBuild,
   PreflightFacts,
@@ -58,6 +59,7 @@ import { sendSignedSolanaTx, simulateSolanaTx } from "./solana/index.js";
 import { proposeToSafeTxService } from "./safe/index.js";
 import { resolveSafeTxService, safeApiKeyFor } from "./safe/service.js";
 import { evaluatePreflight } from "./policy/preflight.js";
+import { payloadNetwork } from "./policy/payload-network.js";
 import { simulateTx } from "./actions/tx_simulate.js";
 import { ActionRefusedError } from "./actions/_util.js";
 import { SignerNotSentError, isProvenNotSent } from "./signers/shared.js";
@@ -384,14 +386,14 @@ export function createKit(opts: KitOptions): Kit {
       if (!isPrepareAction(a)) throw new Error(`action "${id}" has no prepare step; use read`);
       const request_id = requestIdOf(prepareOpts);
       let request: BoundIntent["request"];
-      let digestUnder: (network: string) => string = () => "";
+      let digestUnder: (policy_network: string) => string = () => "";
       if (request_id !== null) {
         assertKeepsRequests();
-        const terms_digest = termsDigest({ action: id, network: policy.network, input }); // refuses what is not plain JSON
+        const terms_digest = termsDigest({ action: id, policy_network: policy.network, input }); // refuses what is not plain JSON
         const asked = structuredClone(input); // then build a copy, whatever the caller does to theirs meanwhile
         input = asked;
-        digestUnder = (network) => termsDigest({ action: id, network, input: asked });
-        request = { id: request_id, network: policy.network, terms_digest };
+        digestUnder = (policy_network) => termsDigest({ action: id, policy_network, input: asked });
+        request = { id: request_id, policy_network: policy.network, terms_digest };
         // Before the build: a replay needs no quote and no RPC.
         const earlier = await requestRecord(request_id);
         if (earlier) return await replay(earlier, request, digestUnder);
@@ -454,6 +456,7 @@ export function createKit(opts: KitOptions): Kit {
         summary,
         verdict,
         fee_disclosure: built.fee_disclosure,
+        policy_network: policy.network,
         ...(request ? { request } : {}),
       };
       const params_digest = paramsDigest(bound);
@@ -462,7 +465,7 @@ export function createKit(opts: KitOptions): Kit {
       const nonce = newNonce();
       const intent_id = computeIntentId(secret, { action: id, params_digest, expires_at, nonce });
 
-      const intent: PreparedIntent = {
+      const intent: KitPreparedIntent = {
         intent_id,
         action: id,
         expires_at,
@@ -471,6 +474,7 @@ export function createKit(opts: KitOptions): Kit {
         simulation,
         fee_disclosure: built.fee_disclosure,
         unsigned: built.unsigned,
+        policy_network: policy.network,
       };
       // expires_at_ms stays in the record for stores and readers built on 0.1.x; execute does not read it.
       const record: IntentRecord = { intent, params: bound, params_digest, unsigned: built.unsigned, nonce, expires_at_ms };
@@ -531,7 +535,8 @@ export function createKit(opts: KitOptions): Kit {
       //   2. expired: write the `expired` receipt;
       //   3. what prepare refused, or this signer or store cannot do;
       //   4. the CURRENT policy against the bound facts and the day's total
-      //      (reserved and uncertain sends included), then consume the intent.
+      //      (reserved and uncertain sends included), and against the network the
+      //      payload itself is for, then consume the intent.
       // The consumed intent is the reservation: it counts until its outcome
       // receipt says otherwise.
       let reserved = false;
@@ -557,6 +562,15 @@ export function createKit(opts: KitOptions): Kit {
           throw Object.assign(new Error(`intent ${id} was refused by the current policy at execute: ${refusalList(now.refusals)}`), {
             refusals: [...now.refusals],
           });
+        }
+        // The network of the payload itself, not of the bound facts: an intent prepared before the facts
+        // named the chain's network is caught here. Skipped for a signer that declares testOnly, because a
+        // fork intent carries a mainnet chain name; the kit cannot check that declaration. A constant of
+        // the kit, whatever `evaluate` returned.
+        if (policy.network !== "mainnet" && signer.testOnly !== true && payloadNetwork(b.unsigned) === "mainnet") {
+          const refusals = [refusal("network_mainnet_not_enabled", policy.network, "mainnet",
+            `The payload is for a mainnet, or does not name a test chain, and the policy network is ${policy.network}. Nothing was signed.`)];
+          throw Object.assign(new Error(`intent ${id} was refused by the current policy at execute: ${refusalList(refusals)}`), { refusals });
         }
         const once = await store.consume(id);
         if (!once) throw alreadyUsed();
@@ -682,7 +696,7 @@ export function createKit(opts: KitOptions): Kit {
   async function replay(
     rec: RequestRecord | null,
     asked: NonNullable<BoundIntent["request"]>,
-    digestUnder: (network: string) => string,
+    digestUnder: (policy_network: string) => string,
   ): Promise<PreparedRequest> {
     const why = `request_id ${asked.id} was used before, and `;
     const unusable = async (what: string) => {
@@ -702,10 +716,10 @@ export function createKit(opts: KitOptions): Kit {
       throw await unusable(`its record does not match intent ${id}`);
     }
     const made = bound.request;
-    if (made.terms_digest !== digestUnder(made.network)) throw new IdempotencyConflictError(asked.id, id);
+    if (made.terms_digest !== digestUnder(made.policy_network)) throw new IdempotencyConflictError(asked.id, id);
     const now = await standing(record, bound);
-    if (made.network !== asked.network && !(now.state === "executed" || now.state === "uncertain" || now.state === "in_flight")) {
-      throw new IdempotencyConflictError(asked.id, id, `was made under the policy network ${made.network}; it is ${asked.network} now`);
+    if (made.policy_network !== asked.policy_network && !(now.state === "executed" || now.state === "uncertain" || now.state === "in_flight")) {
+      throw new IdempotencyConflictError(asked.id, id, `was made under the policy network ${made.policy_network}; it is ${asked.policy_network} now`);
     }
     return { ...record.intent, request: { request_id: asked.id, replayed: true, ...now, durable: store.durable !== false } };
   }
@@ -880,8 +894,10 @@ type BoundIntent = {
   /** prepare's verdict. Advisory at execute: a refusal stands, an ok is judged again. */
   verdict: { ok: boolean; refusals: Refusal[] };
   fee_disclosure: FeeDisclosure | null;
+  /** The policy network at prepare. Absent on an intent saved before it was recorded; execute never decides on it. */
+  policy_network?: PolicyNetwork;
   /** Only when prepare was given a request_id: the id, the policy network then, and the digest of the terms asked for. */
-  request?: { id: string; network: string; terms_digest: string };
+  request?: { id: string; policy_network: string; terms_digest: string };
 };
 
 /**
@@ -917,6 +933,7 @@ function matchesBinding(record: IntentRecord, b: BoundIntent): boolean {
     && i.summary === b.summary
     && same(i.policy, b.verdict)
     && same(i.simulation, b.simulation)
-    && same(i.fee_disclosure, b.fee_disclosure);
+    && same(i.fee_disclosure, b.fee_disclosure)
+    && same(i.policy_network, b.policy_network);
 }
 

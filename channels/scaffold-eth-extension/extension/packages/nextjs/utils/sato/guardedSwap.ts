@@ -5,13 +5,13 @@
 //
 // The pre-flight explains refusals before the wallet is asked; the wallet's
 // own confirmation is the signature.
-import type { GuardedSwapInput, GuardedSwapResult } from "./walletTx";
+import type { GuardedSwapInput, GuardedSwapNetwork, GuardedSwapResult } from "./walletTx";
 import { createKit, parsePolicyFile, swapPrepareAction, swapQuoteAction } from "@satohub/kit";
 import type { Kit, OdaChain, Refusal, SatoPolicy } from "@satohub/kit";
 import { createPublicClient, http } from "viem";
 import type { PublicClient } from "viem";
 
-export type { GuardedSwapInput, GuardedSwapResult, WalletTx } from "./walletTx";
+export type { GuardedSwapInput, GuardedSwapNetwork, GuardedSwapResult, WalletTx } from "./walletTx";
 export { walletTxFor } from "./walletTx";
 
 /** Where the kit simulates when the policy network is "fork": a local node forked from the chain. */
@@ -33,11 +33,14 @@ export function loadPolicy(json: unknown): SatoPolicy {
   return parsed.policy;
 }
 
-export function buildGuardedSwapKit(opts: BuildOptions): Kit {
+/** A kit and the network of the policy it was built with, so one cannot be paired with another's. */
+export type GuardedSwapKit = { kit: Kit; network: GuardedSwapNetwork };
+
+export function buildGuardedSwapKit(opts: BuildOptions): GuardedSwapKit {
   const policy = loadPolicy(opts.policy);
   const makeClient = opts.makeClient ?? ((url: string) => createPublicClient({ transport: http(url) }) as PublicClient);
   const clients = new Map<string, PublicClient>();
-  return createKit({
+  const kit = createKit({
     policy,
     actions: [swapQuoteAction(), swapPrepareAction()],
     rpc: chain => {
@@ -54,13 +57,21 @@ export function buildGuardedSwapKit(opts: BuildOptions): Kit {
     clock: opts.clock,
     userAgent: "sato-scaffold-eth-extension/0.1.0",
   });
+  return { kit, network: policy.network };
 }
 
-/** Prepare one swap intent. A refusal is a normal result that names each rule. */
-export async function prepareGuardedSwap(kit: Kit, input: GuardedSwapInput): Promise<GuardedSwapResult> {
+/**
+ * Prepare one swap intent. A refusal is a normal result that names each rule.
+ * The policy's network goes back with the intent: walletTxFor needs it, because
+ * the intent carries the real chain id under every network.
+ */
+export async function prepareGuardedSwap(
+  { kit, network }: GuardedSwapKit,
+  input: GuardedSwapInput,
+): Promise<GuardedSwapResult> {
   try {
     const intent = await kit.prepare("swap.prepare", { slippage_bps: 50, venue: "direct", ...input });
-    return { ok: true, intent };
+    return { ok: true, intent, network };
   } catch (e) {
     const refusals = (e as { refusals?: Refusal[] }).refusals;
     return { ok: false, error: e instanceof Error ? e.message : String(e), ...(refusals ? { refusals } : {}) };

@@ -33,7 +33,7 @@ npx -y @satohub/kit@0.1.1 --version
 npx -y @satohub/kit@0.1.1 doctor --json
 ```
 
-The CLI reads `./policy.json` (a `sato.policy/v1` file) from the working directory. Without one, the default policy is in force: network `fork`, which refuses every mainnet request. The user opts in to a real network by writing it into their own policy file; the agent must not write or edit that file on the user's behalf. A minimal Base mainnet policy the user can start from:
+The CLI reads `./policy.json` (a `sato.policy/v1` file) from the working directory. Without one, the default policy is in force: network `fork`, no chain or token allowlist and no spend limits. That default does not stop a Base swap from being prepared: `prepare` still returns a transaction with Base's real chain id (`8453`) and `policy.ok: true`, and `send_calls` would submit it to Base. This plugin therefore needs a policy file the user wrote, with `network` set to `mainnet` and their own limits, before it prepares anything to submit. The agent must not write or edit that file on the user's behalf. A minimal Base mainnet policy the user can start from:
 
 ```json
 {
@@ -112,12 +112,13 @@ When the taker's allowance to the venue's spender is below `sell_amount`, `prepa
 1. Get the user's address with Base MCP `get_wallets`.
 2. Resolve token addresses (ask the user, or read them from a source they name). Never default to a token.
 3. Run `read swap.quote` and show the quote, the venue and `fee_disclosure` verbatim.
-4. Run `prepare swap.prepare` with `taker` = the wallet from step 1.
-5. If the exit code is `2` or `policy.ok` is `false`: report every refusal (`rule`, `limit`, `observed`) and stop. Do not retry with changed numbers to get around a rule, and do not edit `policy.json`.
-6. Check `simulation` succeeded and `unsigned.chain` is the chain the user asked for. If not, stop and report.
-7. Show the user `summary`, `simulation`, `fee_disclosure` and the pre-flight result verbatim, and ask them to approve that exact intent.
-8. Submit `unsigned` through `send_calls` (see `## Submission`). The user approves in Base Account.
-9. If step 4 returned the approve transaction, wait for it to confirm, then run `prepare swap.prepare` again (steps 4–8) for the swap itself.
+4. Run `doctor --json` in the directory `prepare` will run in, and read `result`. Continue only if `policy.valid` is `true`, `policy.source` is `file` and `network` is `mainnet`. Otherwise (no `policy.json`, an invalid one, or another `network`) tell the user they need their own policy file with `network` set to `mainnet` and their own limits, point them to the sample in `## Installation`, then stop. Do not write or edit the file for them, and do not run `prepare`.
+5. Run `prepare swap.prepare` with `taker` = the wallet from step 1.
+6. If the exit code is `2` or `policy.ok` is `false`: report every refusal (`rule`, `limit`, `observed`) and stop. Do not retry with changed numbers to get around a rule, and do not edit `policy.json`.
+7. Check `simulation` succeeded and `unsigned.chain` is the chain the user asked for. If not, stop and report.
+8. Show the user `summary`, `simulation`, `fee_disclosure` and the pre-flight result verbatim, and ask them to approve that exact intent.
+9. Submit `unsigned` through `send_calls` (see `## Submission`). The user approves in Base Account.
+10. If step 5 returned the approve transaction, wait for it to confirm, then repeat steps 4–9 for the swap itself.
 
 ### Read
 
@@ -136,7 +137,11 @@ Map the `PreparedIntent.unsigned` object (only when `unsigned.kind` is `evm_tx`)
 | `calls[0].data` | `unsigned.data` |
 | `calls[0].value` | `unsigned.value` converted from a decimal wei string to hex (`"0"` → `"0x0"`, `"1000000000000000"` → `"0x38d7ea4c68000"`) |
 
-One intent is one call. Never merge calls from two different intents into one batch, never change `to`, `data` or `value`, and never submit an intent whose `policy.ok` is `false` or whose `expires_at` has passed. The approval and polling flow is in [../references/approval-mode.md](../references/approval-mode.md).
+One intent is one call. Never merge calls from two different intents into one batch, never change `to`, `data` or `value`, and never submit an intent whose `policy.ok` is `false` or whose `expires_at` has passed.
+
+Never submit an intent prepared without a policy file whose `network` is `mainnet`. `policy.ok: true` does not show this: under the default policy it is also `true`, and the transaction carries the same chain id. If you did not see `policy.source` `file` and `network` `mainnet` from `doctor --json` before that `prepare`, do not submit; go back to step 4 of the swap.
+
+The approval and polling flow is in [../references/approval-mode.md](../references/approval-mode.md).
 
 The kit's own `execute` command and its local receipt log are not used on this path: Base Account signs, and the Base MCP approval result is the record.
 
@@ -145,13 +150,19 @@ The kit's own `execute` command and its local receipt log are not used on this p
 **"Swap 10 USDC for WETH on Base, max 1% slippage."**
 1. `get_wallets` → address.
 2. `read swap.quote` with `sell_amount` `10000000`, `venue` `direct`; show the quote and fee disclosure.
-3. `prepare swap.prepare` with `slippage_bps` `100`.
-4. The result is the approve step: show `summary`; on approval, `send_calls` with that one call; wait for confirmation.
-5. `prepare swap.prepare` again → swap intent; show `summary`, `simulation`, `fee_disclosure`; on approval, `send_calls`.
+3. `doctor --json` → `policy.source` `file`, `network` `mainnet`; continue.
+4. `prepare swap.prepare` with `slippage_bps` `100`.
+5. The result is the approve step: show `summary`; on approval, `send_calls` with that one call; wait for confirmation.
+6. `doctor --json` again, then `prepare swap.prepare` → swap intent; show `summary`, `simulation`, `fee_disclosure`; on approval, `send_calls`.
+
+**"Swap 10 USDC for WETH on Base."** (the user has no `policy.json`)
+1. `doctor --json` → `policy.source` `default`, `network` `fork`.
+2. Say they need their own policy file with `network` `mainnet` and their own limits, show the sample, then stop. Nothing is prepared or submitted.
 
 **"Swap 500 USDC for ETH."** (above the user's `max_usd_per_trade` of 25)
-1. `prepare swap.prepare` exits `2` with a `max_usd_per_trade` refusal (limit `25`, observed `500`).
-2. Report the refusal as returned and stop. Do not split the trade into smaller ones to pass the rule.
+1. `doctor --json` → `policy.source` `file`, `network` `mainnet`; continue.
+2. `prepare swap.prepare` exits `2` with a `max_usd_per_trade` refusal (limit `25`, observed `500`).
+3. Report the refusal as returned and stop. Do not split the trade into smaller ones to pass the rule.
 
 **"What is my USDC balance on Base Sepolia?"**
 1. `get_wallets` → address.

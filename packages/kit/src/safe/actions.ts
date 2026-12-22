@@ -22,6 +22,7 @@ import {
   ActionInputError, EVM_CHAIN_IDS, VIEM_PIN, address, addressSchema, baseUnits, baseUnitsSchema, chainSchema, evmChain, hex, http, isoNow, obj,
 } from "../actions/_util.js";
 import type { EvmChain } from "../actions/_util.js";
+import { networkFact } from "../policy/chain-network.js";
 
 const INFO_ID = "safe.info";
 const PROPOSE_ID = "safe.propose";
@@ -328,7 +329,7 @@ export async function buildSafePropose(input: unknown, ctx: ActionContext): Prom
     facts: {
       action: PROPOSE_ID,
       chain,
-      network: ctx.policy.network,
+      network: networkFact(ctx.policy.network, chain),
       ...(sendsValue ? { token: NATIVE[chain], token_amount_base_units: call.value } : {}),
       // A native amount is priced by no source here: stated as unknown, never guessed. A zero-value call moves no native funds.
       usd_value: sendsValue ? null : 0,

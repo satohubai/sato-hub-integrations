@@ -9,6 +9,7 @@ import { encodeFunctionData } from "viem";
 import { ACTION_SCHEMA_ID, odaIdToToolName } from "../spec/index.js";
 import type { ActionDescriptor, UnsignedEvmTx } from "../spec/index.js";
 import type { ActionContext, PrepareAction, PrepareBuild } from "../types.js";
+import { networkFact } from "../policy/chain-network.js";
 import { ActionInputError, EVM_CHAIN_IDS, VIEM_PIN, address, addressSchema, chainSchema, obj } from "./_util.js";
 import type { EvmChain } from "./_util.js";
 import { ERC8004_CHAINS, ERC8004_IDENTITY_REGISTRY } from "./erc8004_lookup.js";
@@ -88,7 +89,7 @@ export async function buildErc8004Register(input: unknown, ctx: ActionContext): 
     params,
     unsigned,
     facts: {
-      action: ID, chain, network: ctx.policy.network,
+      action: ID, chain, network: networkFact(ctx.policy.network, chain),
       // register is non-payable: the value transferred is zero (gas is not counted here, as for every action).
       usd_value: 0, usd_spent_today: null, contract: ERC8004_IDENTITY_REGISTRY,
     },

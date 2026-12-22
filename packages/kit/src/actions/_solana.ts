@@ -5,7 +5,7 @@
 // Venue-neutral (scope §0.3): the Sato quote carries Sato's fee sentence
 // verbatim; the Jupiter quote is requested with NO platformFeeBps, so no Sato
 // fee rides on it. Nothing here orders, scores or compares the two.
-import type { OdaChain, PolicyNetwork } from "../spec/index.js";
+import type { OdaChain } from "../spec/index.js";
 import type { ActionContext, SolanaCluster, SolanaRpc } from "../types.js";
 import { ActionInputError, errorMessage, http } from "./_util.js";
 import { SOLANA_PUBKEY_PATTERN, WSOL_MINT, isPubkey } from "../solana/codec.js";
@@ -47,11 +47,6 @@ export function cluster(v: unknown, allowed: readonly SolanaCluster[], action: s
 export function pubkey(v: unknown, field: string, action: string): string {
   if (!isPubkey(v)) throw new ActionInputError(`${action}: ${field} must be a base58 Solana public key`);
   return v;
-}
-
-/** The network the chain itself is on; the pre-flight compares it with the policy's. */
-export function networkOf(chain: SolanaCluster): PolicyNetwork {
-  return chain === "solana" ? "mainnet" : "testnet";
 }
 
 export function solanaRpcFor(ctx: ActionContext, chain: SolanaCluster, action: string): SolanaRpc {

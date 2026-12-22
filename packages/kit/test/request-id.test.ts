@@ -32,7 +32,8 @@ function payAction(id: string, built: Built): PrepareAction<typeof PAY> {
       const usd = Number(input.amount);
       if (built.hold) await built.hold();
       return {
-        params: { ...input }, unsigned: { ...tx, to: input.to as `0x${string}`, value: input.amount },
+        params: { ...input },
+        unsigned: { ...tx, ...(input.chain === "base" ? { chain: "base", chain_id: 8453 } : {}), to: input.to as `0x${string}`, value: input.amount },
         facts: { action: id, chain: "base-sepolia", network: "fork", usd_value: usd, usd_spent_today: 0 },
         summary: `Pay ${input.amount}`, fee_disclosure: null,
       };
@@ -343,6 +344,28 @@ each("the policy moved after the send: executed and uncertain come back as they 
     assert.equal(sent.length, 1);
   }
 });
+
+test("a mainnet payment refused at execute under fork, after the move to mainnet: conflict, then one send under a new request_id", () => inTemp(async (dir) => {
+  const stores = STORE_KINDS["file store"]!(dir);
+  const sent: string[] = [];
+  const signer = stubSigner(sent, { testOnly: false });
+  const pay = { ...PAY, chain: "base" };
+  const fork = payKit(stores, { signer });
+  const main = payKit(stores, { signer, policy: MAINNET });
+  const old = await prep(fork, pay);
+  await assert.rejects(fork.execute({ intent_id: old.intent_id }), /network_mainnet_not_enabled/);
+  assert.equal((await prep(fork, pay)).request?.state, "prepared"); // the refusal left it unused
+  const e = await thrown<{ code: string }>(prep(main, pay));
+  assert.equal(e.code, "idempotency_conflict");
+  assert.match(e.message, /fork.*mainnet.*new request_id/);
+  const next = await prep(main, pay, { request_id: "second" });
+  assert.equal((next as unknown as { policy_network: string }).policy_network, "mainnet");
+  await main.execute({ intent_id: next.intent_id });
+  // And back to fork: the sent one still comes back as sent, with the network it was prepared under.
+  const back = await prep(fork, pay, { request_id: "second" });
+  assert.deepEqual([back.intent_id, back.request?.state, (back as unknown as { policy_network: string }).policy_network], [next.intent_id, "executed", "mainnet"]);
+  assert.equal(sent.length, 1);
+}));
 
 each("changed terms are a conflict after the send too", async (stores) => {
   const kit = payKit(stores);

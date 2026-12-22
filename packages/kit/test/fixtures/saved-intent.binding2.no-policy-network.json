@@ -1,0 +1,79 @@
+{
+  "intent": {
+    "intent_id": "si_tYLSU8U5HZjxVctgtuLSu4yy0arWQB_DXHYK_voYoI8",
+    "action": "test.send",
+    "expires_at": "2026-09-26T12:05:00.000Z",
+    "summary": "Send 1000 wei",
+    "policy": {
+      "ok": true,
+      "refusals": []
+    },
+    "simulation": {
+      "ok": true,
+      "method": "eth_call",
+      "block": "1",
+      "gas_estimate": "21000",
+      "error": null,
+      "as_of": "2026-09-26T12:00:00.000Z"
+    },
+    "fee_disclosure": null,
+    "unsigned": {
+      "kind": "evm_tx",
+      "chain": "base-sepolia",
+      "chain_id": 84532,
+      "from": null,
+      "to": "0x000000000000000000000000000000000000dEaD",
+      "data": "0x",
+      "value": "1000"
+    }
+  },
+  "params": {
+    "binding": 2,
+    "params": {
+      "amount": "1000"
+    },
+    "unsigned": {
+      "kind": "evm_tx",
+      "chain": "base-sepolia",
+      "chain_id": 84532,
+      "from": null,
+      "to": "0x000000000000000000000000000000000000dEaD",
+      "data": "0x",
+      "value": "1000"
+    },
+    "usd_value": 1,
+    "facts": {
+      "action": "test.send",
+      "chain": "base-sepolia",
+      "network": "fork",
+      "usd_value": 1
+    },
+    "simulation": {
+      "ok": true,
+      "method": "eth_call",
+      "block": "1",
+      "gas_estimate": "21000",
+      "error": null,
+      "as_of": "2026-09-26T12:00:00.000Z"
+    },
+    "ttl_s": 300,
+    "summary": "Send 1000 wei",
+    "verdict": {
+      "ok": true,
+      "refusals": []
+    },
+    "fee_disclosure": null
+  },
+  "params_digest": "sha256:ee3592ba10790fd13bedeeb091730218a0a0d60e3c94870fff865ef6edfa90e8",
+  "unsigned": {
+    "kind": "evm_tx",
+    "chain": "base-sepolia",
+    "chain_id": 84532,
+    "from": null,
+    "to": "0x000000000000000000000000000000000000dEaD",
+    "data": "0x",
+    "value": "1000"
+  },
+  "nonce": "d-ldcjwLDZJhtuHOjNu4rw",
+  "expires_at_ms": 1790424300000
+}

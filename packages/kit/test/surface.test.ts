@@ -1,5 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   DEFAULT_TOOL_NAMES, INTENT_ID_RE, SERVER_INSTRUCTIONS, SERVER_INSTRUCTIONS_MAX, TOOL_NAME_MAX, TOOL_NAME_RE,
   approvalHints, buildStatus, coreActions, lintDescription, lintPortableSchema, parsePolicyFile, resolveTool, toolDefinitions,
@@ -78,6 +80,14 @@ test("server instructions fit and carry no banned copy", () => {
   assert.match(SERVER_INSTRUCTIONS, /fork by default/);
   assert.match(SERVER_INSTRUCTIONS, /intent_id/);
   assert.match(SERVER_INSTRUCTIONS, /"direct"/);
+});
+
+test("the server instructions and the skill say a prepared transaction carries the real chain id under fork", () => {
+  const skill = readFileSync(join(process.cwd(), "skill", "SKILL.md"), "utf8").replace(/\s+/g, " ");
+  const said = "Prepared transactions still carry the real chain id, so do not submit `unsigned` through another wallet unless policy.json says mainnet.";
+  assert.ok(SERVER_INSTRUCTIONS.includes(said));
+  assert.ok(skill.replace(/`policy\.json`/g, "policy.json").includes(said));
+  assert.doesNotMatch(SERVER_INSTRUCTIONS, /nothing reaches a real chain/);
 });
 
 test("resolveTool takes an ODA id or a tool name", () => {

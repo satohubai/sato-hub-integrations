@@ -11,9 +11,10 @@
 import { ACTION_SCHEMA_ID, odaIdToToolName } from "../spec/index.js";
 import type { ActionDescriptor, UnsignedSolanaTx } from "../spec/index.js";
 import type { ActionContext, PrepareAction, PrepareBuild, SolanaCluster } from "../types.js";
+import { chainNetwork } from "../policy/chain-network.js";
 import { ActionInputError, baseUnits, obj } from "./_util.js";
 import {
-  SOLANA_CLUSTERS, baseUnitsToNumber, cluster, clusterSchema, networkOf, pubkey, pubkeySchema, solanaRpcFor, stableOf,
+  SOLANA_CLUSTERS, baseUnitsToNumber, cluster, clusterSchema, pubkey, pubkeySchema, solanaRpcFor, stableOf,
 } from "./_solana.js";
 import {
   SYSTEM_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, associatedTokenAddress, compileUnsignedLegacyTx, createAtaIx,
@@ -184,7 +185,8 @@ export async function buildSolanaTransfer(input: unknown, ctx: ActionContext): P
     facts: {
       action: ID,
       chain,
-      network: networkOf(chain),
+      // The cluster's own network under every policy, fork included: there is no Solana fork mode.
+      network: chainNetwork(chain),
       // The pre-flight checks allow_tokens against "<chain>:<token>", i.e. "solana:<mint>" (or "solana:SOL").
       token: mint ?? "SOL",
       token_amount_base_units: amount,

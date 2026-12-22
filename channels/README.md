@@ -45,7 +45,8 @@ anywhere.** Every submission below is a step the owner takes, from the account n
 - **What:** a create-eth extension that adds `@satohub/kit` to `packages/nextjs`, a server route
   that prepares one swap with no signer, a `useGuardedSwap` hook, a **Guarded swap** page, a menu
   link, and README/AGENTS.md sections (including what it does NOT do). Only an intent that passed
-  the pre-flight, simulated successfully and has not expired can be sent to the connected wallet.
+  the pre-flight, simulated successfully and has not expired can be sent to the connected wallet,
+  on chain id 31337 unless `policy.json` says `testnet` or `mainnet`.
 - **Verified here (keyless):** create-eth's documented local test —
   `yarn build:dev`, extension copied to `externalExtensions/sato-kit`,
   `yarn cli ../sato-se2-test -e sato-kit --dev --skip-install -s none` — generated a project with

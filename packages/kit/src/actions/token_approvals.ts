@@ -14,6 +14,7 @@ import { encodeFunctionData, erc20Abi, maxUint256 } from "viem";
 import { ACTION_SCHEMA_ID, odaIdToToolName } from "../spec/index.js";
 import type { ActionDescriptor, UnsignedEvmTx } from "../spec/index.js";
 import type { ActionContext, PrepareAction, PrepareBuild, ReadAction } from "../types.js";
+import { networkFact } from "../policy/chain-network.js";
 import {
   ActionInputError, EVM_CHAINS, EVM_CHAIN_IDS, VIEM_PIN, address, addressSchema, chainSchema, evmChain, isoNow, obj,
 } from "./_util.js";
@@ -234,7 +235,7 @@ export async function buildTokenRevoke(input: unknown, ctx: ActionContext): Prom
     facts: {
       action: REVOKE_ID,
       chain,
-      network: ctx.policy.network,
+      network: networkFact(ctx.policy.network, chain),
       token,
       token_amount_base_units: "0",
       // A revoke moves no tokens: the value transferred is zero (gas is not counted here, as for every action).

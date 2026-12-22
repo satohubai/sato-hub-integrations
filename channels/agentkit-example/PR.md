@@ -26,7 +26,7 @@ Prompt: What is my ETH balance on Base Sepolia?
 <paste agent output>
 
 Prompt: Prepare a swap of 10 USDC for WETH on Base.
-<paste agent output: refused with network_mainnet_not_enabled>
+<paste agent output: refused with chain_allowlist and max_usd_per_trade>
 ```
 
 ## Checklist

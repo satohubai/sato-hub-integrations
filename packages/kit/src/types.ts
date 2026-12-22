@@ -87,6 +87,11 @@ export interface Signer {
    * in-memory intent store and receipt log; any other signer needs durable ones,
    * or execute refuses (the daily USD total would otherwise read zero after a
    * restart). Absent = can move real funds.
+   *
+   * SELF-DECLARED: the kit cannot check it. Under a `fork` or `testnet` policy
+   * execute refuses a payload for a mainnet (`network_mainnet_not_enabled`),
+   * except when the signer sets this, so a signer that sets it and still signs
+   * for a mainnet removes that refusal.
    */
   testOnly?: boolean;
 }
@@ -122,9 +127,17 @@ export type PreflightResult = { ok: boolean; refusals: Refusal[] };
 /** Pure: same policy + facts -> same result. Implemented in src/policy/preflight.ts. */
 export type EvaluatePreflight = (policy: SatoPolicy, facts: PreflightFacts) => PreflightResult;
 
+/**
+ * What prepare returns: the spec's PreparedIntent plus the network of the
+ * policy it was prepared under. The network is also inside params_digest, so
+ * the intent id's HMAC covers it. Absent on an intent saved before the kit
+ * recorded it; a reader treats absent as "not mainnet".
+ */
+export type KitPreparedIntent = PreparedIntent & { policy_network?: PolicyNetwork };
+
 /** What the intent store keeps per prepared intent. `intent_id` is the secret-bound HMAC id. */
 export type IntentRecord = {
-  intent: PreparedIntent;
+  intent: KitPreparedIntent;
   /** The action's params, exactly as digested into params_digest. */
   params: unknown;
   params_digest: string;
@@ -173,7 +186,7 @@ export type RequestState = {
 };
 
 /** prepare's result. `request` is present only when the caller gave a request_id. */
-export type PreparedRequest = PreparedIntent & { request?: RequestState };
+export type PreparedRequest = KitPreparedIntent & { request?: RequestState };
 
 export interface IntentStore {
   put(record: IntentRecord): Promise<void>;

@@ -9,8 +9,11 @@ import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { attachToSatoOs, proposeIntent, readSatoOsConfig, proposalArguments, SatoOsError, SATO_OS_PROPOSAL_TOOL } from "../src/sato-os/index.js";
-import type { PreparedIntent } from "../src/spec/index.js";
+import type { KitPreparedIntent } from "../src/types.js";
 import { KIT_USER_AGENT } from "../src/version.js";
+import { createKit } from "../src/kit.js";
+import type { PrepareAction } from "../src/types.js";
+import { SECRET, okSim, policy, rpc, sendAction } from "./kit-fixtures.js";
 
 const TOKEN = "sato_os_testtoken_0123456789abcdef";
 type Seen = { path: string; headers: IncomingMessage["headers"]; body: any };
@@ -69,7 +72,8 @@ after(async () => {
 });
 
 const NOW = Date.parse("2026-09-28T12:00:00Z");
-function intent(over: Partial<PreparedIntent> = {}): PreparedIntent {
+/** A Base intent prepared under a mainnet policy, which is what a hand-off to a live Sato OS carries. */
+function intent(over: Partial<KitPreparedIntent> = {}): KitPreparedIntent {
   return {
     intent_id: "sha256:abc",
     action: "sato.swap",
@@ -79,6 +83,7 @@ function intent(over: Partial<PreparedIntent> = {}): PreparedIntent {
     simulation: { ok: true, method: "eth_call", block: "123", gas_estimate: "150000", error: null, as_of: "2026-09-28T12:00:00Z" },
     fee_disclosure: { venue: "x", fee_bps: 0, fee_recipient: null, statement: "no fee", direct_quote_available: true },
     unsigned: { kind: "evm_tx", chain: "base", chain_id: 8453, from: null, to: "0x0000000000000000000000000000000000000001", data: "0xdeadbeef", value: "0" },
+    policy_network: "mainnet",
     ...over,
   };
 }
@@ -140,7 +145,7 @@ test("propose: long calldata keeps agentReason within Sato OS's 2000 chars; full
 });
 
 test("an intent given back for a repeated request_id is proposed only while it is still prepared", async () => {
-  const at = (state: string) => ({ ...intent(), request: { request_id: "order-1", replayed: true, state, receipt: null, durable: true } }) as PreparedIntent;
+  const at = (state: string) => ({ ...intent(), request: { request_id: "order-1", replayed: true, state, receipt: null, durable: true } }) as KitPreparedIntent;
   const count = seen.length;
   for (const state of ["refused", "expired", "in_flight", "uncertain", "executed", "not_sent"]) {
     await assert.rejects(proposeIntent(at(state), { baseUrl: base, token: TOKEN, clock: () => NOW }), (e: unknown) => e instanceof SatoOsError && e.code === "refused_intent", state);
@@ -156,6 +161,48 @@ test("a refused intent is never proposed (no request leaves)", async () => {
   await assert.rejects(proposeIntent(refused, { baseUrl: base, token: TOKEN, clock: () => NOW }), (e: unknown) => e instanceof SatoOsError && e.code === "refused_intent");
   await assert.rejects(proposeIntent(intent(), { baseUrl: base, token: TOKEN, clock: () => Date.parse("2026-09-28T13:00:00Z") }), (e: unknown) => e instanceof SatoOsError && e.code === "expired_intent");
   assert.equal(seen.length, n);
+});
+
+const evm = (chain: string, chain_id: number): KitPreparedIntent["unsigned"] =>
+  ({ kind: "evm_tx", chain, chain_id, from: null, to: "0x0000000000000000000000000000000000000001", data: "0x", value: "0" });
+const x402 = (network: string): KitPreparedIntent["unsigned"] =>
+  ({ kind: "x402_payment", network, resource: "https://api.example/paid", pay_to: "0x0000000000000000000000000000000000000003", asset: "0x0000000000000000000000000000000000000004", amount: "10000" });
+const propose = (i: KitPreparedIntent) => proposeIntent(i, { baseUrl: base, token: TOKEN, clock: () => NOW });
+
+test("a mainnet payload is proposed only when the intent records a mainnet policy", async () => {
+  const n = seen.length;
+  for (const unsigned of [evm("base", 8453), evm("bnb", 56), evm("base-sepolia", 8453), x402("base"), x402("eip155:8453"), x402("eip155:56")]) {
+    // undefined: an intent saved before the kit recorded the network.
+    for (const policy_network of ["fork", "testnet", undefined, "Mainnet"] as KitPreparedIntent["policy_network"][]) {
+      await assert.rejects(propose(intent({ unsigned, policy_network })), (e: unknown) =>
+        e instanceof SatoOsError && e.code === "refused_intent" && /network_mainnet_not_enabled/.test(e.message), JSON.stringify({ unsigned, policy_network }));
+    }
+  }
+  assert.equal(seen.length, n, "a request left");
+  for (const unsigned of [evm("base", 8453), x402("eip155:8453")]) assert.equal((await propose(intent({ unsigned }))).proposal_id, "int-42");
+});
+
+test("a test-chain payload is proposed whatever network the intent records", async () => {
+  for (const unsigned of [evm("base-sepolia", 84532), x402("base-sepolia"), x402("eip155:84532")]) {
+    for (const policy_network of ["fork", "testnet", "mainnet", undefined] as const) {
+      assert.equal((await propose(intent({ unsigned, policy_network }))).proposal_id, "int-42");
+    }
+  }
+});
+
+test("an intent the kit prepares under the default fork policy with a mainnet chain is not proposed", async () => {
+  const act: PrepareAction<object> = {
+    ...sendAction,
+    async build() { return { ...(await sendAction.build({ amount: "1" }, {} as never)), unsigned: evm("base", 8453) }; },
+  };
+  const kit = (network: "fork" | "mainnet") => createKit({ policy: { ...policy, network }, rpc, secret: SECRET, clock: () => NOW, actions: [act], simulate: async () => okSim });
+  const n = seen.length;
+  const p = await kit("fork").prepare("test.send", {});
+  assert.equal(p.policy.ok, true);
+  await assert.rejects(propose(p), /network_mainnet_not_enabled/);
+  assert.equal(seen.length, n);
+  await propose(await kit("mainnet").prepare("test.send", {}));
+  assert.equal(seen.at(-1)!.body.params.arguments.satoKitIntent.policy_network, "mainnet");
 });
 
 test("a bad token is a hard error, not a fallback", async () => {

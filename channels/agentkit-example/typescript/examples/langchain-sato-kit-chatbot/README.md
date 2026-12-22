@@ -14,16 +14,18 @@ wallet provider (here CDP) holds the key and applies its own policies.
 
 - "What is my ETH balance on Base Sepolia?" (`chain_read`)
 - "Quote a swap of 10 USDC for WETH on Base." (`swap_quote`)
-- "Prepare that swap." (`swap_prepare`: refused by the pre-flight with `network_mainnet_not_enabled`,
-  because `policy.json` allows `testnet` only. The refusal names its rule, limit and observed value.)
+- "Prepare that swap." (`swap_prepare`: refused by the pre-flight with `chain_allowlist`, because
+  `policy.json` allows `base-sepolia` only, and with `max_usd_per_trade`, because 10 USDC is over its
+  $5 limit. Each refusal names its rule, limit and observed value.)
 - "Look up ERC-8004 agent 1." (`erc8004_lookup`)
 
 ## What it does NOT do
 
 - It does not sign without a person: `execute` and the signer both ask at the terminal, and only an
   explicit `y` approves. There is no autonomous mode.
-- It does not run on mainnet: `policy.json` says `"network": "testnet"`. Mainnet needs the person to
-  change that file.
+- It does not prepare or send mainnet transactions: `policy.json` allows `base-sepolia` only
+  (`allow_chains`), and its `network` is `testnet`. Mainnet needs the person to change both. Reads and
+  quotes can still ask about mainnet chains.
 - It does not treat the pre-flight as enforcement. What enforces is the wallet provider and its
   policies.
 - It does not estimate an unknown USD value: with `unknown_verdict: "refuse"` such a trade is refused.

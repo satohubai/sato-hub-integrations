@@ -15,6 +15,7 @@ import { encodeFunctionData, erc20Abi } from "viem";
 import { ACTION_SCHEMA_ID, odaIdToToolName } from "../spec/index.js";
 import type { ActionDescriptor, FeeDisclosure, UnsignedEvmTx } from "../spec/index.js";
 import type { ActionContext, PrepareAction, PrepareBuild } from "../types.js";
+import { networkFact } from "../policy/chain-network.js";
 import { ActionInputError, EVM_CHAIN_IDS, SWAP_CHAINS, VIEM_PIN, classifyRpcError, isoNow } from "./_util.js";
 import { NO_SATO_FEE_STATEMENT, lifiQuote, satoQuote, zeroexQuote } from "./_venues.js";
 import type { SwapQuote } from "./_venues.js";
@@ -259,7 +260,7 @@ export async function buildSwapPrepare(input: unknown, ctx: ActionContext): Prom
     facts: {
       action: ID,
       chain: request.chain,
-      network: ctx.policy.network,
+      network: networkFact(ctx.policy.network, request.chain),
       token: request.sell_token,
       token_amount_base_units: request.sell_amount,
       usd_value: usd.usd_value,

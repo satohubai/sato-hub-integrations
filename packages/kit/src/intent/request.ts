@@ -73,7 +73,7 @@ function normalized(v: unknown, path: string): unknown {
 }
 
 /** Digest of what the caller asked for. Object key order and undefined properties do not count (canonicalJson). */
-export function termsDigest(terms: { action: string; network: string; input: unknown }): string {
+export function termsDigest(terms: { action: string; policy_network: string; input: unknown }): string {
   return paramsDigest(normalized(terms, "terms"));
 }
 

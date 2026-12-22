@@ -110,6 +110,31 @@ test("Base MCP plugin: canonical sections in canonical order", () => {
   assert.match(body, /Target tool: \*\*`send_calls`\*\*/);
 });
 
+test("Base MCP plugin: checks for the user's own mainnet policy file before prepare and before send_calls", () => {
+  const md = readFileSync(join(root, "base-mcp", "sato-kit.md"), "utf8");
+  const between = (from, to) => md.slice(md.indexOf(from), md.indexOf(to, md.indexOf(from) + from.length));
+
+  // The default policy (`fork`) prepares a Base swap with Base's own chain id, so no text may say otherwise.
+  assert.doesNotMatch(md, /refuses every mainnet request/);
+  const install = between("## Installation", "## Surface Routing");
+  assert.match(install, /network `fork`/);
+  assert.match(install, /8453/);
+  assert.match(install, /must not write or edit/);
+
+  // Orchestration: the policy step comes before the first prepare, reads doctor, and stops.
+  const swap = between("### Swap", "### Read").split("\n").filter((l) => /^\d+\. /.test(l));
+  const policyStep = swap.findIndex((l) => l.includes("doctor --json"));
+  const prepareStep = swap.findIndex((l) => l.includes("prepare swap.prepare"));
+  assert.ok(policyStep >= 0 && policyStep < prepareStep, "policy step before prepare");
+  assert.match(swap[policyStep], /`policy\.source` is `file`/);
+  assert.match(swap[policyStep], /`network` is `mainnet`/);
+  assert.match(swap[policyStep], /stop/);
+  swap.forEach((l, i) => assert.ok(l.startsWith(`${i + 1}. `), l));
+
+  const submission = between("## Submission", "## Example Prompts");
+  assert.match(submission, /never submit an intent prepared without a policy file whose `network` is `mainnet`/i);
+});
+
 // ── skills ───────────────────────────────────────────────────────────────────
 
 test("ClawHub SKILL.md is the kit skill with ClawHub's two frontmatter changes, and is current", () => {
@@ -167,13 +192,58 @@ function preparedIntent(over = {}) {
 
 test("walletTxFor: only a passed, simulated, unexpired EVM intent becomes a wallet request", async () => {
   const { walletTxFor } = await import(join(build, "scaffold-eth-extension/extension/packages/nextjs/utils/sato/walletTx.js"));
-  const ok = walletTxFor(preparedIntent(), NOW);
+  const ok = walletTxFor(preparedIntent(), "mainnet", NOW);
   assert.deepEqual(ok, { tx: { to: "0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae", data: "0xabcdef", value: 0n, chainId: 8453 } });
-  assert.ok("blocked" in walletTxFor(preparedIntent({ policy: { ok: false, refusals: [{ rule: "max_usd_per_trade", limit: "25", observed: "500", message: "" }] } }), NOW));
-  assert.ok("blocked" in walletTxFor(preparedIntent({ simulation: null }), NOW));
-  assert.ok("blocked" in walletTxFor(preparedIntent({ simulation: { ...preparedIntent().simulation, ok: false, error: "revert" } }), NOW));
-  assert.ok("blocked" in walletTxFor(preparedIntent({ expires_at: new Date(NOW - 1).toISOString() }), NOW));
-  assert.ok("blocked" in walletTxFor(preparedIntent({ unsigned: { kind: "x402_payment", network: "base", resource: "x", pay_to: "0x", asset: "0x", amount: "1" } }), NOW));
+  for (const network of ["mainnet", "fork"]) {
+    assert.ok("blocked" in walletTxFor(preparedIntent({ policy: { ok: false, refusals: [{ rule: "max_usd_per_trade", limit: "25", observed: "500", message: "" }] } }), network, NOW));
+    assert.ok("blocked" in walletTxFor(preparedIntent({ simulation: null }), network, NOW));
+    assert.ok("blocked" in walletTxFor(preparedIntent({ simulation: { ...preparedIntent().simulation, ok: false, error: "revert" } }), network, NOW));
+    assert.ok("blocked" in walletTxFor(preparedIntent({ expires_at: new Date(NOW - 1).toISOString() }), network, NOW));
+    assert.ok("blocked" in walletTxFor(preparedIntent({ unsigned: { kind: "x402_payment", network: "base", resource: "x", pay_to: "0x", asset: "0x", amount: "1" } }), network, NOW));
+  }
+});
+
+test("walletTxFor: the policy's network decides the chain id, and no network means no wallet request", async () => {
+  const { walletTxFor } = await import(join(build, "scaffold-eth-extension/extension/packages/nextjs/utils/sato/walletTx.js"));
+  const on = (chain, chain_id) => preparedIntent({ unsigned: { ...preparedIntent().unsigned, chain, chain_id } });
+
+  // fork: the local node's id, never the real chain's, whichever chain was forked.
+  for (const i of [on("base", 8453), on("ethereum", 1), on("base-sepolia", 84532)]) {
+    assert.equal(walletTxFor(i, "fork", NOW).tx?.chainId, 31337);
+  }
+  // testnet: test chains only. The pinned kit does not refuse a mainnet chain here itself.
+  assert.equal(walletTxFor(on("base-sepolia", 84532), "testnet", NOW).tx?.chainId, 84532);
+  for (const i of [on("base", 8453), on("ethereum", 1), on("base-sepolia", 8453), on("somechain", 424242)]) {
+    assert.match(walletTxFor(i, "testnet", NOW).blocked ?? "", /testnet/);
+  }
+  // missing or unknown: blocked.
+  for (const network of [undefined, null, "", "Mainnet", "devnet", "toString"]) {
+    assert.match(walletTxFor(preparedIntent(), network, NOW).blocked ?? "", /network/, String(network));
+  }
+  // wagmi skips its wallet-chain check when the chain id is undefined or 0, so neither may get through.
+  for (const id of [undefined, null, 0, -1, 1.5, "8453", NaN]) {
+    assert.ok("blocked" in walletTxFor(on("base", id), "mainnet", NOW), String(id));
+  }
+});
+
+test("Scaffold-ETH extension: the hook and the page send only what walletTxFor returned for the server's network", () => {
+  const hook = readFileSync(join(ext, "packages/nextjs/hooks/sato/useGuardedSwap.ts"), "utf8");
+  assert.deepEqual(hook.match(/sendTransactionAsync\([^)]*\)/g), ["sendTransactionAsync(w.tx)"]);
+  assert.match(hook, /walletTxFor\(intent, network\)/);
+  const page = readFileSync(join(ext, "packages/nextjs/app/sato-swap/page.tsx"), "utf8");
+  assert.match(page, /walletTxFor\(intent, network\)/);
+  assert.match(page, /send\(intent, network\)/);
+  assert.doesNotMatch(page, /sendTransaction/);
+});
+
+test("Scaffold-ETH extension docs: the local fork runs on chain id 31337", async () => {
+  const { extraContents } = await import(join(ext, "README.md.args.mjs"));
+  assert.match(extraContents, /anvil --fork-url <your Base RPC URL> --chain-id 31337 --port 8545/);
+  const { extraSections } = await import(join(ext, "AGENTS.md.args.mjs"));
+  for (const md of [extraContents, extraSections]) {
+    assert.match(md, /31337/);
+    assert.doesNotMatch(md, /keeping Base's chain id|does not keep (your|the) wallet off mainnet/);
+  }
 });
 
 function fakeClient(impl) {
@@ -199,7 +269,7 @@ const SWAP = {
   venue: "lifi",
 };
 
-test("prepareGuardedSwap (fixtures): a passing swap is sendable; a failed simulation is not", async () => {
+test("prepareGuardedSwap (fixtures): under fork a passing swap goes to chain 31337, not 8453; a failed simulation goes nowhere", async () => {
   const { buildGuardedSwapKit, prepareGuardedSwap, walletTxFor } = await import(join(build, "scaffold-eth-extension/extension/packages/nextjs/utils/sato/guardedSwap.js"));
   const policy = JSON.parse(readFileSync(join(ext, "packages/nextjs/policy.json"), "utf8"));
   const good = fakeClient({ readContract: async () => 10n ** 30n, getBlockNumber: async () => 1n, call: async () => ({ data: "0x" }), estimateGas: async () => 200000n });
@@ -207,7 +277,13 @@ test("prepareGuardedSwap (fixtures): a passing swap is sendable; a failed simula
   const r = await prepareGuardedSwap(kitOk, SWAP);
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.equal(r.intent.policy.ok, true, JSON.stringify(r.intent.policy));
-  assert.ok("tx" in walletTxFor(r.intent, NOW));
+  assert.equal(r.network, "fork");
+  assert.equal(r.intent.unsigned.chain_id, 8453, "the kit's payload keeps the real chain id");
+  assert.equal(walletTxFor(r.intent, r.network, NOW).tx?.chainId, 31337);
+
+  const live = await prepareGuardedSwap(buildGuardedSwapKit({ policy: { ...policy, network: "mainnet" }, rpcUrl: () => "http://rpc.invalid", fetch: lifiFetch, clock, makeClient: () => good }), SWAP);
+  assert.equal(live.network, "mainnet");
+  assert.equal(walletTxFor(live.intent, live.network, NOW).tx?.chainId, 8453);
 
   const reverting = fakeClient({ readContract: async () => 10n ** 30n, getBlockNumber: async () => 1n, call: async () => { throw new Error("execution reverted"); }, estimateGas: async () => 200000n });
   const kitBad = buildGuardedSwapKit({ policy, fetch: lifiFetch, clock, makeClient: () => reverting });
@@ -215,7 +291,7 @@ test("prepareGuardedSwap (fixtures): a passing swap is sendable; a failed simula
   assert.equal(r2.ok, true);
   assert.equal(r2.intent.policy.ok, false);
   assert.ok(r2.intent.policy.refusals.some((x) => x.rule.startsWith("simulation")), JSON.stringify(r2.intent.policy.refusals));
-  assert.ok("blocked" in walletTxFor(r2.intent, NOW));
+  assert.ok("blocked" in walletTxFor(r2.intent, r2.network, NOW));
 });
 
 test("prepareGuardedSwap (fixtures): the per-trade cap refuses and names the rule", async () => {
@@ -260,6 +336,26 @@ test("x402 pre-flight: over the budget or over the USD cap, nothing is approved 
   const capped = await preflightPayment(buildX402Kit({ policy: { ...cfPolicy(), max_usd_per_trade: 0.005 }, fetch: x402Fetch, clock }), { url: URL402, maxAmountBaseUnits: "100000" });
   assert.equal(capped.ok, false);
   assert.ok(capped.refusals.some((r) => r.rule === "max_usd_per_trade"), JSON.stringify(capped));
+});
+
+test("x402 pre-flight: a Base payment is refused unless the policy's network is mainnet, even with base allowed", async () => {
+  const { buildX402Kit, preflightPayment } = await import(join(build, "cloudflare-agents-x402/src/guard.js"));
+  const onBase = async () => new Response(JSON.stringify(fixture("x402-v1-body.json")), { status: 402, headers: { "content-type": "application/json" } });
+  const pay = (policy) => preflightPayment(buildX402Kit({ policy, fetch: onBase, clock }), { url: URL402, maxAmountBaseUnits: "50000" });
+  const { network: _shipped, ...noNetwork } = { ...cfPolicy(), allow_chains: ["base"] };
+  for (const policy of [noNetwork, { ...noNetwork, network: "fork" }, { ...noNetwork, network: "testnet" }]) {
+    const pre = await pay(policy);
+    assert.equal(pre.ok, false, JSON.stringify(policy));
+    assert.deepEqual(pre.refusals.map((r) => r.rule), ["network_mainnet_not_enabled"]);
+  }
+  assert.equal((await pay({ ...noNetwork, network: "mainnet" })).ok, true);
+  // No policy at all is an error, not a default.
+  assert.throws(() => buildX402Kit({ policy: undefined }), /schema must be/);
+
+  // The pinned release does not have that rule on this path, and the README has to say so.
+  const readme = readFileSync(join(root, "cloudflare-agents-x402", "README.md"), "utf8").replace(/\s+/g, " ");
+  assert.match(readme, new RegExp(`pinned \`@satohub/kit\` ${kitPkg.version.replace(/\./g, "\\.")}`));
+  assert.match(readme, /network_mainnet_not_enabled/);
 });
 
 // ── AgentKit example ─────────────────────────────────────────────────────────

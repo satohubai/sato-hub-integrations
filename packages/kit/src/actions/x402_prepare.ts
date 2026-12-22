@@ -19,6 +19,7 @@
 import { ACTION_SCHEMA_ID, allowlistPermits, odaIdToToolName } from "../spec/index.js";
 import type { ActionDescriptor, OdaChain, Refusal, UnsignedX402Payment } from "../spec/index.js";
 import type { ActionContext, PrepareAction, PrepareBuild } from "../types.js";
+import { chainNetwork } from "../policy/chain-network.js";
 import { ActionInputError, ActionRefusedError, baseUnits, http, obj } from "./_util.js";
 
 const ID = "x402.prepare";
@@ -44,6 +45,11 @@ const NETWORKS: Record<string, OdaChain> = {
   "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp": "solana",
   "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1": "solana-devnet",
 };
+
+/** The ODA chain an x402 network id names, or null when the kit does not know the id. */
+export function x402Chain(network: string): OdaChain | null {
+  return Object.hasOwn(NETWORKS, network) ? NETWORKS[network]! : null;
+}
 
 /** USDC, whose base units are 10^-6 USD. Only these get a usd_value; any other asset is null (unknown price). */
 const USDC: Record<string, true> = {
@@ -150,7 +156,7 @@ export function parseX402Requirements(headers: Headers, body: unknown, url: stri
       x402_version: version,
       scheme: typeof a.scheme === "string" ? a.scheme : "unknown",
       network: a.network,
-      chain: NETWORKS[a.network] ?? null,
+      chain: x402Chain(a.network),
       amount,
       asset: a.asset,
       pay_to: a.payTo,
@@ -217,7 +223,9 @@ export async function buildX402Prepare(input: unknown, ctx: ActionContext): Prom
       params: { url, x402_version: req.x402_version, scheme: req.scheme, network: req.network, asset: req.asset, pay_to: req.pay_to, amount: req.amount, max_amount_base_units: max.toString() },
       unsigned,
       facts: {
-        action: ID, chain, network: ctx.policy.network, token: req.asset, token_amount_base_units: req.amount,
+        // chain is the network of the requirement being paid. The seller is real under every policy,
+        // fork included: there is no x402 fork mode.
+        action: ID, chain, network: chainNetwork(chain), token: req.asset, token_amount_base_units: req.amount,
         usd_value: usd, usd_spent_today: null, contract: req.asset, recipient: req.pay_to,
       },
       summary: `Pay ${req.amount} base units of ${req.asset} on ${req.network} to ${req.pay_to} for ${req.resource} (x402 v${req.x402_version}, scheme ${req.scheme}).`,

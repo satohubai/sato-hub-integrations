@@ -3,7 +3,7 @@
 import { useCallback, useState } from "react";
 import type { PreparedIntent } from "@satohub/kit";
 import { useAccount, useSendTransaction } from "wagmi";
-import type { GuardedSwapInput, GuardedSwapResult } from "~~/utils/sato/walletTx";
+import type { GuardedSwapInput, GuardedSwapNetwork, GuardedSwapResult } from "~~/utils/sato/walletTx";
 import { walletTxFor } from "~~/utils/sato/walletTx";
 
 export type SwapForm = Omit<GuardedSwapInput, "taker">;
@@ -39,10 +39,14 @@ export function useGuardedSwap() {
     [address],
   );
 
-  /** Sends ONLY the intent the person just reviewed; walletTxFor blocks refused, failed or expired intents. */
+  /**
+   * Sends ONLY the intent the person just reviewed; walletTxFor blocks refused, failed or expired intents
+   * and picks the chain id from the policy's network. w.tx always names a chain id: wagmi then reads the
+   * wallet's chain and throws when it is another one, instead of sending on the wallet's current chain.
+   */
   const send = useCallback(
-    async (intent: PreparedIntent) => {
-      const w = walletTxFor(intent);
+    async (intent: PreparedIntent, network: GuardedSwapNetwork) => {
+      const w = walletTxFor(intent, network);
       if ("blocked" in w) throw new Error(w.blocked);
       const hash = await sendTransactionAsync(w.tx);
       setTxHash(hash);

@@ -23,7 +23,9 @@ Every command below prints JSON with `--json`. Exit code 0 = ok, 2 = refused by 
 ## Rules for the agent
 
 1. The network is **fork** unless `policy.json` says otherwise. Do not change it to mainnet on your
-   own; mainnet needs the person's explicit opt-in in their policy file.
+   own; mainnet needs the person's explicit opt-in in their policy file. Prepared transactions
+   still carry the real chain id, so do not submit `unsigned` through another wallet unless
+   `policy.json` says mainnet.
 2. Always `prepare` first. Show the person the intent's `summary`, `fee_disclosure`,
    `simulation` and `policy` verbatim.
 3. Run `execute` only after the person has approved that exact `intent_id`. Never execute an intent
