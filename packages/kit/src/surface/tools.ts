@@ -410,7 +410,7 @@ export function toolDefinitions(opts: {
 /** The default profile of a chosen set that can prepare: `offered` holds only actions the set allows. */
 function moduleProfile(offered: readonly AnyAction[], gate: ModuleGate): string[] {
   const reads: readonly string[] = RESEARCH_TOOL_NAMES.filter((n) => !(META_TOOL_NAMES as readonly string[]).includes(n));
-  const granted = offered.filter((a) => gate.moduleOf(a.descriptor.id) !== "research").map((a) => a.descriptor.name).filter((n) => !reads.includes(n));
+  const granted = offered.filter((a) => !gate.modulesOf(a.descriptor.id)?.includes("research")).map((a) => a.descriptor.name).filter((n) => !reads.includes(n));
   return [...reads, ...granted, "execute", "status", "actions_search", "actions_describe"];
 }
 

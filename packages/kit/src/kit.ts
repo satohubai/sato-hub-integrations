@@ -84,6 +84,7 @@ import { CHECK_FIRST, IdempotencyConflictError, checkedRequest, requestIdOf, ter
 import { serialQueue } from "./intent/lock.js";
 import { memoryReceiptLog } from "./receipts/log.js";
 import { readSide } from "./read-side.js";
+import { hasGrant } from "./modules.js";
 import { KIT_USER_AGENT } from "./version.js";
 
 /** simulateTx(unsigned, ctx) as exported by actions/tx_simulate.ts. */
@@ -136,14 +137,16 @@ export function createKit(opts: KitOptions): Kit {
   const policy = opts.policy;
   const policyDigest = paramsDigest(policy);
   const { gate, lookup, read, describe, search } = readSide(opts.actions ?? [], opts.modules);
+  // Where the chosen modules can prepare nothing, no action is handed the signer.
+  const shown = gate && !hasGrant(gate.modules) ? undefined : opts.signer;
 
   const ctx: ActionContext = {
     fetch: opts.fetch ?? ((...args: Parameters<typeof fetch>) => globalThis.fetch(...args)),
     clock,
     rpc: opts.rpc,
     solanaRpc: opts.solanaRpc,
-    signer: evmSigner(opts.signer) ?? undefined,
-    configuredSigner: opts.signer,
+    signer: evmSigner(shown) ?? undefined,
+    configuredSigner: shown,
     policy,
     userAgent: opts.userAgent ?? KIT_USER_AGENT,
     fixtures: opts.fixtures,
@@ -410,6 +413,8 @@ export function createKit(opts: KitOptions): Kit {
     async prepare(id: string, input: unknown, prepareOpts?: PrepareOptions): Promise<PreparedRequest> {
       const a = lookup(id);
       if (!isPrepareAction(a)) throw new Error(`action "${id}" has no prepare step; use read`);
+      const holdTerms = (terms: unknown) => { const r = gate?.termsRefusal(id, terms); if (r) throw r; };
+      holdTerms(input); // before any request, and before a replay
       const request_id = requestIdOf(prepareOpts);
       let request: BoundIntent["request"];
       let digestUnder: (policy_network: string) => string = () => "";
@@ -436,6 +441,7 @@ export function createKit(opts: KitOptions): Kit {
         }
         throw e;
       }
+      holdTerms(built?.params); // what was built, with its defaults filled in
       // The kit's own copy: what is simulated, judged, bound and stored is one payload, whatever the action does to its object.
       let unsigned: UnsignedPayload | undefined;
       let unknownKind: string | null;
@@ -627,7 +633,7 @@ export function createKit(opts: KitOptions): Kit {
           }
           throw new Error(`intent ${id} expired at ${record.intent.expires_at}; prepare a new intent${b.request ? " under a new request_id" : ""}`);
         }
-        const outside = gate?.executeRefusal(record.intent.action); // the action the HMAC binds
+        const outside = gate?.executeRefusal(record.intent.action, b.params); // both are bound by the HMAC
         if (outside) throw outside;
         const signer = assertExecutable(record, b);
         const now = judge(b.unsigned, b.facts, b.simulation, null, await usdSpentToday(), b.ttl_s);

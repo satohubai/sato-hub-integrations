@@ -12,15 +12,18 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { coreActions, createKit, lintDescription, lintPortableSchema, loadKitFromEnv, toolDefinitions } from "../src/index.js";
 import { kitSurface } from "../src/adapters/_dispatch.js";
+import { loadOrCreateIntentSecret } from "../src/intent/store.js";
 import { createKitMcpServer } from "../src/mcp/server.js";
 import type { KitMcpServerOptions } from "../src/mcp/server.js";
-import type { AnyAction, Kit, PrepareAction } from "../src/types.js";
+import type { KitModule } from "../src/index.js";
+import type { ActionContext, AnyAction, Kit, PrepareAction } from "../src/types.js";
 import type { KitOptions } from "../src/kit.js";
 import { SECRET, T0, descriptor, okSim, policy, rpc, sendAction } from "./kit-fixtures.js";
 import { STORE_KINDS, stubSigner } from "./spend-fixtures.js";
+import { fakeClient, fakeFetch, fixture } from "./fixtures/actions-harness.js";
 
-/** The real action set, with builders that need no network for one action per grant module. */
-const FAKED = new Set(["swap.prepare", "solana.transfer", "erc8004.register"]);
+/** The real action set, with builders that need no network for one action per grant module, and for the one that needs all three. */
+const FAKED = new Set(["swap.prepare", "solana.transfer", "erc8004.register", "safe.propose"]);
 const actions: AnyAction[] = coreActions().map((a) => (FAKED.has(a.descriptor.id)
   ? { descriptor: a.descriptor, build: ((_i: unknown, ctx) => sendAction.build({ amount: "1" }, ctx)) as PrepareAction["build"] }
   : a));
@@ -69,6 +72,159 @@ test("a stale reference: an intent prepared under a wider set is refused at exec
   assert.equal((await back.execute({ intent_id })).status, "executed");
   assert.equal(sent.length, 1);
   await assert.rejects(kitWith({ signer: stubSigner(sent), ...stores, modules: ["payments"] }).execute({ intent_id }), /already used/);
+});
+
+const PROPOSE = "safe.propose";
+/** Every choice that leaves out at least one of the three, and what the refusal must name. */
+const TOO_FEW: { modules: KitModule[]; missing: KitModule[] }[] = [
+  { modules: ["trading"], missing: ["payments", "identity"] }, { modules: ["payments"], missing: ["trading", "identity"] },
+  { modules: ["identity"], missing: ["trading", "payments"] }, { modules: ["trading", "payments"], missing: ["identity"] },
+  { modules: ["trading", "identity"], missing: ["payments"] }, { modules: ["payments", "identity"], missing: ["trading"] },
+  { modules: ["research"], missing: ["trading", "payments", "identity"] }, { modules: ["trading", "automation"], missing: ["payments", "identity"] },
+];
+const ALL_THREE: KitModule[] = ["trading", "payments", "identity"];
+const names = (missing: readonly KitModule[]) => (e: Error & { code?: string; module?: string | null }) => {
+  assert.equal(e.code, "module_not_enabled", e.message);
+  // The part before the bracket is what is missing; the bracket lists what is on.
+  const said = /modules together, and ([^(]*) (?:is|are) not on \(/.exec(e.message)?.[1]?.split(/, | and /);
+  assert.deepEqual(said, [...missing], e.message);
+  assert.equal(e.module, missing.length === 1 ? missing[0] : null);
+  return true;
+};
+
+test("a Safe proposal can carry any call, so it needs trading, payments and identity together, at every lookup", async () => {
+  for (const { modules, missing } of TOO_FEW) {
+    const kit = kitWith({ modules });
+    await assert.rejects(kit.prepare(PROPOSE, {}), names(missing), modules.join());
+    await assert.rejects(kit.read(PROPOSE, {}), names(missing), modules.join());
+    assert.throws(() => kit.describe(PROPOSE), names(missing), modules.join());
+    assert.equal(kit.search("").some((d) => d.id === PROPOSE), false, modules.join());
+    assert.equal(toolDefinitions({ actions, toolsets: "all", modules }).some((t) => t.name === "safe_propose"), false, modules.join());
+    assert.equal(kitSurface(kit, { toolsets: "all", policy }).defs.some((t) => t.name === "safe_propose"), false, modules.join());
+  }
+  for (const modules of [ALL_THREE, undefined]) {
+    const kit = kitWith({ modules });
+    assert.equal((await kit.prepare(PROPOSE, {})).policy.ok, true);
+    assert.equal(kit.describe(PROPOSE).id, PROPOSE);
+    assert.ok(kit.search("").some((d) => d.id === PROPOSE));
+    assert.ok(kitSurface(kit, { toolsets: "all", policy }).defs.some((t) => t.name === "safe_propose"));
+  }
+  // Looking a Safe up stays with trading alone.
+  assert.equal(kitWith({ modules: ["trading"] }).describe("safe.info").id, "safe.info");
+});
+
+test("a Safe proposal prepared by a wider kit is refused at execute unless all three modules are on, and stays unused", async () => {
+  const sent: string[] = [];
+  const stores = STORE_KINDS["memory store"]!("");
+  const { intent_id } = await kitWith({ signer: stubSigner(sent), ...stores }).prepare(PROPOSE, {});
+  const before = JSON.stringify(await stores.receipts!.read());
+  for (const { modules, missing } of TOO_FEW.filter((c) => c.modules[0] !== "research")) {
+    await assert.rejects(kitWith({ signer: stubSigner(sent), ...stores, modules }).execute({ intent_id }), names(missing), modules.join());
+    await assert.rejects(kitWith({ signer: stubSigner(sent), ...stores, modules, actions: [] }).execute({ intent_id }), names(missing), modules.join());
+  }
+  assert.deepEqual(sent, []);
+  assert.equal(JSON.stringify(await stores.receipts!.read()), before);
+  assert.equal((await kitWith({ signer: stubSigner(sent), ...stores, modules: ALL_THREE }).execute({ intent_id })).status, "executed");
+  assert.equal(sent.length, 1);
+});
+
+// ── A bridge that pays another address ──────────────────────────────────────
+
+const SENDER = "0xabcdef1111111111111111111111111111abcdef";
+const SENDER_MIXED = "0xABCDEF1111111111111111111111111111aBcDeF";
+const OTHER = "0x2222222222222222222222222222222222222222";
+const BRIDGE = {
+  from_chain: "base", to_chain: "arbitrum", from_token: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", to_token: "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+  from_amount: "10000000", slippage_bps: 50, from_address: SENDER,
+};
+const OWN: [string, object][] = [["no to_address", {}], ["to_address null", { to_address: null }], ["own address", { to_address: SENDER }], ["own address, other letter case", { to_address: SENDER_MIXED }]];
+
+/** The real bridge.prepare over recorded venue answers; `allowance` 0 makes it build the approve step. */
+function bridgeKit(o: Partial<KitOptions> = {}, allowance = 10n ** 30n) {
+  const venue = fakeFetch([
+    { match: (u) => u.startsWith("https://satohub.ai/"), body: fixture("sato-bridge-build-tx.base-arbitrum.json") },
+    { match: (u) => u.startsWith("https://li.quest/"), body: fixture("lifi-quote.bridge.base-arbitrum.json") },
+  ]);
+  const sent: string[] = [];
+  const stores = STORE_KINDS["memory store"]!("");
+  const signer = stubSigner(sent, { address: async () => SENDER });
+  const { client } = fakeClient({ readContract: async () => allowance });
+  const make = (more: Partial<KitOptions> = {}) => kitWith({ ...stores, signer, fetch: venue.fetch, rpc: () => client, evaluate: () => ({ ok: true, refusals: [] }), ...o, ...more });
+  return { make, sent, venue, receipts: async () => JSON.stringify(await stores.receipts.read()) };
+}
+const PAYS_ANOTHER = (e: Error) => NOT_ENABLED("payments")(e) && (assert.match(e.message, /pays another address/), true);
+
+test("a bridge to your own address needs trading alone; to another address it needs payments too, refused before any venue is asked", async () => {
+  for (const modules of [["trading"], ["trading", "identity"], ["trading", "payments"], undefined] as (KitModule[] | undefined)[]) {
+    for (const venue of ["sato", "lifi"]) {
+      for (const [label, to] of OWN) {
+        const b = bridgeKit({ modules });
+        const intent = await b.make().prepare("bridge.prepare", { ...BRIDGE, ...to, venue });
+        assert.equal((await b.make().execute({ intent_id: intent.intent_id })).status, "executed", `${modules} ${venue} ${label}`);
+        assert.deepEqual(b.sent, ["evm_tx"]);
+      }
+      const b = bridgeKit({ modules });
+      const other = b.make().prepare("bridge.prepare", { ...BRIDGE, to_address: OTHER, venue });
+      if (modules && !modules.includes("payments")) {
+        await assert.rejects(other, PAYS_ANOTHER, `${modules} ${venue}`);
+        await assert.rejects(b.make().prepare("bridge.prepare", { ...BRIDGE, to_address: OTHER, venue }, { request_id: "b-1" }), PAYS_ANOTHER);
+        assert.equal(b.venue.calls.length, 0, "no venue was asked");
+        assert.equal(await b.receipts(), "[]", "nothing was stored");
+      } else {
+        assert.equal((await b.make().execute({ intent_id: (await other).intent_id })).status, "executed", `${modules} ${venue}`);
+      }
+    }
+  }
+  // Payments without trading is still no bridge, and a bad input gets its own error, not a word about modules.
+  await assert.rejects(bridgeKit({ modules: ["payments"] }).make().prepare("bridge.prepare", { ...BRIDGE, to_address: OTHER }), NOT_ENABLED("trading"));
+  const { from_address: _, ...noSender } = BRIDGE;
+  await assert.rejects(bridgeKit({ modules: ["trading"] }).make().prepare("bridge.prepare", { ...noSender, to_address: OTHER }), /from_address must be a 0x address/);
+});
+
+test("what was built is held as well as what was asked: an input that changes its recipient on the way stores nothing", async () => {
+  const b = bridgeKit({ modules: ["trading"] });
+  let reads = 0;
+  const shifty = { ...BRIDGE, get to_address() { return reads++ === 0 ? SENDER : OTHER; } };
+  await assert.rejects(b.make().prepare("bridge.prepare", shifty), PAYS_ANOTHER);
+  assert.equal(await b.receipts(), "[]");
+});
+
+for (const [step, allowance] of [["bridge", 10n ** 30n], ["approve", 0n]] as const) {
+  test(`a bridge to another address prepared by a wider kit is refused at execute without payments, and stays unused (${step} step)`, async () => {
+    const b = bridgeKit({}, allowance);
+    const { intent_id, summary } = await b.make().prepare("bridge.prepare", { ...BRIDGE, to_address: OTHER }, { request_id: "b-1" });
+    assert.equal(/^Approve /.test(summary), step === "approve", summary);
+    const before = await b.receipts();
+    for (const modules of [["trading"], ["trading", "identity"]] as KitModule[][]) {
+      await assert.rejects(b.make({ modules }).execute({ intent_id }), PAYS_ANOTHER, modules.join());
+      await assert.rejects(b.make({ modules, actions: [] }).execute({ intent_id }), PAYS_ANOTHER, modules.join());
+      await assert.rejects(b.make({ modules }).prepare("bridge.prepare", { ...BRIDGE, to_address: OTHER }, { request_id: "b-1" }), PAYS_ANOTHER, "no replay either");
+    }
+    assert.deepEqual(b.sent, []);
+    assert.equal(await b.receipts(), before, "a module refusal writes no receipt");
+    assert.equal((await b.make({ modules: ["trading", "payments"] }).execute({ intent_id })).status, "executed", "the intent was still unused");
+    assert.deepEqual(b.sent, ["evm_tx"]);
+  });
+}
+
+test("a refusal says who adds a module and where:SATO_MODULES first, and that the flag only narrows it", async () => {
+  await assert.rejects(kitWith({ modules: ["payments"] }).prepare("swap.prepare", {}), (e: Error) => {
+    assert.ok(e.message.indexOf("SATO_MODULES") > 0 && e.message.indexOf("SATO_MODULES") < e.message.indexOf("--modules"), e.message);
+    assert.match(e.message, /--modules can only narrow SATO_MODULES/);
+    return true;
+  });
+});
+
+test("with no module that can send anything, an action is not handed the signer; otherwise it is, as before", async () => {
+  const seen = async (modules?: KitModule[]) => {
+    let ctx: ActionContext | undefined;
+    const peek = { descriptor: descriptor("my.peek", ["read"]), module: "research", run: async (_i: unknown, c: ActionContext) => { ctx = c; return {}; } } as AnyAction;
+    const signer = stubSigner([]);
+    await kitWith({ actions: [peek], signer, ...(modules ? { modules } : {}) }).read("my.peek", {});
+    return [ctx!.signer !== undefined, ctx!.configuredSigner === signer];
+  };
+  for (const modules of [["research"], ["automation"]] as KitModule[][]) assert.deepEqual(await seen(modules), [false, false], modules.join());
+  for (const modules of [undefined, ["payments"], ["trading"], ["identity", "automation"]] as (KitModule[] | undefined)[]) assert.deepEqual(await seen(modules), [true, true], String(modules));
 });
 
 test("a request_id gives no way round: the replay of an earlier intent is refused too", async () => {
@@ -149,7 +305,8 @@ test("MCP: a chosen set decides what is listed, found, described and run, and a 
     [["payments"], [...READS, "x402_prepare", "solana_transfer", "execute", ...META]],
     [["identity"], [...READS, "erc8004_register", "execute", ...META]],
     [["automation"], [...READS, ...META]],
-    [["trading"], [...READS, "swap_prepare", "token_approvals_revoke", "bridge_prepare", "safe_info", "safe_propose", "solana_swap_prepare", "execute", ...META]],
+    [["trading"], [...READS, "swap_prepare", "token_approvals_revoke", "bridge_prepare", "safe_info", "solana_swap_prepare", "execute", ...META]],
+    [["trading", "payments", "identity"], [...READS, "swap_prepare", "x402_prepare", "token_approvals_revoke", "erc8004_register", "bridge_prepare", "safe_info", "safe_propose", "solana_transfer", "solana_swap_prepare", "execute", ...META]],
   ] as const;
   for (const [modules, names] of cases) {
     const kit = kitWith({ modules: [...modules] });
@@ -167,6 +324,10 @@ test("MCP: a chosen set decides what is listed, found, described and run, and a 
   }
   const c = await connect(kitWith({ modules: ["payments"] }), { actions, toolsets: "all" });
   assert.ok(c.names.includes("bridge_quote") && !c.names.includes("safe_info"));
+  for (const r of [await c.call("safe_propose"), await c.call("actions_describe", { action: "safe.propose" })]) {
+    assert.equal((r._meta as any)["ai.satohub/error"].code, "module_not_enabled");
+    assert.match(textOf(r), /trading and identity are not on/);
+  }
   for (const name of ["swap_prepare", "swap.prepare", " swap_prepare ", "SWAP_PREPARE"]) {
     for (const r of [await c.call(name), await c.call("actions_describe", { action: name.trim().toLowerCase() })]) {
       assert.equal(r.isError, true);
@@ -297,7 +458,34 @@ test("CLI: read, prepare and execute hold the set, also for an intent file left 
   assert.deepEqual(readdirSync(join(cwd, ".sato", "intents"), { recursive: true }).sort(), intents);
   assert.equal(readFileSync(join(cwd, ".sato", "receipts.jsonl"), "utf8"), log);
   assert.equal(cli(cwd, ["prepare", "swap.prepare", "--modules", "trading", "--input", "{}", "--json"], set).body().error.code, "config");
-  assert.equal(cli(cwd, ["execute", "--intent", intent_id, "--modules", "trading", "--json"], set).body().error.code, "usage");
+  // On execute too the flag can only name fewer than SATO_MODULES.
+  assert.equal(cli(cwd, ["execute", "--intent", intent_id, "--modules", "trading", "--json"], set).body().error.code, "config");
+}));
+
+test("CLI: execute --modules refuses an intent of another module, which stays unused with no receipt; a flag holds one command only", () => inDir(async (cwd) => {
+  const signer = { SATO_SIGNER: "viem-local-fork" };
+  // The store the CLI opens, and a simulation that passes, so that only the module can stop the intent.
+  const sato = join(cwd, ".sato");
+  const { policy: own } = await loadKitFromEnv({ cwd, env: {}, modules: ["research"] });
+  const wide = kitWith({ policy: own, clock: Date.now, secret: await loadOrCreateIntentSecret(sato), signer: stubSigner([]), ...STORE_KINDS["file store"]!(sato) });
+  const { intent_id, policy: checked } = await wide.prepare("swap.prepare", {});
+  assert.equal(checked.ok, true, JSON.stringify(checked));
+  const state = () => [readdirSync(join(cwd, ".sato", "intents"), { recursive: true }).sort().join(), readFileSync(join(cwd, ".sato", "receipts.jsonl"), "utf8")];
+  const before = state();
+  const execute = (more: string[], env = {}) => cli(cwd, ["execute", "--intent", intent_id, "--json", ...more], { ...signer, SATO_RPC_URL_BASE: "http://127.0.0.1:9", SATO_RPC_URL_BASE_SEPOLIA: "http://127.0.0.1:9", ...env });
+  for (const [more, env] of [[["--modules", "payments"], {}], [["--modules=payments"], {}], [["--modules", "payments"], { SATO_MODULES: "payments,trading" }]] as [string[], object][]) {
+    const r = execute(more, env);
+    assert.equal(r.code, 1, r.stdout + r.stderr);
+    assert.equal(r.body().error.code, "module_not_enabled", r.stdout);
+    assert.match(r.body().error.message, /needs the trading module/);
+  }
+  assert.deepEqual(state(), before);
+  for (const bad of ["", "Payments"]) assert.equal(execute(["--modules", bad]).body().error.code, "config", bad);
+  assert.deepEqual(state(), before);
+  // Without the flag nothing holds execute back: it gets as far as the signer's RPC, which is not there.
+  const open = execute([]);
+  assert.notEqual(open.body().error?.code, "module_not_enabled", open.stdout);
+  assert.notDeepEqual(state(), before);
 }));
 
 test("CLI: --modules takes a list, refuses a wrong one before anything is loaded, and says automation has nothing to run yet", () => inDir((cwd) => {
@@ -314,5 +502,8 @@ test("CLI: --modules takes a list, refuses a wrong one before anything is loaded
   assert.equal(auto.code, 0, auto.stderr);
   assert.match(auto.stderr, /automation[^\n]*nothing to run yet/);
   assert.equal(existsSync(join(cwd, ".sato")), false);
-  assert.match(cli(cwd, ["--help"]).stdout, /--modules/);
+  const help = cli(cwd, ["--help"]).stdout;
+  assert.match(help, /--modules/);
+  assert.match(help, /A flag holds only the command\s+it is given to/);
+  assert.match(help, /multisig lookups \(proposals need payments and identity too\)/);
 }));

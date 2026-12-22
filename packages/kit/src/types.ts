@@ -374,7 +374,7 @@ export type SafeTxServiceOptions = {
 /**
  * `module` on an action of your own says which module it belongs to. It counts
  * only when a set of modules was chosen: an action that states none is then
- * refused. A built-in action has its module from ACTION_MODULES.
+ * refused. A built-in action has its modules from ACTION_MODULES.
  */
 export type ReadAction<I = unknown, O = unknown> = {
   descriptor: ActionDescriptor;

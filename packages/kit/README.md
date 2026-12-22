@@ -242,8 +242,9 @@ sato-kit stop | resume                       stop this folder's kit; only its ow
 
 Config comes from the working directory: `policy.json` (absent means the default policy, network
 `fork`), `.sato/` (intents, intent secret, receipts), `SATO_RPC_URL_<CHAIN>` per chain, and
-`SATO_SIGNER=viem-local-fork` (fork network only) for a local signer. `read`, `prepare`, `mcp` and
-`doctor` take `--modules`; `SATO_MODULES` holds for every command.
+`SATO_SIGNER=viem-local-fork` (fork network only) for a local signer. Every command but `stop` and
+`resume` takes `--modules`, which holds that one command; `SATO_MODULES` holds them all. `stop` and
+`resume` run no action, and neither setting holds them.
 
 ### Stopping the kit
 
@@ -318,15 +319,17 @@ as stopped. `kit.stopState()` says what it is now, and `setStop(".sato")` sets o
 
 ### Modules
 
-Choose what a kit may do when you start it. Every built-in action belongs to one module
-(`ACTION_MODULES`):
+Choose what a kit may do when you start it. `ACTION_MODULES` lists the modules each built-in action
+needs. It is one for every action but `safe.propose`, and a bridge to another address needs one more:
 
 | module | actions |
 | --- | --- |
 | `research` | `chain.read`, `swap.quote`, `swap.preview`, `bridge.quote`, `solana.read`, `solana.swap.quote`, `tx.simulate`, `token.approvals.list`, `erc8004.lookup`. Always on |
-| `trading` | `swap.prepare`, `solana.swap.prepare`, `bridge.prepare`, `token.approvals.revoke`, `safe.info`, `safe.propose` |
+| `trading` | `swap.prepare`, `solana.swap.prepare`, `bridge.prepare`, `token.approvals.revoke`, `safe.info` |
 | `payments` | `x402.prepare`, `solana.transfer` |
 | `identity` | `erc8004.register` |
+| `trading` and `payments`, both | `bridge.prepare` when its `to_address` is not its `from_address`: such a bridge pays another address. Its approve step too |
+| `trading`, `payments` and `identity`, all three | `safe.propose`: the call inside a proposal can be a trade, a transfer or a registration |
 | `automation` | nothing to run yet |
 
 ```sh
@@ -345,17 +348,29 @@ ignores `SATO_MODULES`.
 - **The kit refuses the rest where an action runs:** `read`, `prepare`, `describe` and `execute`, also
   for an intent prepared earlier by a kit with more modules, which stays unused. The CLI, the MCP server
   and the adapters list and find only what is on. The error is `ModuleNotEnabledError`, code
-  `module_not_enabled`, and it names the missing module. No tool or argument adds one.
+  `module_not_enabled`, and it names each missing module. No tool or argument adds one.
+- **A flag holds only the command it is given to.** With `SATO_MODULES` unset, `sato-kit execute` without
+  `--modules` runs any prepared intent, whatever list `prepare` or `mcp` was started with. Set
+  `SATO_MODULES` to hold every command.
 - **With research alone, the CLI and the MCP server load no signer, key provider, Safe or intent-store
   code** and read no signer setting, key or `.sato/`. The root entry `@satohub/kit` and the adapters still
   load everything, whatever you choose: import `@satohub/kit/research` where that matters.
 - **An action of your own** says where it belongs with `module` next to its `descriptor`. Once you choose
-  a list, one that says nothing is refused, and so is one that says `research` but prepares something. With
-  no list, `module` is ignored.
+  a list, one that says nothing is refused. The kit goes by what an action declares, not by what its code
+  does: one that says `research` is refused when it has a `build` or lists an effect other than `read`,
+  `quote` and `simulate`, but nothing checks what its `run` really does. With research alone, or
+  `automation`, no action is handed the signer. With no list, `module` is ignored.
+- **Actions from GOAT or AgentKit** (`fromGoatPlugin`, `fromAgentKitProvider`) state no module, so all of
+  them are refused once you choose a list. To let one in, add it yourself:
+  `actions.filter((a) => a.descriptor.id === id).map((a) => ({ ...a, module: "payments" as const }))`. Giving a
+  whole provider one module lets every action of that provider in, its swaps included.
 
-It does not stop code in the same process, or an agent that can change the configuration or start
-`sato-kit` itself with another list. For that, run the agent where it can reach neither, and rely on what
-the signer enforces.
+What it does not do:
+
+- It does not stop code in the same process, or an agent that can change the configuration or start
+  `sato-kit` itself with another list. For that, run the agent where it can reach neither, and rely on
+  what the signer enforces.
+- `proposeIntent` (`@satohub/kit/sato-os`) is not held to the modules: it can file an intent of any module.
 
 ### MCP server
 

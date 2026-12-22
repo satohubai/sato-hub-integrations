@@ -35,7 +35,8 @@
 // and what the kit will run. Research alone is mode "research"; a set with
 // anything to prepare is mode "trade" held to that set. The code that signs,
 // stores an intent or prepares an action is behind import() for that reason:
-// keep it out of the static imports below (test/module-loading.test.ts).
+// keep it out of the static imports below (test/module-loading.test.ts). The
+// venue clients that quotes and prepares share are loaded with the quotes.
 import { readFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { createPublicClient, http, type PublicClient } from "viem";

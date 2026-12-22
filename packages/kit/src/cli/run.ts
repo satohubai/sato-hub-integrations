@@ -57,14 +57,14 @@ Usage:
 <action> is an action id (swap.prepare) or a tool name (swap_prepare).
 mcp --mode: research reads and quotes only; trade also has the prepare tools and
 execute. Without --mode it is trade when SATO_SIGNER is set, else research.
---modules <list> (read, prepare, mcp, doctor) loads only these, separated by commas:
+--modules <list> holds the command to these, separated by commas:
   research    reads and quotes; always on, and alone it loads no signer, key or .sato/
-  trading     swaps, bridges, approval revokes, multisig lookups and proposals
-  payments    x402 payments, Solana transfers
+  trading     swaps, bridges, approval revokes, multisig lookups (proposals need payments and identity too)
+  payments    x402 payments, Solana transfers; with trading, bridges to another address
   identity    ERC-8004 registration
   automation  nothing to run yet
-SATO_MODULES sets the same list for every command, execute included; --modules can
-then only name fewer. With neither, nothing is held back.
+SATO_MODULES holds every command but stop and resume; --modules can only name fewer. A flag holds only the command
+it is given to: with SATO_MODULES unset, execute without --modules runs any prepared intent.
 Options: --json  --policy <file>  --rpc <url>  --modules <list>  --help  --version
 Config: ./policy.json, ./.sato/, SATO_RPC_URL_<CHAIN>, SATO_SIGNER, SATO_MODULES. Fork network by default.
 Exit: 0 ok, 2 refused by policy, 1 error.
@@ -77,9 +77,9 @@ const COMMANDS: readonly Command[] = ["read", "prepare", "execute", "mcp", "doct
 const VALUE_FLAGS: Record<Command, readonly string[]> = {
   read: ["--input", "--policy", "--rpc", "--modules"],
   prepare: ["--input", "--policy", "--rpc", "--modules"],
-  // execute takes the intent id and nothing else: every parameter was bound at prepare.
-  // The modules it is held to come from SATO_MODULES.
-  execute: ["--intent"],
+  // execute takes no parameter but the intent id: every other one was bound at prepare.
+  // --modules can only refuse the intent, never change it.
+  execute: ["--intent", "--modules"],
   mcp: ["--mode", "--modules", "--toolsets", "--policy", "--rpc"],
   doctor: ["--policy", "--rpc", "--modules"],
   stop: [],
@@ -111,7 +111,7 @@ function parseArgs(argv: readonly string[]): Parsed {
       const name = eq > 0 ? a.slice(0, eq) : a;
       let value: string | undefined = eq > 0 ? a.slice(eq + 1) : undefined;
       if (!all.has(name)) {
-        const why = out.command === "execute" ? "; execute takes only --intent <intent_id> (every parameter was bound when the intent was prepared)" : "";
+        const why = out.command === "execute" ? "; execute takes only --intent <intent_id> and --modules (every parameter was bound when the intent was prepared)" : "";
         throw new CliError("usage", `unknown option ${name}${why}`);
       }
       if (value === undefined) {
@@ -136,7 +136,7 @@ function parseArgs(argv: readonly string[]): Parsed {
 function checkFlags(p: Parsed, cmd: Command): void {
   for (const name of p.flags.keys()) {
     if (!VALUE_FLAGS[cmd].includes(name)) {
-      const why = cmd === "execute" ? "; execute takes only --intent <intent_id> (every parameter was bound when the intent was prepared)" : "";
+      const why = cmd === "execute" ? "; execute takes only --intent <intent_id> and --modules (every parameter was bound when the intent was prepared)" : "";
       throw new CliError("usage", `${cmd} does not accept ${name}${why}`);
     }
   }
@@ -233,7 +233,7 @@ async function cmdPrepare(p: Parsed, io: CliIo): Promise<Out> {
 }
 
 async function cmdExecute(p: Parsed, io: CliIo): Promise<Out> {
-  if (p.positionals.length > 0) throw new CliError("usage", `unexpected argument "${p.positionals[0]}"; execute takes only --intent <intent_id>`);
+  if (p.positionals.length > 0) throw new CliError("usage", `unexpected argument "${p.positionals[0]}"; execute takes only --intent <intent_id> and --modules`);
   const id = p.flags.get("--intent");
   if (!id) throw new CliError("usage", "execute needs --intent <intent_id>");
   const loaded = await loadKit(p, io);

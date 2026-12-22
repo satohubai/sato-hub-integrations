@@ -6,6 +6,7 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { Server } from "node:http";
@@ -112,14 +113,17 @@ const SESSION = say({ id: 1, method: "initialize", params: { protocolVersion: "2
 const answers = (r: Ran) => new Map(r.stdout.trim().split("\n").map((l) => JSON.parse(l) as { id: number; result: any }).map((m) => [m.id, m.result]));
 
 /** Files that hold or reach a signer, a key, the Safe service, an intent store or a receipt file. */
-const GRANTED = /^(kit\.js|signers\/|safe\/|intent\/|receipts\/|config\/grant|actions\/modules\/(trading|payments|identity)|actions\/(swap_prepare|bridge_prepare|x402_prepare|solana_transfer|erc8004_register|registry|index)\.js|index\.js)/;
+const GRANTED = /^(kit\.js|signers\/|safe\/|intent\/|receipts\/|config\/grant|actions\/modules\/(trading|payments|identity)|actions\/(swap_prepare|solana_swap_prepare|token_approvals_revoke|bridge_prepare|x402_prepare|solana_transfer|erc8004_register|registry|index)\.js|index\.js)/;
+/** The packages that turn a key into an account, or reach a wallet provider. */
+const KEY_PACKAGES = /^viem\/_esm\/accounts\/(privateKeyTo|mnemonicTo|hdKeyTo|generate|toAccount)|^@open-wallet-standard\/|^@coinbase\//;
+/** The settings that name a signer or hold a key. */
+const KEY_SETTINGS = /SIGNER|KEY|SECRET|MNEMONIC/;
 
 function assertResearchOnly(r: Ran, allow: RegExp | null = null) {
   assert.ok(r.files.length > 0, "the coverage output lists the files");
   assert.deepEqual(r.files.filter((f) => GRANTED.test(f) && !allow?.test(f)), []);
-  // The packages that turn a key into an account, or reach a wallet provider.
-  assert.deepEqual(r.packages.filter((f) => /^viem\/_esm\/accounts\/(privateKeyTo|mnemonicTo|hdKeyTo|generate|toAccount)|^@open-wallet-standard\/|^@coinbase\//.test(f)), []);
-  assert.deepEqual(r.env.filter((k) => /SIGNER|KEY|SECRET|MNEMONIC/.test(k)), []);
+  assert.deepEqual(r.packages.filter((f) => KEY_PACKAGES.test(f)), []);
+  assert.deepEqual(r.env.filter((k) => KEY_SETTINGS.test(k)), []);
   const own = r.paths.filter((p) => p.includes(r.cwd)).map((p) => p.slice(p.indexOf(r.cwd) + r.cwd.length + 1));
   // The last two are doctor's: the template pins it compares, no key in either.
   assert.deepEqual(own.filter((p) => !["policy.json", "sato-agent.json", "sato.create.json"].includes(p)), []);
@@ -164,8 +168,8 @@ test("--mode research with no module list loads no signer, key or intent code ei
   assertResearchOnly(r, /^safe\/(actions|service)\.js$/);
 });
 
-/** What payments may load, and what it may not: nothing that builds a trade, a bridge, an identity or a Safe proposal. */
-const NOT_PAYMENTS = /^(actions\/modules\/(trading|identity)|actions\/(swap_prepare|bridge_prepare|erc8004_register|registry|index)\.js|safe\/actions|signers\/(viem|ows|cdp|solana|index)|index\.js)/;
+/** What payments must not load: nothing that builds a trade, a revoke, a bridge, an identity or a Safe proposal. */
+const NOT_PAYMENTS = /^(actions\/modules\/(trading|identity)|actions\/(swap_prepare|solana_swap_prepare|token_approvals_revoke|bridge_prepare|erc8004_register|registry|index)\.js|safe\/actions|signers\/(viem|ows|cdp|solana|index)|index\.js)/;
 
 test("payments only: no trading, identity or Safe action is loaded, and no signer when none is configured", async () => {
   const set = { SATO_MODULES: "payments" };
@@ -183,4 +187,20 @@ test("payments only: no trading, identity or Safe action is loaded, and no signe
   assert.deepEqual(mcp.files.filter((f) => NOT_PAYMENTS.test(f)), []);
   assert.ok(mcp.files.includes("actions/x402_prepare.js"));
   assert.ok(existsSync(join(cwd, ".sato", "intent.key")), "payments keeps intents, so it has a store");
+});
+
+test("the checks above can fail: with a signer configured, or trading on, the same recorders and patterns see it", async () => {
+  // A key made here for this run: it holds nothing, and the file system never sees it.
+  const key = `0x${randomBytes(32).toString("hex")}`;
+  const signer = await run(["doctor", "--json"], { SATO_MODULES: "payments", SATO_SIGNER: "viem-local-fork", SATO_FORK_PRIVATE_KEY: key }, "", mkdtempSync(join(TMP, "w-")));
+  assert.equal(signer.code, 0, signer.stdout + signer.stderr);
+  assert.deepEqual(signer.env.filter((k) => KEY_SETTINGS.test(k)).sort(), ["SATO_FORK_PRIVATE_KEY", "SATO_SIGNER"]);
+  assert.ok(signer.packages.some((f) => KEY_PACKAGES.test(f) && f.includes("privateKeyTo")), signer.packages.filter((f) => f.includes("accounts")).join());
+  assert.ok(signer.files.some((f) => f.startsWith("signers/") && GRANTED.test(f)), signer.files.join());
+
+  const trading = await run(["doctor", "--json"], { SATO_MODULES: "trading" }, "", mkdtempSync(join(TMP, "w-")));
+  assert.equal(trading.code, 0, trading.stdout + trading.stderr);
+  for (const f of ["actions/solana_swap_prepare.js", "actions/token_approvals_revoke.js"]) {
+    assert.ok(trading.files.includes(f) && GRANTED.test(f) && NOT_PAYMENTS.test(f), f);
+  }
 });

@@ -14,24 +14,28 @@ import { policy, rpc } from "./kit-fixtures.js";
 
 const ids = (list: readonly { descriptor: { id: string } }[]) => list.map((a) => a.descriptor.id);
 
-test("every built-in action has exactly one module, in one table, and each loader brings that module's actions only", async () => {
+test("every built-in action has its modules in one table, and each loader brings the actions its module alone allows", async () => {
   // An action added to a module file with no row here, or a row with no action, fails.
   assert.deepEqual(ids(coreActions()), Object.keys(ACTION_MODULES));
   for (const m of KIT_MODULES) {
-    assert.deepEqual(ids(await loadModuleActions([m])), Object.keys(ACTION_MODULES).filter((id) => ACTION_MODULES[id] === m), m);
+    assert.deepEqual(ids(await loadModuleActions([m])), Object.keys(ACTION_MODULES).filter((id) => ACTION_MODULES[id]!.every((n) => n === m)), m);
   }
+  // Only a Safe proposal needs several: its inner call can be a trade, a transfer or a registration.
+  assert.deepEqual(Object.entries(ACTION_MODULES).filter(([, m]) => m.length !== 1), [["safe.propose", ["trading", "payments", "identity"]]]);
+  assert.deepEqual(ids(await loadModuleActions(["trading", "payments"])).includes("safe.propose"), false);
+  assert.deepEqual(ids(await loadModuleActions(["trading", "payments", "identity"])).includes("safe.propose"), true);
   assert.deepEqual(ids(await loadModuleActions(KIT_MODULES)), ids(coreActions()));
-  assert.ok(Object.isFrozen(ACTION_MODULES));
+  assert.ok(Object.isFrozen(ACTION_MODULES) && Object.values(ACTION_MODULES).every(Object.isFrozen));
 });
 
 test("research holds reads only, everything that prepares is elsewhere, and automation is empty", () => {
   for (const a of coreActions()) {
     const { id, effects } = a.descriptor;
     const passive = "run" in a && effects.every((e) => PASSIVE_EFFECTS.includes(e));
-    if (ACTION_MODULES[id] === "research") assert.ok(passive, id);
-    if (!passive) assert.notEqual(ACTION_MODULES[id], "research", id);
+    if (ACTION_MODULES[id]!.includes("research")) assert.ok(passive, id);
+    if (!passive) assert.equal(ACTION_MODULES[id]!.includes("research"), false, id);
   }
-  assert.equal(Object.values(ACTION_MODULES).includes("automation"), false);
+  assert.equal(Object.values(ACTION_MODULES).flat().includes("automation"), false);
 });
 
 test("--mode research with no module list offers the reads it always did", async () => {
@@ -59,6 +63,7 @@ test("./research: a kit that only reads, and importing it loads no signer, Safe,
   await assert.rejects(kit.execute({ intent_id: `si_${"a".repeat(43)}` }), /trading, payments or identity/);
   await assert.rejects(kit.execute({ intent_id: "x" }), (e: Error) => !/module/.test(e.message));
   await assert.rejects(async () => kit.receipts.append({} as never), /only reads/);
+  assert.equal(kit.receipts.durable, false);
 
   // Node's coverage output lists every script the process evaluated.
   const src = new URL("../src/", import.meta.url).href;
@@ -74,6 +79,6 @@ test("./research: a kit that only reads, and importing it loads no signer, Safe,
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-  assert.ok(files.includes("read-only-kit.js"), files.join());
-  assert.deepEqual(files.filter((f) => /^(kit|index)\.js|^(signers|safe|intent|receipts|config)\/|_prepare|_transfer|_register|registry/.test(f)), []);
+  for (const f of ["read-only-kit.js", "actions/solana_swap.js", "actions/token_approvals.js"]) assert.ok(files.includes(f), files.join());
+  assert.deepEqual(files.filter((f) => /^(kit|index)\.js|^(signers|safe|intent|receipts|config)\/|_prepare|_revoke|_transfer|_register|registry/.test(f)), []);
 });
