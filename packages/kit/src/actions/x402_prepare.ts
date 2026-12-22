@@ -19,7 +19,7 @@
 import { ACTION_SCHEMA_ID, allowlistPermits, odaIdToToolName } from "../spec/index.js";
 import type { ActionDescriptor, OdaChain, Refusal, UnsignedX402Payment } from "../spec/index.js";
 import type { ActionContext, PrepareAction, PrepareBuild } from "../types.js";
-import { chainNetwork } from "../policy/chain-network.js";
+import { chainLabel, chainNetwork } from "../policy/chain-network.js";
 import { withReadable } from "../send-errors.js";
 import { ActionInputError, ActionRefusedError, baseUnits, http, obj } from "./_util.js";
 
@@ -50,6 +50,19 @@ const NETWORKS: Record<string, OdaChain> = {
 /** The ODA chain an x402 network id names, or null when the kit does not know the id. */
 export function x402Chain(network: string): OdaChain | null {
   return Object.hasOwn(NETWORKS, network) ? NETWORKS[network]! : null;
+}
+
+/** The chains the kit prepares an x402 payment on. */
+const WORKS_ON = [...new Set(Object.values(NETWORKS))].join(", ");
+
+/** Network ids a seller may use for BNB Chain. The kit prepares no x402 payment there: the installed x402 packages list no asset for it. */
+const BNB_NETWORKS: ReadonlySet<string> = new Set(["eip155:56", "bsc", "bnb"]);
+
+/** Why an x402 network id is not usable, or null when the kit knows it. */
+function notUsable(network: string): string | null {
+  if (x402Chain(network)) return null;
+  const what = BNB_NETWORKS.has(network.toLowerCase()) ? `this kit makes no x402 payment on ${chainLabel("bnb")}` : `network ${network} is not one this kit knows`;
+  return `${what}. Chains that work: ${WORKS_ON}`;
 }
 
 /** USDC, whose base units are 10^-6 USD. Only these get a usd_value; any other asset is null (unknown price). */
@@ -175,12 +188,13 @@ function refusalsFor(req: X402Requirement, max: bigint, asset: string | null, ne
     r.push({ rule: "unknown_verdict", limit: "exact", observed: req.scheme, message: `scheme ${req.scheme} is not supported; only exact` });
   }
   if (!req.chain) {
-    r.push({ rule: "chain_allowlist", limit: "a known x402 network", observed: req.network, message: `network ${req.network} is not one this kit knows` });
+    r.push({ rule: "chain_allowlist", limit: "a known x402 network", observed: req.network, message: notUsable(req.network)! });
   } else if (!allowlistPermits(p.allow_chains, req.chain)) {
     r.push({ rule: "chain_allowlist", limit: p.allow_chains.join(",") || "any", observed: req.chain, message: `chain ${req.chain} is not in allow_chains` });
   }
   if (network && network.toLowerCase() !== req.network.toLowerCase()) {
-    r.push({ rule: "chain_allowlist", limit: network, observed: req.network, message: `the caller asked for network ${network}` });
+    const why = notUsable(network);
+    r.push({ rule: "chain_allowlist", limit: network, observed: req.network, message: `the caller asked for network ${network}${why ? `; ${why}` : ""}` });
   }
   if (asset && asset.toLowerCase() !== req.asset.toLowerCase()) {
     r.push({ rule: "token_allowlist", limit: asset, observed: req.asset, message: `the caller asked for asset ${asset}` });

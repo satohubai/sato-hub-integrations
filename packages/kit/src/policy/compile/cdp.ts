@@ -24,6 +24,7 @@
  * rejected. Pure: no clock, no I/O.
  */
 import type { OdaChain, SatoPolicy } from "../../spec/index.js";
+import { chainLabel } from "../chain-network.js";
 import { commonNotCompiled, EVM_CHAIN_IDS, plan, sortNot } from "./shared.js";
 
 export type CdpCriterion =
@@ -43,7 +44,11 @@ export type NotCompiled = { field: string; reason: string };
 
 export type CdpCompileResult = { document: CdpPolicyDocument; not_compiled: NotCompiled[] };
 
-/** ODA chain -> CDP evmNetwork name. Chains missing here are not expressible. */
+/**
+ * ODA chain -> CDP evmNetwork name. Chains missing here are not expressible.
+ * bnb is missing on purpose: in @coinbase/cdp-sdk 1.56.0 only smart-account
+ * user operations take it, and the kit sends server-account transactions.
+ */
 export const CDP_NETWORKS: Partial<Record<OdaChain, string>> = {
   ethereum: "ethereum",
   sepolia: "ethereum-sepolia",
@@ -78,12 +83,12 @@ export function compileCdpPolicy(
     if (g.addresses) criteria.push({ type: "evmAddress", addresses: g.addresses, operator: "in" });
     if (g.chain_id !== null) {
       const n = CDP_BY_ID.get(g.chain_id);
-      if (!n) { noNetwork.push(String(g.chain_id)); continue; }
+      if (!n) { noNetwork.push(chainLabel(Object.keys(EVM_CHAIN_IDS).find((c) => EVM_CHAIN_IDS[c] === g.chain_id) ?? String(g.chain_id))); continue; }
       criteria.push({ type: "evmNetwork", networks: [n], operator: "in" });
     }
     rules.push({ action: "accept", operation: "sendEvmTransaction", criteria });
   }
-  if (noNetwork.length) not.push({ field: "allow_chains", reason: `CDP evmNetwork has no equivalent for chain id: ${noNetwork.join(", ")}; those chains are not allowed.` });
+  if (noNetwork.length) not.push({ field: "allow_chains", reason: `CDP server wallets have no network for: ${noNetwork.join(", ")}; no transaction is allowed there. Chains that work: ${Object.keys(CDP_NETWORKS).join(", ")}.` });
 
   const chainAgnostic = pl.groups.length === 1 && pl.groups[0]!.chain_id === null;
   if (chainAgnostic) {

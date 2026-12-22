@@ -24,6 +24,19 @@ const CHAIN_NETWORKS = {
   bnb: "mainnet",
 } as const satisfies Record<OdaChain, "mainnet" | "testnet">;
 
+/**
+ * Chains added to the kit after a release in which an empty `allow_chains`
+ * already meant any chain. Such a policy never named them, so an empty list
+ * does not include them: the owner adds the name to `allow_chains`. Read by the
+ * pre-flight and by the signer-policy compilers.
+ */
+export const OPT_IN_CHAINS: ReadonlySet<string> = new Set<OdaChain>(["bnb"]);
+
+/** How a refusal names a chain: "BNB Chain (bnb)" for bnb, whose id says little on its own, else the id. */
+export function chainLabel(chain: string): string {
+  return chain === "bnb" ? "BNB Chain (bnb)" : chain;
+}
+
 /** The network a chain is on. A chain that is not in the table counts as mainnet. */
 export function chainNetwork(chain: string): "mainnet" | "testnet" {
   return Object.hasOwn(CHAIN_NETWORKS, chain) ? CHAIN_NETWORKS[chain as OdaChain] : "mainnet";

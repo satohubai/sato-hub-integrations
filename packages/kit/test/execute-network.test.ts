@@ -93,7 +93,9 @@ function assertNetworkRefusal(e: Error & { refusals?: Refusal[] }, network: Poli
 
 const MAINNET: Record<string, UnsignedPayload> = {
   "EVM: base / 8453": evm("base", 8453),
-  "EVM: a chain id the kit does not know": evm("bnb", 56),
+  "EVM: bnb / 56": evm("bnb", 56),
+  "EVM: testnet name, BNB Chain id": evm("base-sepolia", 56),
+  "EVM: a chain id the kit does not know": evm("gnosis", 100),
   "EVM: testnet name, mainnet id": evm("base-sepolia", 8453),
   "EVM: mainnet name, testnet id": evm("base", 84532),
   "EVM: mainnet name, local id": evm("base", 31337),

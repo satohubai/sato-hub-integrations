@@ -38,6 +38,7 @@ export type CdpSignerOptions = {
 /** ODA chain -> CDP network name. Chains CDP does not name here are refused. */
 // One network table, shared with the CDP policy compiler.
 import { CDP_NETWORKS } from "../policy/compile/cdp.js";
+import { chainLabel } from "../policy/chain-network.js";
 export { CDP_NETWORKS };
 
 function asAccount(a: unknown): CdpEvmAccountLike {
@@ -61,7 +62,7 @@ export function cdpSigner(opts: CdpSignerOptions): Signer {
         assertUnsignedEvmTx(tx);
         assertFromMatches(tx, account.address);
         const name = CDP_NETWORKS[tx.chain as OdaChain];
-        if (!name) throw new Error(`cdpSigner: chain ${tx.chain} has no CDP network mapping`);
+        if (!name) throw new Error(`cdpSigner: a Coinbase server wallet cannot send on ${chainLabel(tx.chain)} through this kit. Chains that work: ${Object.keys(CDP_NETWORKS).join(", ")}`);
         return name;
       });
       const r = await account.sendTransaction({

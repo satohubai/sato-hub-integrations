@@ -14,7 +14,7 @@ import type { EvmChain } from "./_util.js";
 
 const ID = "erc8004.lookup";
 export const ERC8004_IDENTITY_REGISTRY = "0x8004A169FB4a3325136EB29fA0ceB6D2e539a432" as const;
-/** The ODA chains where the registry is deployed at that address (same set Sato Hub's passport checks read). */
+/** The ODA chains the kit reads the registry on (same set Sato Hub's passport checks read). BNB Chain is left out: the kit has not checked the registry there. */
 export const ERC8004_CHAINS: EvmChain[] = ["ethereum", "base", "arbitrum", "optimism", "polygon"];
 
 const REGISTRY_ABI = [

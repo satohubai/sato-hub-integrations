@@ -79,14 +79,14 @@ whether the tool is in the default profile of the MCP server's trade mode, or on
 
 | action id | tool name | kind | effects | custody | chains | toolset |
 | --- | --- | --- | --- | --- | --- | --- |
-| `chain.read` | `chain_read` | read | `read` | reads key: no; key leaves: no; moves funds: never | ethereum, sepolia, base, base-sepolia, arbitrum, arbitrum-sepolia, optimism, optimism-sepolia, polygon | default, all |
+| `chain.read` | `chain_read` | read | `read` | reads key: no; key leaves: no; moves funds: never | ethereum, sepolia, base, base-sepolia, arbitrum, arbitrum-sepolia, optimism, optimism-sepolia, polygon, bnb | default, all |
 | `swap.quote` | `swap_quote` | read | `quote` | reads key: no; key leaves: no; moves funds: never | ethereum, base, arbitrum, optimism, polygon | default, all |
 | `swap.prepare` | `swap_prepare` | prepare | `quote`, `sign`, `broadcast` | reads key: no; key leaves: no; moves funds: with_approval | ethereum, base, arbitrum, optimism, polygon | default, all |
 | `x402.prepare` | `x402_prepare` | prepare | `sign`, `pay` | reads key: no; key leaves: no; moves funds: with_approval | base, base-sepolia, ethereum, sepolia, polygon, arbitrum, optimism, solana, solana-devnet | default, all |
 | `erc8004.lookup` | `erc8004_lookup` | read | `read` | reads key: no; key leaves: no; moves funds: never | ethereum, base, arbitrum, optimism, polygon | all |
-| `tx.simulate` | `tx_simulate` | read | `simulate` | reads key: no; key leaves: no; moves funds: never | ethereum, sepolia, base, base-sepolia, arbitrum, arbitrum-sepolia, optimism, optimism-sepolia, polygon | all |
-| `token.approvals.list` | `token_approvals_list` | read | `read` | reads key: no; key leaves: no; moves funds: never | ethereum, sepolia, base, base-sepolia, arbitrum, arbitrum-sepolia, optimism, optimism-sepolia, polygon | all |
-| `token.approvals.revoke` | `token_approvals_revoke` | prepare | `sign`, `broadcast` | reads key: no; key leaves: no; moves funds: with_approval | ethereum, sepolia, base, base-sepolia, arbitrum, arbitrum-sepolia, optimism, optimism-sepolia, polygon | all |
+| `tx.simulate` | `tx_simulate` | read | `simulate` | reads key: no; key leaves: no; moves funds: never | ethereum, sepolia, base, base-sepolia, arbitrum, arbitrum-sepolia, optimism, optimism-sepolia, polygon, bnb | all |
+| `token.approvals.list` | `token_approvals_list` | read | `read` | reads key: no; key leaves: no; moves funds: never | ethereum, sepolia, base, base-sepolia, arbitrum, arbitrum-sepolia, optimism, optimism-sepolia, polygon, bnb | all |
+| `token.approvals.revoke` | `token_approvals_revoke` | prepare | `sign`, `broadcast` | reads key: no; key leaves: no; moves funds: with_approval | ethereum, sepolia, base, base-sepolia, arbitrum, arbitrum-sepolia, optimism, optimism-sepolia, polygon, bnb | all |
 | `erc8004.register` | `erc8004_register` | prepare | `sign`, `broadcast` | reads key: no; key leaves: no; moves funds: with_approval | ethereum, base, arbitrum, optimism, polygon | all |
 | `bridge.quote` | `bridge_quote` | read | `quote` | reads key: no; key leaves: no; moves funds: never | ethereum, base, arbitrum, optimism, polygon | all |
 | `bridge.prepare` | `bridge_prepare` | prepare | `quote`, `sign`, `broadcast` | reads key: no; key leaves: no; moves funds: with_approval | ethereum, base, arbitrum, optimism, polygon | all |
@@ -355,6 +355,9 @@ Also expect:
 - **`sato-kit mcp` with no signer configured is in research mode.** 0.1.x listed `swap_prepare`,
   `x402_prepare` and `execute` there too. Add `--mode trade` to the server's arguments to have them. A
   server started with `SATO_SIGNER` set, and one you build in code, offer what they did.
+- **A policy that does not name `bnb` refuses BNB Chain,** also when `allow_chains` is empty. 0.1.x had
+  no `bnb`, so nothing you prepare today changes, unless an action of your own reports `"bnb"` as its
+  chain: add it to `allow_chains`. See "BNB Chain" below.
 - **`execute` has new errors and codes.** See "Spending limits in the library" above and "Host
   adapters: envelope and error codes" below.
 
@@ -507,6 +510,46 @@ from in `from_sato_hub` and `source`:
 ## Safe proposals
 
 `safe.propose` builds the SafeTx for the Safe's owners to sign; the policy pre-flight applies to the call inside it. When the intent has a Safe Transaction Service target, `execute` signs and submits it and the receipt carries `safe_tx_hash`; without one, the receipt carries the signature as `typed_data_signature`. For Safe's hosted gateway, pass `safeTxService: { apiKey }` to `createKit` (or opt in to reading `SAFE_API_KEY`); the key is sent as `Authorization: Bearer …` only to `api.safe.global` or an origin you configure, and is never logged or written to a receipt.
+
+## BNB Chain
+
+The chain name is `bnb` (chain id 56). No other spelling is accepted. It counts as a mainnet, so a
+transaction there needs `"network": "mainnet"` in the policy. The kit has not been run against BNB
+Chain itself: what follows is covered by unit tests with stubbed RPCs.
+
+**You have to name it.** Every other chain is allowed when `allow_chains` is empty. BNB Chain is not:
+put `"bnb"` in `allow_chains`. A list that is not empty allows only the chains on it, so list the
+others you use as well.
+
+What works:
+
+- `chain.read`, `tx.simulate`, `token.approvals.list` and `token.approvals.revoke`. Set an RPC for it
+  (`rpc` in `createKit`, or `SATO_RPC_URL_BNB` for the CLI and MCP server). The policy does not limit
+  reads.
+- `fromGoatPlugin(plugin, { chain: "bnb" })`, when the plugin supports chain id 56.
+- `viemLocalSigner` with `allowMainnet: true`, and `owsSigner`.
+- `compilePrivyPolicy` and `compileTurnkeyPolicy`, with BNB as the native coin in `max_per_trade`
+  (`"bnb:BNB"`).
+
+What does not, and is refused with a message that names the chains that work:
+
+| Refused on BNB Chain | Why |
+| --- | --- |
+| `swap.quote`, `swap.prepare`, `swap.preview`, `bridge.quote`, `bridge.prepare` | The kit's swap and bridge actions do not run there. |
+| `x402.prepare` | The kit makes no x402 payment there. |
+| `erc8004.lookup`, `erc8004.register` | The kit has not checked the registry there. |
+| `safe.info`, `safe.propose` | The kit has not checked Safe's service there. |
+| `cdpSigner`, `compileCdpPolicy` | The Coinbase SDK the kit is tested with has no BNB Chain network for a server wallet to send on. |
+| `fromAgentKitProvider` | The AgentKit version the kit is tested with has no network id for it. |
+
+**Amounts and dollars.** The kit has no price for BNB or for any token on BNB Chain, so `usd_value` is
+null there. With a `max_usd_*` cap set, `unknown_verdict: "refuse"` (the default) refuses the spend.
+Use `max_per_trade` to cap by token. Its amounts are in base units, and USDT and USDC have 18 decimals
+on BNB Chain, not the 6 they have on most other chains: 1 USDT there is `"1000000000000000000"`.
+
+**A compiled policy with an empty `allow_chains`** and no address list has no chain condition, so the
+wallet provider does not stop a transaction on chain id 56, or on any other. That was so before the kit
+knew BNB Chain; `not_compiled` now says it. Name your chains to compile the limit.
 
 ## Solana
 

@@ -51,13 +51,16 @@ export { factsFromTx } from "./_consume.js";
 import type { ActionContext, AnyAction, PrepareAction, PrepareBuild, ReadAction } from "../types.js";
 import { ActionInputError, EVM_CHAIN_IDS } from "../actions/_util.js";
 import type { EvmChain } from "../actions/_util.js";
-import { networkFact } from "../policy/chain-network.js";
+import { chainLabel, networkFact } from "../policy/chain-network.js";
 
 /** The exact @coinbase/agentkit version this adapter is tested against (the devDependency). */
 export const AGENTKIT_PIN = { "@coinbase/agentkit": "0.10.4" } as const;
 
+/** The kit's EVM chains that AgentKit has a network id for. The pinned version has none for BNB Chain (56). */
+export type AgentKitChain = Exclude<EvmChain, "bnb">;
+
 /** AgentKit network ids for the kit's EVM chains. */
-export const AGENTKIT_NETWORK_IDS: Record<EvmChain, string> = {
+export const AGENTKIT_NETWORK_IDS: Record<AgentKitChain, string> = {
   ethereum: "ethereum-mainnet",
   sepolia: "ethereum-sepolia",
   base: "base-mainnet",
@@ -73,7 +76,7 @@ const READ_NAME = /^(get|check|list|fetch|read|query|search|lookup)_/;
 
 export type FromAgentKitOptions = {
   /** The chain every consumed action runs on. */
-  chain: EvmChain;
+  chain: AgentKitChain;
   /** Sender used when the kit has no signer (prepare only; execute still needs a signer). */
   from?: `0x${string}`;
   /** AgentKit action names (without the provider prefix) to treat as reads. Default: get_/check_/list_… names. */
@@ -249,6 +252,9 @@ async function runCaptured(src: Source, input: unknown, ctx: ActionContext, chai
 export function fromAgentKitProvider(provider: ActionProvider<WalletProvider>, opts: FromAgentKitOptions): FromAgentKitResult {
   const chain = opts.chain;
   if (!(chain in EVM_CHAIN_IDS)) throw new ActionInputError(`fromAgentKitProvider: chain ${String(chain)} is not an EVM chain the kit supports`);
+  if (!Object.hasOwn(AGENTKIT_NETWORK_IDS, chain)) {
+    throw new ActionInputError(`fromAgentKitProvider: AgentKit ${AGENTKIT_PIN["@coinbase/agentkit"]} has no network id for ${chainLabel(chain)}, so its providers cannot run there. Chains that work: ${Object.keys(AGENTKIT_NETWORK_IDS).join(", ")}`);
+  }
   const chain_id = EVM_CHAIN_IDS[chain];
   const network: Network = { protocolFamily: "evm", networkId: AGENTKIT_NETWORK_IDS[chain], chainId: String(chain_id) };
   const providerName = String((provider as { name?: unknown }).name ?? provider.constructor.name);

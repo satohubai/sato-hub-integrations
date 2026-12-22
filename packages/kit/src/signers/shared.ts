@@ -5,9 +5,9 @@ import { publicMessage } from "../send-errors.js";
 /**
  * Chain ids of the mainnets the kit knows. A signer built for fork/testnet use
  * refuses these unless it was explicitly constructed for mainnet.
- * ethereum 1, optimism 10, polygon 137, base 8453, arbitrum 42161.
+ * ethereum 1, optimism 10, bnb 56, polygon 137, base 8453, arbitrum 42161.
  */
-export const MAINNET_CHAIN_IDS: ReadonlySet<number> = new Set([1, 10, 137, 8453, 42161]);
+export const MAINNET_CHAIN_IDS: ReadonlySet<number> = new Set([1, 10, 56, 137, 8453, 42161]);
 
 export function isMainnetChainId(id: number): boolean {
   return MAINNET_CHAIN_IDS.has(id);

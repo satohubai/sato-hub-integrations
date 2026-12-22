@@ -4,6 +4,7 @@
  */
 import type { SatoPolicy } from "../../spec/index.js";
 import type { NotCompiled } from "./cdp.js";
+import { OPT_IN_CHAINS, chainLabel } from "../chain-network.js";
 
 /** ODA chain -> EVM chain id. Chains missing here (Solana) are not EVM. */
 export const EVM_CHAIN_IDS: Record<string, number> = {
@@ -16,9 +17,11 @@ export const EVM_CHAIN_IDS: Record<string, number> = {
   optimism: 10,
   "optimism-sepolia": 11155420,
   polygon: 137,
+  bnb: 56,
 };
 
-const NATIVE: Record<string, readonly string[]> = { polygon: ["POL", "MATIC"] };
+/** The symbols of each chain's own coin. A chain missing here uses ETH, so a new chain with another coin must be added. */
+const NATIVE: Record<string, readonly string[]> = { polygon: ["POL", "MATIC"], bnb: ["BNB"] };
 const nativeSymbols = (chain: string) => NATIVE[chain] ?? ["ETH"];
 export const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
 
@@ -56,11 +59,20 @@ export function plan(policy: SatoPolicy, signer: string, network?: string): Plan
       not.push({ field: "allow_chains", reason: `The target network ${network} is outside allow_chains; no transaction is allowed.` });
       return { groups: [], tokenCaps: [], not };
     }
+    if (chains.length === 0 && OPT_IN_CHAINS.has(network)) {
+      not.push({ field: "allow_chains", reason: `allow_chains is empty, which does not include ${chainLabel(network)}; no transaction is allowed. Name ${network} in allow_chains to compile for it.` });
+      return { groups: [], tokenCaps: [], not };
+    }
     chains = [network];
   }
   const unmapped = [...chains].sort().filter((c) => EVM_CHAIN_IDS[c] === undefined);
   if (unmapped.length) not.push({ field: "allow_chains", reason: `${signer} EVM policy has no chain id for: ${unmapped.join(", ")}.` });
-  const inScope = (c: string) => chains.length === 0 || chains.includes(c);
+  const inScope = (c: string) => (chains.length === 0 ? !OPT_IN_CHAINS.has(c) : chains.includes(c));
+  if (chains.length === 0) {
+    // An entry in another field does not name the chain in allow_chains, so it admits nothing.
+    const entries = [...policy.allow_contracts, ...policy.allow_recipients, ...Object.keys(policy.max_per_trade).sort()].filter((e) => OPT_IN_CHAINS.has(split(e)[0]));
+    if (entries.length) not.push({ field: "allow_chains", reason: `allow_chains is empty, which does not include ${[...new Set(entries.map((e) => chainLabel(split(e)[0])))].join(", ")}; entries for it are not compiled: ${entries.join(", ")}.` });
+  }
   const scopeIds = [...new Set(chains.map((c) => EVM_CHAIN_IDS[c]).filter((x): x is number => x !== undefined))].sort((a, b) => a - b);
 
   // chain-qualified addresses, grouped per chain id
@@ -117,6 +129,7 @@ export function plan(policy: SatoPolicy, signer: string, network?: string): Plan
     for (const id of scopeIds) groups.push({ chain_id: id, addresses: null, nativeCap: nativeCaps.get(id) ?? null });
   } else {
     groups.push({ chain_id: null, addresses: null, nativeCap: minCap });
+    not.push({ field: "allow_chains", reason: "allow_chains is empty, so this document has no chain condition and does not stop a transaction on any chain, BNB Chain (chain id 56) included. The kit's pre-flight refuses BNB Chain until allow_chains names it." });
     if (nativeCaps.size > 1) not.push({ field: "max_per_trade", reason: `With no chain allowlist the native caps collapse to the smallest one on every chain: ${unscopedCaps.join(", ")}.` });
   }
   return { groups, tokenCaps, not };

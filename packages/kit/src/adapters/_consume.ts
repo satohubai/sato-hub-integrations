@@ -9,6 +9,7 @@ import { publicMessage, withoutAddresses } from "../send-errors.js";
 import { lintPortableSchema } from "../spec/index.js";
 import type { JsonSchemaObject, UnsignedEvmTx } from "../spec/index.js";
 import type { ActionContext, PreflightFacts } from "../types.js";
+import { NATIVE_SYMBOL } from "../actions/_util.js";
 import type { EvmChain } from "../actions/_util.js";
 
 /**
@@ -46,11 +47,6 @@ export const BASE_UNITS_PATTERN = "^[0-9]+$";
 export const EVM_ADDRESS_PATTERN = "^0x[0-9a-fA-F]{40}$";
 // Mirrors ADDRESS_NAME in spec/lint.ts.
 const ADDRESS_NAME = /^(address|.+_address|to|from|token|recipient)$/;
-
-export const NATIVE_SYMBOL: Record<EvmChain, string> = {
-  ethereum: "ETH", sepolia: "ETH", base: "ETH", "base-sepolia": "ETH", arbitrum: "ETH",
-  "arbitrum-sepolia": "ETH", optimism: "ETH", "optimism-sepolia": "ETH", polygon: "POL",
-};
 
 
 // ── zod -> portable JSON Schema ────────────────────────────────────────────────

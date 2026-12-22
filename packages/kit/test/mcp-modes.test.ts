@@ -136,6 +136,28 @@ const SINCE = {
     assert.equal(names[names.indexOf("swap_preview") - 1], "safe_propose");
     return names.filter((n) => n !== "swap_preview");
   },
+  "bnb: added to the chain lists of the tools that work on BNB Chain, and to no other list": (tools: Listed[]) => {
+    const changed: string[] = [];
+    const strip = (v: unknown, at: string): unknown => {
+      if (Array.isArray(v)) {
+        if (!v.includes("bnb")) return v.map((x, i) => strip(x, `${at}.${i}`));
+        changed.push(at);
+        return v.filter((x) => x !== "bnb");
+      }
+      if (v === null || typeof v !== "object") return v;
+      return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, strip(x, at ? `${at}.${k}` : k)]));
+    };
+    for (const t of tools) {
+      t.inputSchema = strip(t.inputSchema, `${t.name} in`);
+      t.outputSchema = strip(t.outputSchema, `${t.name} out`);
+    }
+    return changed;
+  },
+};
+const BNB_DEFAULT = ["chain_read in", "chain_read out", "execute out"];
+const BNB_LISTS: Record<"default" | "all", string[]> = {
+  default: BNB_DEFAULT.map((t) => `${t}.properties.chain.enum`),
+  all: [...BNB_DEFAULT, "tx_simulate in", "token_approvals_list in", "token_approvals_list out", "token_approvals_revoke in"].map((t) => `${t}.properties.chain.enum`),
 };
 
 for (const toolsets of ["default", "all"] as const) {
@@ -148,6 +170,7 @@ for (const toolsets of ["default", "all"] as const) {
     const quote = tools.find((t) => t.name === "swap_quote")!;
     SINCE["swap_quote: the description names the source of the second quote"](quote);
     SINCE["swap_quote: each quote has from_sato_hub and source, and an unknown Sato fee is null"](quote);
+    assert.deepEqual(SINCE["bnb: added to the chain lists of the tools that work on BNB Chain, and to no other list"](tools), BNB_LISTS[toolsets]);
     for (const t of tools.filter((x) => x.name !== "swap_preview")) assert.deepEqual(pin(t), BEFORE.tools[t.name], t.name);
     await c.close();
   });

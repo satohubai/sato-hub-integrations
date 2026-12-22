@@ -54,11 +54,7 @@ export function solanaRpcFor(ctx: ActionContext, chain: SolanaCluster, action: s
   return ctx.solanaRpc(chain);
 }
 
-export function baseUnitsToNumber(amount: string, decimals: number): number {
-  const v = BigInt(amount);
-  const d = 10n ** BigInt(decimals);
-  return Number(v / d) + Number(v % d) / Number(d);
-}
+export { baseUnitsToNumber } from "./_util.js";
 
 export function stableOf(chain: SolanaCluster, mint: string): { symbol: string; decimals: number } | null {
   return SOLANA_STABLECOINS[chain][mint] ?? null;

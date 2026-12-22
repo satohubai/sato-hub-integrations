@@ -28,7 +28,11 @@ const INFO_ID = "safe.info";
 const PROPOSE_ID = "safe.propose";
 export const SAFE_FIXTURES = ["test/fixtures/safe-info.base-sepolia.json"];
 
-/** Chain -> Safe Transaction Service short name, each checked against /api/v1/about/. */
+/**
+ * Chain -> Safe Transaction Service short name, each checked against
+ * /api/v1/about/. BNB Chain is left out because no such check was made for it,
+ * so both Safe actions refuse it by name.
+ */
 export const SAFE_TX_SERVICE_SHORT_NAMES = {
   ethereum: "eth",
   sepolia: "sep",

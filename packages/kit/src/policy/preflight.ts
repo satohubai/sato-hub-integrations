@@ -6,7 +6,8 @@
  * signer (and its native policy, see ./compile/cdp.ts).
  *
  * Semantics (spec/policy.ts): strict on unknown, permissive on empty. An empty
- * allowlist means any. A fact the action did not supply (no contract, no
+ * allowlist means any, except that an empty allow_chains does not include a
+ * chain in OPT_IN_CHAINS. A fact the action did not supply (no contract, no
  * recipient, no venue, no slippage) means the rule does not apply to this
  * action. A value the policy needs but could not be read is never treated as
  * zero: `unknown_verdict` decides, default refuse.
@@ -19,6 +20,7 @@
 import { allowlistPermits, BASE_UNITS_RE } from "../spec/index.js";
 import type { PolicyRuleId, Refusal } from "../spec/index.js";
 import type { EvaluatePreflight, PreflightFacts, PreflightResult } from "../types.js";
+import { OPT_IN_CHAINS, chainLabel } from "./chain-network.js";
 
 const UNKNOWN = "unknown";
 
@@ -59,7 +61,11 @@ export const evaluatePreflight: EvaluatePreflight = (policy, facts: PreflightFac
   }
 
   // allowlists
-  if (!allowlistPermits(policy.allow_chains, facts.chain)) {
+  const chain = String(facts.chain).toLowerCase();
+  if (policy.allow_chains.length === 0 && OPT_IN_CHAINS.has(chain)) {
+    out.push(refusal("chain_allowlist", `any except ${[...OPT_IN_CHAINS].join(",")}`, facts.chain,
+      `allow_chains is empty, which does not include ${chainLabel(chain)}. To allow it, list "${chain}" in allow_chains with every other chain you use; a list that is not empty allows only the chains on it.`));
+  } else if (!allowlistPermits(policy.allow_chains, facts.chain)) {
     out.push(refusal("chain_allowlist", listLimit(policy.allow_chains), facts.chain,
       `Chain ${facts.chain} is not in allow_chains.`));
   }

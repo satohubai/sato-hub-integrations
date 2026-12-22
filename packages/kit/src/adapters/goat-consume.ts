@@ -49,10 +49,10 @@ import type { Abi, PublicClient } from "viem";
 import { ACTION_SCHEMA_ID, lintDescription, odaIdToToolName } from "../spec/index.js";
 import type { ActionDescriptor, JsonSchemaObject, UnsignedEvmTx } from "../spec/index.js";
 import type { ActionContext, AnyAction, PrepareAction, PrepareBuild, ReadAction } from "../types.js";
-import { ActionInputError, EVM_CHAIN_IDS } from "../actions/_util.js";
+import { ActionInputError, EVM_CHAIN_IDS, NATIVE_SYMBOL } from "../actions/_util.js";
 import type { EvmChain } from "../actions/_util.js";
 import { networkFact } from "../policy/chain-network.js";
-import { BASE_UNITS_PATTERN, EVM_ADDRESS_PATTERN, NATIVE_SYMBOL, clientFor, factsFromTx, segment, toBig, zodToPortable } from "./_consume.js";
+import { BASE_UNITS_PATTERN, EVM_ADDRESS_PATTERN, clientFor, factsFromTx, segment, toBig, zodToPortable } from "./_consume.js";
 
 /** The @goat-sdk/core version this adapter is tested against (brought in by the @goat-sdk/plugin-erc20 devDependency). */
 export const GOAT_PIN = { "@goat-sdk/core": "0.4.9" } as const;

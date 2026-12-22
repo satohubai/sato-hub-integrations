@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fc from "fast-check";
 import { compileCdpPolicy, CDP_NETWORKS, EVM_CHAIN_IDS, type CdpRule } from "../src/policy/index.js";
 import { parsePolicyFile } from "../src/spec/index.js";
+import { NATIVE_SYMBOL, type EvmChain } from "../src/actions/_util.js";
 
 const A = "0x1111111111111111111111111111111111111111";
 const B = "0x2222222222222222222222222222222222222222";
@@ -105,13 +106,17 @@ test("property: a compiled CDP document never admits an address or chain the pol
           allow_chains: chains,
           allow_contracts: contracts.map(([c, a]) => `${c}:${a}`),
           allow_recipients: recipients.map(([c, a]) => `${c}:${a}`),
-          max_per_trade: cap === undefined ? {} : { [`${cap[0]}:${cap[0] === "polygon" ? "POL" : "ETH"}`]: cap[1].toString() },
+          max_per_trade: cap === undefined ? {} : { [`${cap[0]}:${NATIVE_SYMBOL[cap[0] as EvmChain]}`]: cap[1].toString() },
         });
         const listed = [...contracts, ...recipients];
+        // With no chain and no address the document has no chain condition: the smallest cap binds every chain, except
+        // that an entry for BNB Chain is not compiled until allow_chains names it.
+        const unscoped = chains.length === 0 && listed.length === 0 && network === undefined;
         const refused =
           (chains.length > 0 && !chains.includes(probeChain)) ||
+          (chains.length === 0 && !unscoped && probeChain === "bnb") ||
           (listed.length > 0 && !listed.some(([c, a]) => c === probeChain && a === probe)) ||
-          (cap !== undefined && (cap[0] === probeChain || chains.length === 0) && value > cap[1]) ||
+          (cap !== undefined && (unscoped ? cap[0] !== "bnb" : cap[0] === probeChain) && value > cap[1]) ||
           (network !== undefined && probeChain !== network);
         const opts = network === undefined ? { address: ME } : { address: ME, network: network as Parameters<typeof compileCdpPolicy>[1]["network"] };
         const r = compileCdpPolicy(p, opts);

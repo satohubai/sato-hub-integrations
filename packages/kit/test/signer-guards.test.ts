@@ -161,7 +161,7 @@ test("finding 4: every shipped signer proves 'not sent' for a check that fails b
 
   const account = { address: acct.address, async sendTransaction() { throw new Error("must not be called"); }, async signTypedData() { return TYPED_SIG; } };
   await notSent("cdp: from", cdpSigner({ account }).sendTransaction(evm(84532, { from: other })), /not this signer's address/);
-  await notSent("cdp: chain", cdpSigner({ account }).sendTransaction(evm(84532, { chain: "no-such-chain" })), /no CDP network mapping/);
+  await notSent("cdp: chain", cdpSigner({ account }).sendTransaction(evm(84532, { chain: "no-such-chain" })), /cannot send on no-such-chain through this kit\. Chains that work: ethereum/);
 
   const down = solRpc(DEVNET_GENESIS, { genesisFails: true });
   const sol = solanaLocalSigner({ generate: true, rpc: () => down.rpc });

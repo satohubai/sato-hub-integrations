@@ -24,6 +24,7 @@ import { createWalletClient, custom, defineChain } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import type { OdaChain, UnsignedEvmTx } from "../spec/index.js";
 import type { RpcProvider, Signer, TypedDataInput } from "../types.js";
+import { nativeCurrency } from "../actions/_util.js";
 import { TEST_CHAIN_IDS, assertFromMatches, assertUnsignedEvmTx, beforeSigning, boundTypedDataChainId, isMainnetChainId } from "./shared.js";
 
 export type ViemLocalSignerOptions = (
@@ -105,7 +106,7 @@ export function viemLocalSigner(opts: ViemLocalSignerOptions): Signer {
         const chain = defineChain({
           id: rpcChainId,
           name: tx.chain,
-          nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
+          nativeCurrency: nativeCurrency(tx.chain),
           rpcUrls: { default: { http: [] } },
         });
         const wallet = createWalletClient({

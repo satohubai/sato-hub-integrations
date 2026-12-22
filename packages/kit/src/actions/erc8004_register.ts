@@ -9,7 +9,7 @@ import { encodeFunctionData } from "viem";
 import { ACTION_SCHEMA_ID, odaIdToToolName } from "../spec/index.js";
 import type { ActionDescriptor, UnsignedEvmTx } from "../spec/index.js";
 import type { ActionContext, PrepareAction, PrepareBuild } from "../types.js";
-import { networkFact } from "../policy/chain-network.js";
+import { chainLabel, networkFact } from "../policy/chain-network.js";
 import { ActionInputError, EVM_CHAIN_IDS, VIEM_PIN, address, addressSchema, chainSchema, obj } from "./_util.js";
 import type { EvmChain } from "./_util.js";
 import { ERC8004_CHAINS, ERC8004_IDENTITY_REGISTRY } from "./erc8004_lookup.js";
@@ -72,6 +72,8 @@ export function erc8004RegisterDescriptor(): ActionDescriptor {
 export async function buildErc8004Register(input: unknown, ctx: ActionContext): Promise<PrepareBuild> {
   const o = obj(input, ID);
   if (typeof o.chain !== "string" || !(ERC8004_CHAINS as readonly string[]).includes(o.chain)) {
+    // Not a claim about BNB Chain's registry: the kit has not checked one there, so it does not write to it.
+    if (o.chain === "bnb") throw new ActionInputError(`${ID}: this kit does not register agents on ${chainLabel("bnb")}. Chains that work: ${ERC8004_CHAINS.join(", ")}`);
     throw new ActionInputError(`${ID}: no ERC-8004 Identity Registry is deployed at ${ERC8004_IDENTITY_REGISTRY} on ${String(o.chain)}; supported: ${ERC8004_CHAINS.join(", ")}`);
   }
   const chain = o.chain as EvmChain;

@@ -49,7 +49,7 @@ test("viem-local signs a tx for anvil 31337 over a mocked transport", async () =
 });
 
 test("viem-local refuses mainnet chain ids", async () => {
-  for (const id of [1, 10, 137, 8453, 42161]) {
+  for (const id of [1, 10, 56, 137, 8453, 42161]) {
     const { rpc, sent } = mockRpc(id);
     const s = viemLocalSigner({ privateKey: TEST_KEY, rpc });
     await assert.rejects(s.sendTransaction(tx(id)), /refusing chain id/);

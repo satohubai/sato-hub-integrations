@@ -230,6 +230,32 @@
   Quotes, amounts and requests are unchanged. The server instructions now say that venue `direct` asks
   LI.FI (EVM swap tools) or Jupiter (Solana swap tools); they used to say "other venues".
 
+- **BNB Chain, where the kit supports it (additive).** `bnb` (chain id 56) is a chain name in the
+  action contract, re-vendored from the Sato Hub app (private), and in the kit. No other spelling is
+  accepted. Not run against BNB Chain itself: unit tests only.
+  - Works: `chain.read`, `tx.simulate`, `token.approvals.list`, `token.approvals.revoke`, GOAT plugins
+    that support chain id 56, `viemLocalSigner` with `allowMainnet`, `owsSigner`, and the Privy and
+    Turnkey policy compilers.
+  - Refused, with a message that names the chains that work: swaps, the swap preview, bridges, x402
+    payments, ERC-8004 lookup and registration, Safe, `cdpSigner`, `compileCdpPolicy` and
+    `fromAgentKitProvider`.
+  - It is a mainnet: `fork` and `testnet` policies refuse it at execute, `testnet` at prepare too, and
+    `MAINNET_CHAIN_IDS` includes 56.
+  - The native coin is BNB (`"bnb:BNB"` in `max_per_trade`). BNB and the tokens there have no price in
+    the kit, so `usd_value` is null and the rule for unknown prices applies.
+- **BNB Chain must be named in `allow_chains`.** An empty list still means every other chain, and does
+  not include `bnb`, so no existing policy starts to allow it. `evaluatePreflight` and the policy
+  compilers follow the same rule. A compiled document with no chain and no address condition still has
+  no chain condition, as before; `not_compiled` now says that this covers chain id 56 too.
+- **Amounts need known decimals (stricter).** Converting base units to a dollar figure refuses a token
+  whose decimals are missing or not a whole number. USDT and USDC have 18 decimals on BNB Chain, and
+  no dollar rule in the kit is chosen by symbol.
+- **Native amounts in a signer's errors use the chain's own coin.** `viemLocalSigner` and `owsSigner`
+  called it ETH on every chain. It is now POL on Polygon and BNB on BNB Chain.
+- **Clearer chain refusals (error texts change).** An action asked for a chain it does not run on says
+  which chain that is. `cdpSigner` and `x402.prepare` list the chains that work, and the contract's
+  descriptor check names an unknown chain.
+
 ## 0.1.1 — policy.json accepts the Sato Scan `scan` block
 
 Release date: set on the day it is published to npm.

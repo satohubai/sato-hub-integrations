@@ -16,7 +16,7 @@ import { ACTION_SCHEMA_ID, odaIdToToolName } from "../spec/index.js";
 import type { ActionDescriptor, FeeDisclosure, UnsignedEvmTx } from "../spec/index.js";
 import type { ActionContext, PrepareAction, PrepareBuild } from "../types.js";
 import { networkFact } from "../policy/chain-network.js";
-import { ActionInputError, EVM_CHAIN_IDS, SWAP_CHAINS, VIEM_PIN, classifyRpcError, isoNow } from "./_util.js";
+import { ActionInputError, EVM_CHAIN_IDS, SWAP_CHAINS, VIEM_PIN, baseUnitsToNumber, classifyRpcError, isoNow } from "./_util.js";
 import { NO_SATO_FEE_STATEMENT, lifiQuote, satoQuote, zeroexQuote } from "./_venues.js";
 import type { SwapQuote } from "./_venues.js";
 import { parseSwapInput, swapInputProperties } from "./_swap_input.js";
@@ -51,7 +51,9 @@ export type SwapPrepareParams = {
 /**
  * Stablecoins per swap chain (address lowercased -> symbol, decimals). Used only
  * when the venue returned no USD figure. ASSUMPTION stated wherever it is used:
- * one unit of the stablecoin is valued at 1 USD.
+ * one unit of the stablecoin is valued at 1 USD. A token is found by chain and
+ * address, never by symbol, because the same symbol has other decimals on
+ * another chain (USDT and USDC have 18 on BNB Chain, which is not listed here).
  */
 export const STABLECOINS: Record<string, Record<string, { symbol: string; decimals: number }>> = {
   ethereum: {
@@ -83,12 +85,6 @@ export const STABLECOINS: Record<string, Record<string, { symbol: string; decima
 
 function stableOf(chain: string, token: string): { symbol: string; decimals: number } | null {
   return STABLECOINS[chain]?.[token.toLowerCase()] ?? null;
-}
-
-function baseUnitsToNumber(amount: string, decimals: number): number {
-  const v = BigInt(amount);
-  const d = 10n ** BigInt(decimals);
-  return Number(v / d) + Number(v % d) / Number(d);
 }
 
 /**

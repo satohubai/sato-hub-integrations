@@ -15,6 +15,7 @@
 import { createWalletClient, custom, defineChain } from "viem";
 import type { OdaChain, UnsignedEvmTx } from "../spec/index.js";
 import type { RpcProvider, Signer, TypedDataInput } from "../types.js";
+import { nativeCurrency } from "../actions/_util.js";
 import { assertFromMatches, assertUnsignedEvmTx, beforeSigning } from "./shared.js";
 
 /** The subset of a viem LocalAccount an OWS-backed account provides. */
@@ -60,7 +61,7 @@ export function owsSigner(opts: OwsSignerOptions): Signer {
         const chain = defineChain({
           id: tx.chain_id,
           name: tx.chain,
-          nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
+          nativeCurrency: nativeCurrency(tx.chain),
           rpcUrls: { default: { http: [] } },
         });
         const wallet = createWalletClient({

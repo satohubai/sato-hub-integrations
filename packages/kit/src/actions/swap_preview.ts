@@ -17,6 +17,7 @@ import { TimedOutError, clean, getBounded } from "../hub/bounded.js";
 import { ACTION_SCHEMA_ID, odaIdToToolName } from "../spec/index.js";
 import type { ActionDescriptor } from "../spec/index.js";
 import type { Clock, KitFetch, ReadAction } from "../types.js";
+import { chainLabel } from "../policy/chain-network.js";
 import { KIT_USER_AGENT } from "../version.js";
 import { ADDRESS_PATTERN, ActionInputError, baseUnitsSchema, chainSchema, errorMessage, obj } from "./_util.js";
 import { STABLECOINS } from "./swap_prepare.js";
@@ -207,7 +208,10 @@ function readAsk(input: unknown): Ask {
   const i = obj(input, ID);
   const extra = Object.keys(i).filter((k) => !INPUTS.includes(k));
   if (extra.length) throw new ActionInputError(`${ID}: takes only ${INPUTS.join(", ")}, not "${clean(extra[0], 40)}". A preview uses no wallet, referral or earlier swap`);
-  if (i.chain !== CHAIN) throw new ActionInputError(`${ID}: chain must be ${CHAIN}. A price preview covers ${CHAIN_NAME} only, so Sato Hub was not asked`);
+  if (i.chain !== CHAIN) {
+    const not = i.chain === "bnb" ? `, not ${chainLabel("bnb")}` : "";
+    throw new ActionInputError(`${ID}: chain must be ${CHAIN}. A price preview covers ${CHAIN_NAME} only${not}, so Sato Hub was not asked`);
+  }
   const sell = readToken(i, "sell");
   const buy = readToken(i, "buy");
   if (same(sell.address, buy.address)) throw new ActionInputError(`${ID}: buy_token must be another token than sell_token`);

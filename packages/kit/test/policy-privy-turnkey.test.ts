@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fc from "fast-check";
 import { compilePrivyPolicy, compileTurnkeyPolicy, EVM_CHAIN_IDS, type PrivyRule, type TurnkeyPolicy } from "../src/policy/index.js";
 import { parsePolicyFile } from "../src/spec/index.js";
+import { NATIVE_SYMBOL, type EvmChain } from "../src/actions/_util.js";
 
 const A = "0x1111111111111111111111111111111111111111";
 const B = "0x2222222222222222222222222222222222222222";
@@ -129,13 +130,18 @@ test("property: a compiled allowlist never admits an address or chain the policy
           allow_chains: chains,
           allow_contracts: contracts.map((a) => `${ch}:${a}`),
           allow_recipients: recipients.map((a) => `${ch}:${a}`),
-          max_per_trade: cap === undefined ? {} : { [`${ch}:${ch === "polygon" ? "POL" : "ETH"}`]: cap.toString() },
+          max_per_trade: cap === undefined ? {} : { [`${ch}:${NATIVE_SYMBOL[ch as EvmChain]}`]: cap.toString() },
         });
         const listed = new Set([...contracts, ...recipients]);
+        // With no chain and no address the document has no chain condition, and an entry for BNB Chain is not compiled
+        // until allow_chains names it. Every narrower document refuses BNB Chain then.
+        const unscoped = chains.length === 0 && listed.size === 0 && network === undefined;
+        const bnbNotNamed = chains.length === 0 && probeChain === "bnb";
         const refused =
           (chains.length > 0 && !chains.includes(probeChain)) ||
+          (bnbNotNamed && !unscoped) ||
           (listed.size > 0 && (!listed.has(probe) || probeChain !== ch)) ||
-          (cap !== undefined && probeChain === ch && value > cap) ||
+          (cap !== undefined && !bnbNotNamed && probeChain === ch && value > cap) ||
           (network !== undefined && probeChain !== network);
         const tx = { to: probe, chain_id: EVM_CHAIN_IDS[probeChain]!, value };
         const opts = network === undefined ? { address: ME } : { address: ME, network: network as Parameters<typeof compilePrivyPolicy>[1]["network"] };

@@ -3,6 +3,7 @@
 // user-agent rides on every request, and tests replay through ctx.fetch).
 import type { OdaChain, Refusal } from "../spec/index.js";
 import type { ActionContext } from "../types.js";
+import { chainLabel } from "../policy/chain-network.js";
 import { redactFrom } from "../send-errors.js";
 
 /** The EVM chains the core actions touch, with their chain ids. */
@@ -16,12 +17,30 @@ export const EVM_CHAIN_IDS = {
   optimism: 10,
   "optimism-sepolia": 11155420,
   polygon: 137,
+  bnb: 56,
 } as const satisfies Partial<Record<OdaChain, number>>;
 export type EvmChain = keyof typeof EVM_CHAIN_IDS;
 export const EVM_CHAINS = Object.keys(EVM_CHAIN_IDS) as EvmChain[];
 
-/** Mainnets both swap venues quote on. */
+/**
+ * Mainnets the kit's swap and bridge actions run on. bnb is left out: no swap
+ * or bridge on it has been tested with this kit, and its stablecoins (18
+ * decimals) are not in the kit's dollar table.
+ */
 export const SWAP_CHAINS: EvmChain[] = ["ethereum", "base", "arbitrum", "optimism", "polygon"];
+
+/** The symbol of each chain's own coin. The kit has no price for any of them. */
+export const NATIVE_SYMBOL: Record<EvmChain, string> = {
+  ethereum: "ETH", sepolia: "ETH", base: "ETH", "base-sepolia": "ETH", arbitrum: "ETH",
+  "arbitrum-sepolia": "ETH", optimism: "ETH", "optimism-sepolia": "ETH", polygon: "POL", bnb: "BNB",
+};
+
+/** A chain's own coin in viem's shape. A chain the kit does not know gets a neutral name, never ETH. */
+export function nativeCurrency(chain: string): { name: string; symbol: string; decimals: number } {
+  const symbol = Object.hasOwn(NATIVE_SYMBOL, chain) ? NATIVE_SYMBOL[chain as EvmChain] : null;
+  if (symbol === null) return { name: "native coin", symbol: "native coin", decimals: 18 };
+  return { name: symbol === "ETH" ? "Ether" : symbol, symbol, decimals: 18 };
+}
 
 /** Exact versions of what the actions wrap. viem is the pinned devDependency. */
 export const VIEM_PIN = { viem: "2.56.9" } as const;
@@ -61,8 +80,25 @@ export function obj(input: unknown, action: string): Record<string, unknown> {
 }
 
 export function evmChain(v: unknown, allowed: readonly string[], action: string): EvmChain {
-  if (typeof v !== "string" || !allowed.includes(v)) throw new ActionInputError(`${action}: chain must be one of ${allowed.join(", ")}`);
+  if (typeof v !== "string" || !allowed.includes(v)) {
+    // A chain the kit knows is named; anything else is the caller's text and is not repeated.
+    const known = typeof v === "string" && Object.hasOwn(EVM_CHAIN_IDS, v) ? `. It does not run on ${chainLabel(v)}` : "";
+    throw new ActionInputError(`${action}: chain must be one of ${allowed.join(", ")}${known}`);
+  }
   return v as EvmChain;
+}
+
+/**
+ * Base units as a decimal number. The decimals are the token's own: BNB Chain's
+ * common stablecoins have 18, not 6. Refuses when they are not known.
+ */
+export function baseUnitsToNumber(amount: string, decimals: number): number {
+  if (typeof decimals !== "number" || !Number.isInteger(decimals) || decimals < 0 || decimals > 255) {
+    throw new ActionInputError("the token's decimals are not known, so its amount cannot be read");
+  }
+  const v = BigInt(amount);
+  const d = 10n ** BigInt(decimals);
+  return Number(v / d) + Number(v % d) / Number(d);
 }
 
 export function address(v: unknown, field: string, action: string): `0x${string}` {
