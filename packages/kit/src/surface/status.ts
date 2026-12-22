@@ -7,6 +7,8 @@ import type { KitModule } from "../modules.js";
 import { KIT_VERSION } from "../version.js";
 import { stoppedField } from "../stop.js";
 import type { StopState, StoppedField } from "../stop.js";
+import type { Kit } from "../types.js";
+import type { PaymentState } from "../x402/record.js";
 import type { KitMode, ToolDef } from "./tools.js";
 
 export type ToolStatusResult = "green" | "red" | "error" | "not_listed" | "unknown";
@@ -34,7 +36,23 @@ export type StatusOutput = {
   modules_note?: string;
   /** Present only while the owner's stop is on: prepare and execute refuse, reads work. */
   stopped?: StoppedField["stopped"];
+  /** Present only when an x402 payment's intent_id was given. */
+  payment?: PaymentState;
 };
+
+/** The four facts of a payment, for a one-line result. No text of the seller's. */
+export function paymentWords(p: PaymentState | undefined): string {
+  return p ? `; payment signed ${p.signed}, sent ${p.sent}, settled ${p.settled}, delivered ${p.delivered}` : "";
+}
+
+/** The payment part of a status call: nothing without an intent_id. It never makes a payment settle: only a settled one is asked for again. */
+export async function statusPayment(kit: Pick<Kit, "payment">, args: Record<string, unknown>): Promise<{ payment?: PaymentState }> {
+  if (typeof args.intent_id !== "string") {
+    if (args.ask_again !== undefined) throw new Error("ask_again needs the intent_id of an x402 payment");
+    return {};
+  }
+  return { payment: await kit.payment(args.intent_id, args.ask_again === true ? { ask_again: "if_settled" } : {}) };
+}
 
 type ActionStatusEntry = {
   id?: unknown;

@@ -33,6 +33,7 @@ export function createReadOnlyKit(opts: ReadOnlyKitOptions): Kit {
       if (side.gate) throw nothingToExecute(side.gate.modules);
       throw new Error(`unknown intent_id ${parsed.request.intent_id}`);
     },
+    payment: async () => { throw new Error("this kit only reads: it holds no intents, so it has no payment to look at"); },
     describe: side.describe,
     search: side.search,
     receipts: {

@@ -40,6 +40,7 @@ import type {
   UnsignedPayload,
   UnsignedSolanaTx,
   UnsignedTypedData,
+  UnsignedX402Payment,
 } from "./spec/index.js";
 import type {
   ActionContext,
@@ -47,6 +48,7 @@ import type {
   AnySigner,
   CreateKitOptions,
   EvaluatePreflight,
+  ExecuteResult,
   IntentRecord,
   IntentStore,
   Kit,
@@ -83,6 +85,10 @@ import { memoryIntentStore } from "./intent/store.js";
 import { CHECK_FIRST, IdempotencyConflictError, checkedRequest, requestIdOf, termsDigest } from "./intent/request.js";
 import { serialQueue } from "./intent/lock.js";
 import { memoryReceiptLog } from "./receipts/log.js";
+import { readAuthorization, tokenReads } from "./x402/chain.js";
+import { MAX_WINDOW_S, newClaim, payableTerms, payerSignature, sameTerms, sendPaid, signBefore, typedData } from "./x402/pay.js";
+import { paymentState, readPayment, sealEvent } from "./x402/record.js";
+import type { PaymentEvent, PaymentState, StoredPayment } from "./x402/record.js";
 import { readSide } from "./read-side.js";
 import { hasGrant } from "./modules.js";
 import { KIT_USER_AGENT } from "./version.js";
@@ -289,11 +295,26 @@ export function createKit(opts: KitOptions): Kit {
       if (!rec || rec.params === undefined || paramsDigest(rec.params) !== counted.params_digest) return null;
       // An intent with a request_id that has an `expired` receipt was consumed by whoever wrote it, to retire it unsent.
       if (!isSend(counted) && (rec.params as BoundIntent).request && rs.some((r) => r.status === "expired")) continue;
+      if (rec.unsigned.kind === "x402_payment" && (await ranOutUnused(id))) continue;
       const usd = boundUsd(rec);
       if (usd === null) return null;
       total += usd;
     }
     return total;
+  }
+
+  /**
+   * Whether the record holds the kit's own proof that this x402 payment can never
+   * settle: unused on a finalized block later than its end. The only thing that
+   * takes a signed payment out of the total. A record that cannot be read proves
+   * nothing, so the payment stays counted.
+   */
+  async function ranOutUnused(id: string): Promise<boolean> {
+    try {
+      return (await storedPayment(id)).unused !== null;
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -452,12 +473,6 @@ export function createKit(opts: KitOptions): Kit {
         unknownKind = unknownKindReason(built?.unsigned) ?? "its payload holds a value that is not plain data, so the kit cannot make its own copy of it";
       }
       if (unknownKind || !unsigned) throw new Error(`action "${id}" was refused at prepare: ${unknownKind}. Nothing was stored or signed`);
-      if (request && unsigned.kind === "x402_payment") {
-        throw new Error(
-          "a request_id does not work for an x402 payment: execute never sends one, so the kit cannot track that payment and could not tell a " +
-            "retry whether it was made. Nothing was stored or signed. Leave request_id out and keep your own record of the payment",
-        );
-      }
 
       // Simulate FIRST, then the pre-flight sees the result.
       let simulation: SimulationResult | null = null;
@@ -607,7 +622,7 @@ export function createKit(opts: KitOptions): Kit {
       let reserved = false;
       const { once, signer } = await spendLock(async (): Promise<{ once: IntentRecord; signer: AnySigner }> => {
         // Executed, uncertain, declined, or still at the signer: the receipt (when there is one) says which.
-        const alreadyUsed = () => new Error(`intent ${id} was already used; see its receipt`);
+        const alreadyUsed = () => new Error(`intent ${id} was already used; see its receipt${b.unsigned.kind === "x402_payment" ? ", and look the payment up by this intent_id. It is never signed again" : ""}`);
         const atSigner = inFlight.has(id); // before the read: it can come back during it
         const past = (await receipts.read()).filter((r) => r.intent_id === id);
         const expired = past.some((r) => r.status === "expired");
@@ -646,12 +661,9 @@ export function createKit(opts: KitOptions): Kit {
         // The network of the payload itself, not of the bound facts: an intent prepared before the facts
         // named the chain's network is caught here. Skipped for a signer that declares testOnly, because a
         // fork intent carries a mainnet chain name; the kit cannot check that declaration. A constant of
-        // the kit, whatever `evaluate` returned.
-        if (policy.network !== "mainnet" && signer.testOnly !== true && payloadNetwork(b.unsigned) === "mainnet") {
-          const refusals = [refusal("network_mainnet_not_enabled", policy.network, "mainnet",
-            `The payload is for a mainnet, or does not name a test chain, and the policy network is ${policy.network}. Nothing was signed.`)];
-          throw Object.assign(new Error(`intent ${id} was refused by the current policy at execute: ${refusalList(refusals)}`), { refusals });
-        }
+        // the kit, whatever `evaluate` returned. Never skipped for an x402 payment: it goes to the real
+        // seller, whatever chain the signer is on.
+        if (signer.testOnly !== true || b.unsigned.kind === "x402_payment") assertPolicyNetwork(id, b);
         await assertNotStopped(opts.stop, (why) => `intent ${id} was not signed: ${why}. Nothing was signed or sent, and the intent is still unused.`);
         const once = await store.consume(id);
         if (!once) throw alreadyUsed();
@@ -670,9 +682,167 @@ export function createKit(opts: KitOptions): Kit {
       }
     },
 
+    payment: (intent_id, paymentOpts) => lookAtPayment(intent_id, paymentOpts?.ask_again ?? false),
+
     describe,
     search,
   };
+
+  /** Refuses a payload for a mainnet when the policy network is not mainnet. */
+  function assertPolicyNetwork(id: string, b: BoundIntent): void {
+    if (policy.network === "mainnet" || payloadNetwork(b.unsigned) !== "mainnet") return;
+    const refusals = [refusal("network_mainnet_not_enabled", policy.network, "mainnet",
+      `The payload is for a mainnet, or does not name a test chain, and the policy network is ${policy.network}. Nothing was signed.`)];
+    throw Object.assign(new Error(`intent ${id} was refused by the current policy at execute: ${refusalList(refusals)}`), { refusals });
+  }
+
+  /** The stored record of an x402 payment, with every line checked. Throws when it cannot be read. */
+  async function storedPayment(id: string): Promise<StoredPayment> {
+    return readPayment(secret, id, (await store.getPayment?.(id)) ?? null);
+  }
+
+  /** What is known of a verified x402 intent's payment, from what is stored. */
+  async function paymentFacts(record: IntentRecord, p?: StoredPayment, note?: string): Promise<PaymentState> {
+    const id = record.intent.intent_id;
+    const { params, request } = record.params as BoundIntent;
+    const terms = params as { url?: unknown; payer?: unknown };
+    const u = record.unsigned as UnsignedX402Payment;
+    // "Taken" is read first: an execute that takes the intent during these reads then shows in the later ones.
+    const taken = inFlight.has(id) || (store.consumed ? await store.consumed(id) : false);
+    const stored = p ?? (await storedPayment(id));
+    const past = (await receipts.read()).filter((r) => r.intent_id === id);
+    const send = past.some((r) => isSend(r)) || unrecorded.has(id);
+    const at = {
+      consumed: taken || send,
+      refused: !send && past.some((r) => r.status === "refused"),
+      // Without a request_id, an `expired` receipt does not say that nobody took it (see usdSpentToday).
+      expired: !send && (request !== undefined || !taken) && past.some((r) => r.status === "expired"),
+    };
+    const state = paymentState(
+      {
+        intent_id: id, network: u.network, asset: u.asset, amount: u.amount, pay_to: u.pay_to,
+        url: typeof terms.url === "string" ? terms.url : u.resource, payer: typeof terms.payer === "string" ? terms.payer : null,
+      },
+      stored, at, note,
+    );
+    return unrecorded.has(id) ? { ...state, counted: true } : state;
+  }
+
+  /**
+   * Reads the chain for a stored payment and keeps what it proves, on `p` and in
+   * the store. What proves nothing comes back as a note. Never throws.
+   */
+  async function readChain(id: string, p: StoredPayment): Promise<string | undefined> {
+    const hashes = p.sends.flatMap((s) => s.answer?.seller_claim?.tx_hash ?? []);
+    if (!p.claim || p.unused || (p.paid && (p.paid.tx_hash !== null || hashes.length === 0))) return undefined;
+    const { paid, unused, note } = await readAuthorization({ rpc: ctx.rpc, policy_network: policy.network }, p.claim, hashes);
+    const found = paid ?? unused;
+    if (!found || (p.paid && !paid?.tx_hash)) return note;
+    try {
+      await store.addPayment!(id, sealEvent(secret, id, found));
+    } catch (e) {
+      if (!paid) return `read: it ran out unused, but that could not be recorded (${storeMessage(e)}), so its USD stays counted`;
+    }
+    if (paid) p.paid = paid;
+    else p.unused = unused;
+    return undefined;
+  }
+
+  /** Sends the stored authorization once, keeps the answer, and reads the chain after it. Signs nothing. */
+  async function askSeller(id: string, p: StoredPayment, beforeSending: () => Promise<void>) {
+    const save = (e: PaymentEvent) => store.addPayment!(id, sealEvent(secret, id, e));
+    const out = await sendPaid(p.claim!, p.signature!, { fetch: ctx.fetch, userAgent: ctx.userAgent }, save, beforeSending);
+    // Not kept = "sent: unknown" later, which is still true. What came back must reach the caller.
+    if (out.answer) await save(out.answer).catch(() => undefined);
+    const { attempt } = out;
+    p.sends.push({ attempt, held: false, answer: out.answer });
+    return { ...out, note: await readChain(id, p) };
+  }
+
+  /**
+   * Pays one x402 intent (src/x402/pay.ts has the wire formats). The order is the
+   * guarantee: the terms are asked for again and must be the intent's; the one
+   * authorization is on the disk before the signer sees it; the signature is on
+   * the disk before it leaves; "sending" is on the disk before the request.
+   * Whatever stops this in between, the record says how far it can have come.
+   */
+  async function executeX402(record: IntentRecord, signer: Signer, go: Dispatch): Promise<{ payment: PaymentState; what: string }> {
+    const id = record.intent.intent_id;
+    const terms = payableTerms(record.unsigned as UnsignedX402Payment, (record.params as BoundIntent).params);
+    if ("why" in terms) throw new Error(terms.why); // refused by assertExecutable already
+    const payer = await signer.address(terms.chain);
+    if (terms.payer !== null && payer.toLowerCase() !== terms.payer.toLowerCase()) {
+      throw new Error(`the intent was prepared to pay from ${terms.payer}, and the signer's account is now another one, so nothing was signed`);
+    }
+    const offer = await sameTerms(terms, { fetch: ctx.fetch, userAgent: ctx.userAgent });
+    const reads = await tokenReads({ rpc: ctx.rpc, policy_network: policy.network }, terms.chain, terms.chain_id, terms.asset);
+    const claim = await newClaim(terms, offer, payer, clock(), reads);
+    const u = typedData(claim);
+    await assertTypedDataSigner(signer, u);
+    const theirs = structuredClone({ domain: u.domain, types: u.types, primaryType: u.primaryType, message: u.message });
+    if (!(await store.claimPayment!(id, sealEvent(secret, id, claim)))) {
+      go.returned(); // another authorization of this intent exists, and may be signed: this one's failure proves nothing about it
+      throw new Error("a payment authorization for this intent is already on record, so no second one was made");
+    }
+    go.signBy(signBefore(claim));
+    await go.toSigner(theirs);
+    const returned: unknown = await signer.signTypedData(theirs);
+    go.returned();
+    const signature = await payerSignature(claim, await typedDataSignature(signer, u, returned));
+    await store.addPayment!(id, sealEvent(secret, id, { type: "signature", signature }));
+    if (clock() >= Number(claim.valid_before) * 1000) throw new Error("the signature came after the authorization's time was over, so it was not sent to the seller");
+    const p: StoredPayment = { claim, signature, sends: [], paid: null, unused: null, damaged: false };
+    const { what, resource, note } = await askSeller(id, p, go.beforeSending);
+    const state = await paymentFacts(record, p, note);
+    return { payment: resource ? { ...state, resource } : state, what };
+  }
+
+  /**
+   * kit.payment(): what is known of an x402 payment, with a read of the chain,
+   * and only when asked, one more request for the resource with the authorization
+   * that already exists. There is no way from here to the signer.
+   */
+  async function lookAtPayment(id: string, ask: boolean | "if_settled"): Promise<PaymentState> {
+    if (ask !== true && ask !== false && ask !== "if_settled") throw new Error('ask_again must be true, false or "if_settled"');
+    const record = structuredClone(await store.get(id));
+    if (!record) throw new Error(`unknown intent_id ${id}`);
+    const bound = macHolds(record, id) ? (record.params as BoundIntent) : null;
+    if (!bound || bound.binding !== INTENT_BINDING_VERSION || !matchesBinding(record, bound)) {
+      throw await doubtfulError(id, `intent ${id} failed its integrity check (an edited file, or another intent secret)`);
+    }
+    if (record.unsigned.kind !== "x402_payment") throw new Error(`intent ${id} is not an x402 payment; its receipt says where it stands`);
+    let p: StoredPayment;
+    try {
+      p = await storedPayment(id);
+    } catch (e) {
+      throw await doubtfulError(id, `the payment record of intent ${id} could not be read (${storeMessage(e)})`, e);
+    }
+    const before = await paymentFacts(record, p);
+    if (before.signed === "no") {
+      if (ask) throw new Error(`intent ${id} has no signed payment to ask again with. ${before.next}`);
+      return before;
+    }
+    const note = await readChain(id, p);
+    const state = await paymentFacts(record, p, note);
+    if (!ask) return state;
+    if (inFlight.has(id)) throw new Error(`intent ${id} is being paid right now; ask again once that has come back`);
+    if (!p.claim || !p.signature || !p.sends.some((s) => !s.held)) {
+      throw new Error(`intent ${id} has no payment that was sent to the seller, so there is nothing to ask again with. ${state.next}`);
+    }
+    if (p.unused) return { ...state, next: `Not asked again. ${state.next}` };
+    if (ask === "if_settled" && !p.paid) return { ...state, next: `Not asked again: the chain does not show that this payment settled, and asking could settle it. ${state.next}` };
+    // Every control but the day's total, in which this payment is counted already, and the approval, which it has.
+    const outside = gate?.executeRefusal(record.intent.action, bound.params);
+    if (outside) throw outside;
+    assertPolicyNetwork(id, bound);
+    const now = judge(bound.unsigned, bound.facts, bound.simulation, null, 0, bound.ttl_s);
+    if (!now.ok) {
+      throw Object.assign(new Error(`the resource of intent ${id} was not asked for again: the current policy refuses it: ${refusalList(now.refusals)}`), { refusals: [...now.refusals] });
+    }
+    const asked = await askSeller(id, p, () => assertNotStopped(opts.stop, (why) => `the resource of intent ${id} was not asked for again: ${why}. Nothing was sent`, false));
+    const after = await paymentFacts(record, p, asked.note);
+    return asked.resource ? { ...after, resource: asked.resource } : after;
+  }
 
   /**
    * The error for a stored intent execute cannot use at all (an older binding, a
@@ -808,7 +978,7 @@ export function createKit(opts: KitOptions): Kit {
     }
     const made = bound.request;
     return spendLock(async () => {
-      let now = await standing(intact, bound);
+      let now = await withPayment(intact, await standing(intact, bound));
       if (made.terms_digest !== digestUnder(made.policy_network)) throw new IdempotencyConflictError(asked.id, id, now.state);
       if (made.policy_network !== asked.policy_network) {
         // Only `prepared` can still be sent. Taken by something else meanwhile: that is its state.
@@ -870,7 +1040,7 @@ export function createKit(opts: KitOptions): Kit {
    * receipt is then still out, not just settled. On a store without withLock one
    * can take it during the read: that is caught after, and read again.
    */
-  async function standing(record: IntentRecord, bound: BoundIntent): Promise<Pick<RequestState, "state" | "receipt">> {
+  async function standing(record: IntentRecord, bound: BoundIntent): Promise<Standing> {
     const id = record.intent.intent_id;
     const atSigner = inFlight.has(id);
     const taken = atSigner || (await store.consumed!(id));
@@ -896,6 +1066,24 @@ export function createKit(opts: KitOptions): Kit {
   }
 
   /**
+   * An x402 payment's own record says more than its receipt, which is written
+   * once and stays. Only a proof moves the state: delivered or settled on chain
+   * is `executed`, run out unused is `not_sent`. Reads no chain.
+   */
+  async function withPayment(record: IntentRecord, now: Standing): Promise<Standing> {
+    if (record.unsigned.kind !== "x402_payment") return now;
+    let payment: PaymentState;
+    try {
+      payment = await paymentFacts(record);
+    } catch {
+      return now; // the record cannot be read: what the receipts say stands
+    }
+    if (now.state !== "uncertain") return { ...now, payment };
+    const state = payment.settled === "yes" || payment.delivered === "yes" ? "executed" : payment.settled === "no" ? "not_sent" : now.state;
+    return { ...now, state, payment };
+  }
+
+  /**
    * The checks that need no total: what prepare refused, and what this signer
    * and these stores can do. Runs BEFORE consuming, so an intent it refuses can
    * still run once the kit is set up for it. Returns the signer.
@@ -913,9 +1101,6 @@ export function createKit(opts: KitOptions): Kit {
     const signer = opts.signer;
     if (!signer) throw new Error("no signer configured; execute needs a signer");
     const ukind = record.unsigned.kind;
-    if (ukind === "x402_payment") {
-      throw new Error(`intent ${id} is an ${ukind}; execute does not send x402 payments (EVM transactions only, plus typed data and Solana transactions)`);
-    }
     const unknownKind = unknownKindReason(record.unsigned);
     if (unknownKind) throw new Error(`intent ${id} was refused at execute: ${unknownKind}. Nothing was signed`);
     // The network family and the operation, before anything is reserved: the intent can still run with another signer.
@@ -923,8 +1108,18 @@ export function createKit(opts: KitOptions): Kit {
     if (ukind === "evm_tx" && submitterOf(signer, "evm", "send_transaction") === null) {
       throw new Error(`intent ${id} is an evm_tx; signer "${signer.kind}" cannot send an EVM transaction. ${supports()}`);
     }
-    if (ukind === "typed_data" && (!evmSigner(signer) || submitterOf(signer, "evm", "sign_typed_data") === null)) {
-      throw new Error(`intent ${id} is typed_data; signer "${signer.kind}" cannot sign EVM typed data. ${supports()}`);
+    if (record.unsigned.kind === "x402_payment") {
+      const terms = payableTerms(record.unsigned, b.params);
+      if ("why" in terms) throw new Error(`intent ${id} is an x402 payment that execute does not pay: ${terms.why}. Nothing was signed and the intent is still unused`);
+      const lacks = !store.claimPayment || !store.addPayment || !store.getPayment || !store.consumed
+        ? "an intent store that keeps the payment (claimPayment, addPayment, getPayment and consumed; see IntentStore), e.g. fileIntentStore(dir)"
+        : store.durable !== false && !(opts.secret ?? opts.intentSecret)
+          ? "createKit's `secret`, the same one every time (e.g. await loadOrCreateIntentSecret(dir)), or a later process could not check the payment's record"
+          : null;
+      if (lacks) throw new Error(`intent ${id} is an x402 payment, and paying one needs ${lacks}. Nothing was signed and the intent is still unused`);
+    }
+    if ((ukind === "typed_data" || ukind === "x402_payment") && (!evmSigner(signer) || submitterOf(signer, "evm", "sign_typed_data") === null)) {
+      throw new Error(`intent ${id} is ${ukind === "typed_data" ? ukind : "an x402 payment"}; signer "${signer.kind}" cannot sign EVM typed data. ${supports()}`);
     }
     if (ukind === "solana_tx" && solanaRoute(signer) === null) {
       const signsForOthers = submitterOf(signer, "solana", "sign_transaction") === "elsewhere";
@@ -954,7 +1149,7 @@ export function createKit(opts: KitOptions): Kit {
    * `record`, the copy whose integrity execute checked; the store must have
    * handed back that same record from consume().
    */
-  async function dispatchReserved(record: IntentRecord, once: IntentRecord, signer: AnySigner): Promise<Receipt> {
+  async function dispatchReserved(record: IntentRecord, once: IntentRecord, signer: AnySigner): Promise<ExecuteResult> {
     const id = record.intent.intent_id;
     const approval = signer.kind === "human-approve" ? "human" : "policy";
     const used = (r: IntentRecord) => canonicalJson({ intent: r.intent, params: r.params, params_digest: r.params_digest, unsigned: r.unsigned, nonce: r.nonce });
@@ -993,6 +1188,7 @@ export function createKit(opts: KitOptions): Kit {
     // the later try, not the earlier one, so it counts for nothing.
     let stage: SendStage = "before";
     let sendAsked = false;
+    let signBy = Infinity; // an x402 payment only
     const under = (record.params as BoundIntent).request ? " under a new request_id" : "";
     const last: LastChecks = {
       async beforeSigning() {
@@ -1002,11 +1198,15 @@ export function createKit(opts: KitOptions): Kit {
           if (!(clock() < Date.parse(record.intent.expires_at))) {
             throw Object.assign(new Error(`${again}: it expired at ${record.intent.expires_at}. What was signed before may have been sent`), { notSent: false });
           }
+          if (!(clock() < signBy)) throw Object.assign(new Error(`${again}: the time the seller gives for the payment is over. What was signed before may have been sent`), { notSent: false });
           return;
         }
         await assertNotStopped(opts.stop, (why) => `intent ${id} was not signed: ${why}. Nothing was signed or sent. This intent is out of use; once the stop has ended, prepare a new one${under}.`);
         if (!(clock() < Date.parse(record.intent.expires_at))) {
           throw new SignerNotSentError(`intent ${id} expired at ${record.intent.expires_at}, before it was signed; nothing was signed or sent; prepare a new intent${under}`);
+        }
+        if (!(clock() < signBy)) {
+          throw new SignerNotSentError(`intent ${id} was not signed: the time the seller gives for the payment is over (the kit allows ${MAX_WINDOW_S} seconds at most); nothing was signed or sent; prepare a new intent${under}`);
         }
       },
       // Only the stop: a signature made in time is not held back by the intent's expiry.
@@ -1023,8 +1223,10 @@ export function createKit(opts: KitOptions): Kit {
       },
       returned() { stage = "after"; },
       beforeSending: last.beforeSending,
+      signBy(ms) { signBy = ms; },
     };
     let ref: SendReference;
+    let payment: PaymentState | undefined;
     try {
       if (u.kind === "typed_data") {
         ref = await executeTypedData(u, signer as Signer, go); // assertExecutable asked for the EVM family
@@ -1039,27 +1241,34 @@ export function createKit(opts: KitOptions): Kit {
         go.returned();
         ref = { tx_hash: evmHash(returned, accounts) };
       } else {
-        throw new Error(`intent ${id} is an ${u.kind}, which execute does not send`); // refused by assertExecutable already
+        const paid = await executeX402(record, signer as Signer, go); // assertExecutable asked for the EVM family
+        payment = paid.payment;
+        // `executed` needs the resource, or the chain. The seller's word that it was paid is neither.
+        if (payment.delivered !== "yes" && payment.settled !== "yes") throw new Error(`${paid.what}, and the chain does not show the payment as settled (${payment.chain.note})`);
+        ref = payment.chain.settled_tx === null ? {} : { tx_hash: payment.chain.settled_tx };
       }
     } catch (e) {
       const reached = stage as SendStage;
       if (reached === "before" || (reached === "signer" && !sendAsked && isProvenNotSent(e))) throw await released(e);
+      if (u.kind === "x402_payment") payment ??= await paymentFacts(record).catch(() => undefined);
+      const more = { ...lookupFields(e), ...(payment ? { payment } : {}) };
       let failed: Receipt;
       try {
         failed = await writeReceipt(record, "failed", null, approval);
       } catch (receiptError) {
         countUnrecorded(record);
-        throw Object.assign(new UncertainSendError(id, e, null, receiptError), lookupFields(e));
+        throw Object.assign(new UncertainSendError(id, e, null, receiptError), more);
       }
       // A signature that came back and did not match, for an operator to look up. A field: the message never quotes it.
-      throw Object.assign(new UncertainSendError(id, e, failed), lookupFields(e));
+      throw Object.assign(new UncertainSendError(id, e, failed), more);
     }
     try {
       const { tx_hash = null, ...extra } = ref;
-      return await writeReceipt(record, "executed", tx_hash, approval, extra);
+      const receipt = await writeReceipt(record, "executed", tx_hash, approval, extra);
+      return payment ? { ...receipt, payment } : receipt; // a copy: the log keeps the receipt without it
     } catch (receiptError) {
       countUnrecorded(record);
-      throw new SentNotRecordedError(id, ref, receiptError);
+      throw Object.assign(new SentNotRecordedError(id, ref, receiptError), payment ? { payment } : {});
     }
   }
 
@@ -1080,7 +1289,12 @@ type Dispatch = {
   returned(): void;
   /** Before the kit itself sends what was signed. */
   beforeSending(): Promise<void>;
+  /** From this time on (epoch ms) the last checks before signing refuse. */
+  signBy(ms: number): void;
 };
+
+/** Where an intent of a request_id stands. */
+type Standing = Pick<RequestState, "state" | "receipt" | "payment">;
 
 /**
  * Version of the object bound into params_digest. 0.1.x bound only

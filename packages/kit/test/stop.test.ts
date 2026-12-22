@@ -557,7 +557,7 @@ test("a kit built in code without `stop` has none and does not see the file; wit
     await setStop(dir);
     const without = kitOn(fileStores(dir), stubSigner([]));
     assert.ok(!("stopState" in without));
-    assert.deepEqual(Object.keys(without).sort(), ["describe", "execute", "prepare", "read", "receipts", "search"]);
+    assert.deepEqual(Object.keys(without).sort(), ["describe", "execute", "payment", "prepare", "read", "receipts", "search"]);
     const { intent_id } = await without.prepare("test.spend_evm_tx", { n: 1 });
     assert.equal((await without.execute({ intent_id })).status, "executed");
   });

@@ -20,6 +20,7 @@
 // `approve` callback); `requiresApproval(def)` is the single test all three use.
 import { readActionsStatusDoc, type StatusFetch, buildStatus, resolveTool, toolDefinitions } from "../surface/index.js";
 import type { ToolDef, Toolsets } from "../surface/index.js";
+import { statusPayment } from "../surface/status.js";
 import { coreActions } from "../actions/registry.js";
 import { approvalHints } from "../spec/index.js";
 import type { PreparedIntent, Refusal, SatoPolicy } from "../spec/index.js";
@@ -193,8 +194,9 @@ export function kitSurface(kit: Kit, opts: AdapterOptions = {}): KitSurface {
       if (!opts.policy) {
         return { ok: false, tool: name, error: { code: "not_configured", message: "status needs the kit's policy; pass { policy } to the adapter" } };
       }
+      const payment = await statusPayment(kit, input);
       const actionsStatus = await readActionsStatus(opts);
-      return { ok: true, tool: name, result: buildStatus({ policy: opts.policy, tools: defs, signerKind: opts.signerKind ?? null, actionsStatus, modules, stop: await kit.stopState?.() }) };
+      return { ok: true, tool: name, result: { ...buildStatus({ policy: opts.policy, tools: defs, signerKind: opts.signerKind ?? null, actionsStatus, modules, stop: await kit.stopState?.() }), ...payment } };
     }
     return { ok: false, tool: name, error: { code: "unknown_tool", message: `no handler for meta tool "${name}"` } };
   }

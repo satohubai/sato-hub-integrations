@@ -493,7 +493,7 @@ async function refusedBothWays(t: ReturnType<typeof ownAction>, what: string): P
 async function executeRefused(t: ReturnType<typeof ownAction>, id: string, what: string): Promise<void> {
   const e = await t.kit.execute({ intent_id: id }).then(() => null, (x: unknown) => x as Error & { refusals?: Refusal[] });
   assert.ok(e, `${what}: execute allowed it`);
-  // execute never sends an x402 payment, and says so before it reads the policy again.
+  // execute pays no x402 payment on this chain, and says so before it reads the policy again.
   if (!/x402 payments/.test(e.message)) assert.ok(chainRefusals(e.refusals ?? []).length > 0, `${what}: ${e.message}`);
   assert.deepEqual(t.calls, [], `${what}: the signer was called`);
   assert.equal(await t.intents.consumed!(id), false, `${what}: consumed`);

@@ -171,9 +171,9 @@ each("B2: if the retirement cannot be recorded, the error does not offer a new r
   assert.equal((await prep(payKit(stores, { policy: MAINNET }), PAY)).request?.state, "uncertain");
 });
 
-// ── B3: what execute never sends ─────────────────────────────────────────────
+// ── B3: x402, which execute could not track before (x402-pay.test.ts has the rest) ──
 
-each("B3: a request_id for an x402 payment is refused and nothing is stored: execute never sends one", async (stores) => {
+each("B3: a request_id works for an x402 payment, as for any other action", async (stores) => {
   const act = payAction("test.pay", { count: 0 });
   const x402: PrepareAction<typeof PAY> = {
     ...act,
@@ -182,10 +182,11 @@ each("B3: a request_id for an x402 payment is refused and nothing is stored: exe
     },
   };
   const kit = createKit({ policy: capped, rpc, secret: new Uint8Array(32).fill(1), clock: () => T0, signer: stubSigner([]), actions: [x402], simulate: async () => okSim, ...stores });
-  const e = await thrown(prep(kit, PAY));
-  assert.match(e.message, /request_id[\s\S]*x402[\s\S]*cannot track/);
-  assert.equal((await stores.receipts.read()).length, 0);
-  assert.equal((await kit.prepare("test.pay", PAY)).policy.ok, true); // without a request_id, as before
+  const first = await prep(kit, PAY);
+  const again = await prep(kit, PAY);
+  assert.deepEqual([again.intent_id, again.request?.state, again.request?.replayed], [first.intent_id, "prepared", true]);
+  assert.equal((await thrown(prep(kit, { ...PAY, amount: "61" }))).name, "IdempotencyConflictError");
+  assert.equal((await stores.receipts.read()).length, 1);
 });
 
 // ── B4: a replay that cannot say what became of the intent ───────────────────

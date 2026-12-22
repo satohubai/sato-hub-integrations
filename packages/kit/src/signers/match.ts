@@ -236,6 +236,11 @@ function agreedHash(u: UnsignedTypedData): `0x${string}` | null {
   }
 }
 
+/** The 65-byte form of a 64-byte (EIP-2098) signature; any other comes back as it is. */
+export function compactToFull(signature: `0x${string}`): `0x${string}` {
+  return signature.length === 130 ? serializeSignature(compactSignatureToSignature(parseCompactSignature(signature))) : signature;
+}
+
 /**
  * A typed-data signature. For a signer that states its account is its key, it is
  * 64 or 65 bytes (a Safe takes other lengths) and is also checked to recover to
@@ -254,7 +259,7 @@ export async function typedDataSignature(signer: AnySigner, u: UnsignedTypedData
   if (hash !== null) {
     let by: string | null = null;
     try {
-      by = await recoverAddress({ hash, signature: signature.length === 130 ? serializeSignature(compactSignatureToSignature(parseCompactSignature(signature))) : signature });
+      by = await recoverAddress({ hash, signature: compactToFull(signature) });
     } catch {
       // not a signature of anything
     }

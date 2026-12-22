@@ -1,6 +1,6 @@
 // CLI builder owns this file.
 // runCli(argv, io) → exit code: 0 ok, 2 refused by policy, 1 error.
-// Commands: read | prepare | execute --intent <id> | mcp [--toolsets] | doctor | stop | resume; all take --json.
+// Commands: read | prepare | execute --intent <id> | payment --intent <id> | mcp [--toolsets] | doctor | stop | resume; all take --json.
 //
 // `resume` is the only way in this package to end a stop. The CLI cannot tell
 // who types it: an agent with a shell in the project's folder can too.
@@ -50,6 +50,7 @@ Usage:
   sato-kit read <action> --input '<json>'      run a read-only action
   sato-kit prepare <action> --input '<json>'   build an intent; nothing is signed
   sato-kit execute --intent <intent_id>        hand one prepared intent to the signer
+  sato-kit payment --intent <intent_id>        where an x402 payment stands; signs nothing
   sato-kit mcp [--mode research|trade] [--toolsets default|all]  local MCP server over stdio
   sato-kit doctor                              check config, Sato Status and template drift
   sato-kit stop | resume                       stop this folder's kit; only its owner should resume it
@@ -65,13 +66,16 @@ execute. Without --mode it is trade when SATO_SIGNER is set, else research.
   automation  nothing to run yet
 SATO_MODULES holds every command but stop and resume; --modules can only name fewer. A flag holds only the command
 it is given to: with SATO_MODULES unset, execute without --modules runs any prepared intent.
+payment --ask-again <when> asks the seller for the resource once more, with the authorization
+already signed: if-settled only when the chain shows the payment settled; always also when that
+is not known, and the seller may then settle it.
 Options: --json  --policy <file>  --rpc <url>  --modules <list>  --help  --version
 Config: ./policy.json, ./.sato/, SATO_RPC_URL_<CHAIN>, SATO_SIGNER, SATO_MODULES. Fork network by default.
 Exit: 0 ok, 2 refused by policy, 1 error.
 `;
 
-type Command = "read" | "prepare" | "execute" | "mcp" | "doctor" | "stop" | "resume";
-const COMMANDS: readonly Command[] = ["read", "prepare", "execute", "mcp", "doctor", "stop", "resume"];
+type Command = "read" | "prepare" | "execute" | "payment" | "mcp" | "doctor" | "stop" | "resume";
+const COMMANDS: readonly Command[] = ["read", "prepare", "execute", "payment", "mcp", "doctor", "stop", "resume"];
 
 /** Value flags each command accepts (--json is accepted everywhere). */
 const VALUE_FLAGS: Record<Command, readonly string[]> = {
@@ -80,6 +84,7 @@ const VALUE_FLAGS: Record<Command, readonly string[]> = {
   // execute takes no parameter but the intent id: every other one was bound at prepare.
   // --modules can only refuse the intent, never change it.
   execute: ["--intent", "--modules"],
+  payment: ["--intent", "--ask-again", "--modules"],
   mcp: ["--mode", "--modules", "--toolsets", "--policy", "--rpc"],
   doctor: ["--policy", "--rpc", "--modules"],
   stop: [],
@@ -239,6 +244,16 @@ async function cmdExecute(p: Parsed, io: CliIo): Promise<Out> {
   const loaded = await loadKit(p, io);
   const receipt = await loaded.kit.execute({ intent_id: id });
   return { receipt };
+}
+
+async function cmdPayment(p: Parsed, io: CliIo): Promise<Out> {
+  if (p.positionals.length > 0) throw new CliError("usage", `unexpected argument "${p.positionals[0]}"; payment takes only --intent <intent_id>, --ask-again and --modules`);
+  const id = p.flags.get("--intent");
+  if (!id) throw new CliError("usage", "payment needs --intent <intent_id>");
+  const when = p.flags.get("--ask-again");
+  if (when !== undefined && when !== "if-settled" && when !== "always") throw new CliError("usage", "--ask-again must be if-settled or always");
+  const loaded = await loadKit(p, io);
+  return { payment: await loaded.kit.payment(id, when === undefined ? {} : { ask_again: when === "always" ? true : "if_settled" }) };
 }
 
 /**
@@ -433,7 +448,7 @@ function human(command: Command, out: Out): string {
       ? `The stop has ended: the kit in ${r.folder} can prepare and execute again.\nAn intent prepared before the stop can run too, until it expires.\n${r.note ? `Note: ${r.note}.\n` : ""}`
       : `The kit in ${r.folder} was not stopped. Nothing changed.\n`;
   }
-  return JSON.stringify(out.result ?? out.intent ?? out.receipt, null, 2) + "\n";
+  return JSON.stringify(out.result ?? out.intent ?? out.receipt ?? out.payment, null, 2) + "\n";
 }
 
 export async function runCli(argv: readonly string[], io: CliIo): Promise<number> {
@@ -469,6 +484,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     const out = command === "read" ? await cmdRead(p, io)
       : command === "prepare" ? await cmdPrepare(p, io)
       : command === "execute" ? await cmdExecute(p, io)
+      : command === "payment" ? await cmdPayment(p, io)
       : command === "stop" ? await cmdStop(p, io)
       : command === "resume" ? await cmdResume(p, io)
       : await cmdDoctor(p, io);

@@ -21,6 +21,7 @@ import type {
 } from "./spec/index.js";
 import type { KitModule } from "./modules.js";
 import type { StopCheck, StopState } from "./stop.js";
+import type { PaymentEntry, PaymentState } from "./x402/record.js";
 
 /** Wall clock in epoch milliseconds. Injected so tests are deterministic. */
 export type Clock = () => number;
@@ -242,8 +243,8 @@ export type PrepareOptions = {
    * same id with the same terms gives back the intent made the first time and
    * its state, and never makes a second one; with changed terms prepare throws
    * IdempotencyConflictError. Store the id before calling prepare, and send it
-   * again after a crash or an unclear answer. Refused for an x402 payment, which
-   * execute never sends, and with a durable store when createKit got no `secret`.
+   * again after a crash or an unclear answer. Refused with a durable store when
+   * createKit got no `secret`.
    */
   request_id?: string;
 };
@@ -261,9 +262,11 @@ export type PrepareOptions = {
  *              check the chain. Not final: it turns executed or not_sent if that outcome is recorded;
  *   executed   the signer returned a hash or signature, which `receipt` has. Not proof of a result on
  *              chain: a transaction can still fail, typed data was only signed, a Safe transaction
- *              only proposed;
+ *              only proposed. An x402 payment: the resource was delivered, or the chain shows it
+ *              paid; `payment` says which;
  *   not_sent   nothing was sent and this kit never will: a person declined, a check failed before
- *              signing, or the kit retired it because the policy's network changed.
+ *              signing, or the kit retired it because the policy's network changed. An x402 payment
+ *              also when the chain shows that its authorization ran out unused.
  */
 export type RequestStatus = "prepared" | "refused" | "expired" | "in_flight" | "uncertain" | "executed" | "not_sent";
 
@@ -276,6 +279,21 @@ export type RequestState = {
   receipt: Receipt | null;
   /** false = the store is in memory: the request_id is forgotten when the process ends. */
   durable: boolean;
+  /** An x402 payment only: what the kit has recorded of it. The chain is not read here; kit.payment() reads it. */
+  payment?: PaymentState;
+};
+
+/** execute's result. `payment` is there for an x402 payment only, and is not part of the receipt or its hash. */
+export type ExecuteResult = Receipt & { payment?: PaymentState };
+
+export type PaymentOptions = {
+  /**
+   * Ask the seller for the resource again, with the SAME stored authorization.
+   * Nothing is signed. `true`: also when the payment is not known to have settled,
+   * and the seller may then settle it (once at most: it is one authorization).
+   * "if_settled": only when the chain shows that it settled, so no money moves.
+   */
+  ask_again?: boolean | "if_settled";
 };
 
 /** prepare's result. `request` is present only when the caller gave a request_id. */
@@ -320,6 +338,22 @@ export interface IntentStore {
    * replaces or removes one.
    */
   claimRequest?(record: RequestRecord): Promise<RequestRecord>;
+  /**
+   * OPTIONAL (additive). Atomic create-once: starts the record of an x402
+   * payment for this intent and returns true, or returns false when there is one.
+   * On the disk before it returns, because the signer is asked right after.
+   * `execute` refuses an x402 payment on a store without claimPayment,
+   * addPayment, getPayment and consumed.
+   */
+  claimPayment?(intent_id: string, first: PaymentEntry): Promise<boolean>;
+  /** OPTIONAL (additive). Adds an entry at the end, on the disk before it returns. The record holds a signed payment: keep it as private as a key. */
+  addPayment?(intent_id: string, entry: PaymentEntry): Promise<void>;
+  /**
+   * OPTIONAL (additive). Every entry in order, or null ONLY when there is no
+   * record. One that is there and cannot be read must throw; a damaged entry
+   * comes back as one whose `mac` does not hold.
+   */
+  getPayment?(intent_id: string): Promise<PaymentEntry[] | null>;
   /** OPTIONAL (additive). false = lost on restart (memoryIntentStore). Absent = treated as durable. */
   durable?: boolean;
 }
@@ -441,7 +475,14 @@ export type Kit = {
   readonly stopState?: () => Promise<StopState>;
   read<O = unknown>(id: string, input: unknown): Promise<O>;
   prepare(id: string, input: unknown, opts?: PrepareOptions): Promise<PreparedRequest>;
-  execute(req: ExecuteRequest): Promise<Receipt>;
+  execute(req: ExecuteRequest): Promise<ExecuteResult>;
+  /**
+   * Where an executed x402 payment stands: signed, sent, settled and delivered,
+   * each on its own. Reads the stored record, and the chain when the kit has an
+   * `rpc` and the policy network is not fork. It never signs. What the chain
+   * proves is kept: a payment that ran out unused leaves the daily USD total.
+   */
+  payment(intent_id: string, opts?: PaymentOptions): Promise<PaymentState>;
   describe(id: string): ActionDescriptor;
   search(q: string): ActionDescriptor[];
   receipts: ReceiptLog;

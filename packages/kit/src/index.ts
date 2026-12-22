@@ -10,6 +10,7 @@ export { createKit } from "./kit.js";
 export { UncertainSendError, SentNotRecordedError, sendErrorDetails } from "./send-errors.js";
 export type { SendErrorDetails, SendReference } from "./send-errors.js";
 export type { KitOptions, SimulateTx } from "./kit.js";
+export type { PaidResource, PaymentEntry, PaymentState, SellerClaim, YesNoUnknown } from "./x402/record.js";
 
 // Named for discoverability (also reachable through the star exports above).
 export { humanApprove, ApprovalRefusedError } from "./signers/index.js";

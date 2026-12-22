@@ -155,6 +155,27 @@ const SINCE = {
     quote.required = quote.required.filter((k: string) => k !== "from_sato_hub" && k !== "source");
     quote.properties.sato_fee_bps.description = undo(quote.properties.sato_fee_bps.description, "; null when Sato's answer did not state it, which means unknown, not zero.", ".");
   },
+  "instructions: where to look when an x402 answer was lost": (text: string) => undo(text,
+    " If an x402 answer was lost, call status with its intent_id; do not pay again.", ""),
+  "execute: it pays an x402 intent and returns the payment with the receipt": (t: Listed) => {
+    t.description = undo(t.description ?? "",
+      " For an x402 payment it asks the seller for the resource with the signed payment, and returns both in the field payment.", "");
+    const { properties } = t.outputSchema;
+    assert.deepEqual(Object.keys(properties.payment).sort(), ["description", "type"]);
+    delete properties.payment;
+  },
+  "x402_prepare: the description says when execute pays": (t: Listed) => {
+    t.description = undo(t.description ?? "", " execute then asks for the terms again, and pays only when they have not changed.", "");
+  },
+  "status: an x402 payment's intent_id gives where that payment stands": (t: Listed) => {
+    t.description = undo(t.description ?? "",
+      " With the intent_id of an executed x402 payment it also says where that payment stands: signed, sent, settled and delivered, each on its own. Look there instead of paying again when an answer was lost.", "");
+    const input = t.inputSchema as { properties: Record<string, unknown> };
+    assert.deepEqual(Object.keys(input.properties), ["intent_id", "ask_again"]);
+    input.properties = {};
+    assert.ok(t.outputSchema.properties.payment && !t.outputSchema.required.includes("payment"));
+    delete t.outputSchema.properties.payment;
+  },
   "swap_preview: new, in `all` only, after safe_propose": (names: string[]) => {
     assert.equal(names[names.indexOf("swap_preview") - 1], "safe_propose");
     return names.filter((n) => n !== "swap_preview");
@@ -189,7 +210,11 @@ for (const toolsets of ["default", "all"] as const) {
     const tools = structuredClone((await c.client.listTools()).tools) as Listed[];
     const names = tools.map((t) => t.name);
     assert.deepEqual(toolsets === "all" ? SINCE["swap_preview: new, in `all` only, after safe_propose"](names) : names, BEFORE.order[toolsets]);
-    assert.equal(SINCE["instructions: the Quotes line says who a direct quote asks"](c.client.getInstructions() ?? ""), BEFORE.instructions.join("\n"));
+    const said = SINCE["instructions: where to look when an x402 answer was lost"](c.client.getInstructions() ?? "");
+    assert.equal(SINCE["instructions: the Quotes line says who a direct quote asks"](said), BEFORE.instructions.join("\n"));
+    SINCE["execute: it pays an x402 intent and returns the payment with the receipt"](tools.find((t) => t.name === "execute")!);
+    SINCE["x402_prepare: the description says when execute pays"](tools.find((t) => t.name === "x402_prepare")!);
+    SINCE["status: an x402 payment's intent_id gives where that payment stands"](tools.find((t) => t.name === "status")!);
     SINCE["execute: the output schema takes every receipt (a null tx_hash, any chain) and names the other signatures"](tools.find((t) => t.name === "execute")!);
     SINCE["chain_read: the output schema says when result is null"](tools.find((t) => t.name === "chain_read")!);
     const quote = tools.find((t) => t.name === "swap_quote")!;

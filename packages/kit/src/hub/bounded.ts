@@ -38,9 +38,9 @@ async function within<T>(ms: number, work: (signal: AbortSignal) => Promise<T>):
   }
 }
 
-/** The body as text, or null once it is larger than `maxBytes`. Stops reading on abort, even when the fetch behind it does not. */
-async function readCapped(res: Response, maxBytes: number, signal: AbortSignal): Promise<string | null> {
-  if (!res.body) return "";
+/** The body, or null once it is larger than `maxBytes`. Stops reading on abort, even when the fetch behind it does not. */
+async function readCapped(res: Response, maxBytes: number, signal: AbortSignal): Promise<Buffer | null> {
+  if (!res.body) return Buffer.alloc(0);
   const reader = res.body.getReader();
   const stop = () => void reader.cancel().catch(() => {});
   if (signal.aborted) stop();
@@ -50,7 +50,7 @@ async function readCapped(res: Response, maxBytes: number, signal: AbortSignal):
   for (;;) {
     const { done, value } = await reader.read();
     if (signal.aborted) throw new TimedOutError(); // a cancelled read ends like a finished one
-    if (done) return Buffer.concat(chunks).toString("utf8");
+    if (done) return Buffer.concat(chunks);
     size += value.byteLength;
     if (size > maxBytes) {
       stop();
@@ -65,23 +65,40 @@ export type BoundedAnswer = {
   headers: Headers;
   /** The body; null when it was over the size limit, or not read for this status. */
   text: string | null;
+  /** The same body as it came. */
+  bytes: Uint8Array | null;
+};
+
+export type BoundedOptions = {
+  timeoutMs: number;
+  maxBytes: number;
+  userAgent: string;
+  read: readonly number[] | ((status: number) => boolean);
+  /** Added to accept and user-agent. */
+  headers?: Record<string, string>;
+  /** "manual" hands back the redirect itself, not followed. Default "error". */
+  redirect?: "error" | "manual";
+  /** Called with the status and headers as they arrive, so they are known when reading the body then fails. */
+  onHeaders?: (status: number, headers: Headers) => void;
 };
 
 /** GET `url` once. Only a status in `read` has its body read. Throws TimedOutError, or whatever fetch threw. */
-export async function getBounded(
-  fetchImpl: KitFetch,
-  url: string,
-  opts: { timeoutMs: number; maxBytes: number; userAgent: string; read: readonly number[] },
-): Promise<BoundedAnswer> {
+export async function getBounded(fetchImpl: KitFetch, url: string, opts: BoundedOptions): Promise<BoundedAnswer> {
+  const { read } = opts;
+  const wanted = typeof read === "function" ? read : (status: number) => read.includes(status);
   return within(opts.timeoutMs, async (signal) => {
     const res = await fetchImpl(url, {
       method: "GET",
-      headers: { accept: "application/json", "user-agent": opts.userAgent },
-      redirect: "error",
+      headers: { accept: "application/json", "user-agent": opts.userAgent, ...opts.headers },
+      redirect: opts.redirect ?? "error",
       signal,
     });
-    if (opts.read.includes(res.status)) return { status: res.status, headers: res.headers, text: await readCapped(res, opts.maxBytes, signal) };
+    opts.onHeaders?.(res.status, res.headers);
+    if (wanted(res.status)) {
+      const bytes = await readCapped(res, opts.maxBytes, signal);
+      return { status: res.status, headers: res.headers, text: bytes?.toString("utf8") ?? null, bytes };
+    }
     res.body?.cancel().catch(() => {});
-    return { status: res.status, headers: res.headers, text: null };
+    return { status: res.status, headers: res.headers, text: null, bytes: null };
   });
 }

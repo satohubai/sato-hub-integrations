@@ -8,6 +8,7 @@
 // The CLI loads this file at its start, so it must not load viem. The Solana codec needs node:crypto only.
 import { base58Decode, isEd25519KeyPair } from "./solana/codec.js";
 import type { Receipt } from "./spec/index.js";
+import type { PaymentState } from "./x402/record.js";
 
 /** What a send gives back; each kind of payload fills one field. */
 export type SendReference = {
@@ -254,6 +255,8 @@ export class UncertainSendError extends Error {
   declare readonly unmatched_signature?: string;
   /** Solana: the signature of the transaction the kit itself sent, when the RPC then named another. Absent otherwise. */
   declare readonly sent_signature?: string;
+  /** An x402 payment: what the kit knows of it. Absent otherwise. */
+  declare readonly payment?: PaymentState;
   constructor(intent_id: string, cause: unknown, receipt: Receipt | null, receiptError?: unknown) {
     super(
       `${publicMessage(cause)} — intent ${intent_id} reached the signer and may have been sent; it stays counted in the daily USD total ` +
@@ -284,6 +287,8 @@ export class SentNotRecordedError extends Error {
   readonly safe_tx_hash?: string;
   readonly signature?: string;
   readonly typed_data_signature?: string;
+  /** An x402 payment: what the kit knows of it, and the resource when it came. Absent otherwise. */
+  declare readonly payment?: PaymentState;
   constructor(intent_id: string, ref: SendReference, cause: unknown) {
     const named = REFERENCE_FIELDS.filter((k) => typeof ref[k] === "string").map((k) => `${k} ${ref[k]}`).join(", ");
     super(
@@ -306,6 +311,8 @@ export type SendErrorDetails = SendReference & {
   counted: true;
   intent_id: string;
   receipt: Receipt | null;
+  /** An x402 payment only: signed, sent, settled and delivered, each on its own. */
+  payment?: PaymentState;
 };
 
 /** The details of an UncertainSendError or SentNotRecordedError, or null for any other error. */
@@ -322,5 +329,6 @@ export function sendErrorDetails(e: unknown): SendErrorDetails | null {
     receipt: x.receipt ?? null,
   };
   for (const k of REFERENCE_FIELDS) if (typeof x[k] === "string") out[k] = x[k];
+  if (typeof x.payment === "object" && x.payment !== null) out.payment = x.payment;
   return out;
 }

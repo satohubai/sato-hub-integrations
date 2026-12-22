@@ -10,10 +10,11 @@
 // intent that is consumed but has no outcome receipt yet still counts toward
 // the total (it is at the signer, or its process stopped there).
 import { randomUUID } from "node:crypto";
-import { access, chmod, link, readFile, rename, unlink } from "node:fs/promises";
+import { access, chmod, link, open, readFile, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { isIntentId } from "../spec/index.js";
 import type { IntentRecord, IntentStore, RequestRecord } from "../types.js";
+import type { PaymentEntry } from "../x402/record.js";
 import { ensureDir, syncDir, writeSynced } from "./durable.js";
 import { randomIntentSecret, sha256Hex } from "./hmac.js";
 import { serialQueue, withFileLock } from "./lock.js";
@@ -29,6 +30,7 @@ export function memoryIntentStore(): IntentStore {
   const records = new Map<string, IntentRecord>();
   const consumed = new Set<string>();
   const requests = new Map<string, RequestRecord>();
+  const payments = new Map<string, PaymentEntry[]>();
   const lock = serialQueue();
   return {
     durable: false,
@@ -58,6 +60,20 @@ export function memoryIntentStore(): IntentStore {
       if (held) return clone(held);
       requests.set(record.request_id, clone(record));
       return clone(record);
+    },
+    async claimPayment(id, first) {
+      if (payments.has(id)) return false;
+      payments.set(id, [clone(first)]);
+      return true;
+    },
+    async addPayment(id, entry) {
+      const held = payments.get(id);
+      if (!held) throw new Error("no payment record to add to");
+      held.push(clone(entry));
+    },
+    async getPayment(id) {
+      const held = payments.get(id);
+      return held ? clone(held) : null;
     },
   };
 }
@@ -112,8 +128,11 @@ async function readRequest(path: string): Promise<RequestRecord | null> {
  * `<dir>/requests/<sha256 of the request_id>.json` says which intent a
  * request_id made. Each is written once and never removed: a deleted one makes
  * its request_id look new.
+ * `<dir>/x402/<id>.jsonl` (mode 0600) is the record of an x402 payment, one event
+ * per line. It holds the signed authorization, which anyone who has it can settle
+ * until it runs out: treat it like the key file next to it. Never removed.
  *
- * What put(), claimRequest() and consume() did is on the disk when they return
+ * What put(), claimRequest(), claimPayment(), addPayment() and consume() did is on the disk when they return
  * (see durable.ts), so a power cut after the signer was called leaves the intent
  * consumed and its request_id taken. Not where the platform cannot sync a
  * directory (Windows): there the last renames and claims can be lost.
@@ -126,6 +145,8 @@ export function fileIntentStore(dir: string): IntentStore {
   const done = (id: string) => join(dir, `${id}.consumed.json`);
   const requests = join(dir, "requests");
   const request = (request_id: string) => join(requests, `${sha256Hex(request_id)}.json`);
+  const payments = join(dir, "x402");
+  const payment = (id: string) => join(payments, `${id}.jsonl`);
   const local = serialQueue();
   return {
     durable: true,
@@ -190,6 +211,50 @@ export function fileIntentStore(dir: string): IntentStore {
       const held = await readRequest(path);
       if (!held) throw withReadable(new Error(`the request_id record ${path} exists and could not be read`), path);
       return held;
+    },
+    async claimPayment(id, first) {
+      assertId(id);
+      await ensureDir(payments, 0o700);
+      const tmp = join(payments, `.${randomUUID()}.tmp`);
+      let won = true;
+      try {
+        await writeSynced(tmp, JSON.stringify(first), "wx");
+        await link(tmp, payment(id)); // atomic, whole, and refuses to replace: one authorization per intent
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+        won = false;
+      } finally {
+        await unlink(tmp).catch(() => undefined);
+      }
+      await syncDir(payments);
+      return won;
+    },
+    async addPayment(id, entry) {
+      assertId(id);
+      // "r+" fails when there is no record; the append goes through its own handle.
+      await (await open(payment(id), "r+")).close();
+      // The line break comes first, so a line a crash cut short does not take this one with it.
+      await writeSynced(payment(id), `\n${JSON.stringify(entry)}`, "a");
+    },
+    async getPayment(id) {
+      assertId(id);
+      const path = payment(id);
+      let text: string;
+      try {
+        text = await readFile(path, "utf8");
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+        throw withReadable(new Error(`the x402 payment record ${path} could not be read (${(e as Error).message})`, { cause: e }), path);
+      }
+      return text.split("\n").map((line): PaymentEntry => {
+        try {
+          const entry = JSON.parse(line) as PaymentEntry | null;
+          if (typeof entry === "object" && entry !== null && typeof entry.event === "object" && entry.event !== null) return entry;
+        } catch {
+          // Cut short or edited: an entry whose HMAC cannot hold, so the kit sees that something is missing.
+        }
+        return { event: {}, mac: "" };
+      });
     },
   };
 }
