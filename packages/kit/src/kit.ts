@@ -87,7 +87,7 @@ import { serialQueue } from "./intent/lock.js";
 import { memoryReceiptLog } from "./receipts/log.js";
 import { readAuthorization, tokenReads } from "./x402/chain.js";
 import { MAX_WINDOW_S, newClaim, payableTerms, payerSignature, sameTerms, sendPaid, signBefore, typedData } from "./x402/pay.js";
-import { paymentState, readPayment, sealEvent } from "./x402/record.js";
+import { hasRecord, paymentState, readPayment, releasesUsd, sealEvent } from "./x402/record.js";
 import type { IntentStanding, PaidResource, PaymentEvent, PaymentState, StoredPayment } from "./x402/record.js";
 import { readSide } from "./read-side.js";
 import { hasGrant } from "./modules.js";
@@ -244,6 +244,10 @@ export function createKit(opts: KitOptions): Kit {
    * request_id: that receipt is then written only by the one that consumed the
    * intent to retire it unsent (see retire).
    *
+   * An x402 payment with a record of its own counts by that record: only
+   * releasesUsd (x402/record.ts) lets it out. A `refused` or `expired` receipt
+   * or a lost "taken" mark does not.
+   *
    * The sidecar is read only when the stored record still matches the receipt's
    * params_digest, and only a finite USD value >= 0 is used; anything else makes
    * the total null. The receipt chain itself is not verified here.
@@ -282,20 +286,30 @@ export function createKit(opts: KitOptions): Kit {
       if (known.has(id) || lost.has(id)) continue; // counted above, or on its own day
       const sends = rs.filter((r) => isSend(r));
       let counted: Receipt | undefined;
+      let onRecord = false; // an x402 payment has a record of its own
       if (sends.length > 0) {
         counted = sends.find((r) => dayOf(r.created_at) === day);
-      } else if (!rs.some((r) => r.status === "refused")) {
-        // Only prepared and expired receipts: did an execute consume it without recording an outcome?
+      } else {
         const first = rs[0]!;
         const inWindow = dayOf(first.created_at) <= day && dayOf(first.mandate.expires_at) >= day;
-        if (inWindow && store.consumed && (await store.consumed(id))) counted = first;
+        if (!inWindow) continue;
+        const refused = rs.some((r) => r.status === "refused");
+        // The record of an x402 payment comes before the receipts and the "taken" mark: it is kept apart, and says more.
+        const kept = await paymentOnRecord(id);
+        onRecord = kept !== null;
+        if (kept !== null) {
+          if (kept !== "unreadable" && releasesUsd(kept, refused)) continue;
+          counted = first;
+        } else if (!refused && store.consumed && (await store.consumed(id))) {
+          counted = first; // only prepared and expired receipts: an execute consumed it without recording an outcome
+        }
       }
       if (!counted) continue;
       const rec = await store.get(id);
       if (!rec || rec.params === undefined || paramsDigest(rec.params) !== counted.params_digest) return null;
       // An intent with a request_id that has an `expired` receipt was consumed by whoever wrote it, to retire it unsent.
-      if (!isSend(counted) && (rec.params as BoundIntent).request && rs.some((r) => r.status === "expired")) continue;
-      if (rec.unsigned.kind === "x402_payment" && (await ranOutUnused(id))) continue;
+      if (!isSend(counted) && !onRecord && (rec.params as BoundIntent).request && rs.some((r) => r.status === "expired")) continue;
+      if (isSend(counted) && rec.unsigned.kind === "x402_payment" && (await ranOutUnused(id))) continue;
       const usd = boundUsd(rec);
       if (usd === null) return null;
       total += usd;
@@ -314,6 +328,17 @@ export function createKit(opts: KitOptions): Kit {
       return (await storedPayment(id)).unused !== null;
     } catch {
       return false;
+    }
+  }
+
+  /** The payment record of an intent; null when it has none. One that cannot be read says nothing, so it counts when the intent is an x402 payment. */
+  async function paymentOnRecord(id: string): Promise<StoredPayment | "unreadable" | null> {
+    try {
+      const p = await storedPayment(id);
+      return hasRecord(p) ? p : null;
+    } catch {
+      const record = await store.get(id).catch(() => null);
+      return record?.unsigned.kind === "x402_payment" ? "unreadable" : null;
     }
   }
 
@@ -1100,6 +1125,9 @@ export function createKit(opts: KitOptions): Kit {
     } catch {
       return now; // the record cannot be read: what the receipts say stands
     }
+    // A record of an authorization that nothing accounts for: the "taken" mark is lost, or a receipt is not about it.
+    const unsent = now.state === "prepared" || now.state === "not_sent" || now.state === "expired";
+    if (unsent && payment.counted) return { ...now, state: "uncertain", payment };
     if (now.state !== "uncertain") return { ...now, payment };
     const state = payment.settled === "yes" || payment.delivered === "yes" ? "executed" : payment.settled === "no" ? "not_sent" : now.state;
     return { ...now, state, payment };

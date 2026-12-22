@@ -89,7 +89,10 @@ export function requireApprovalHook(opts: RequireApprovalHookOptions = {}): Hook
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
         permissionDecision: "ask",
-        permissionDecisionReason: `${input.tool_name} signs, pays or broadcasts; a person approves each call.`,
+        // `payment` signs nothing: a plain look writes what the chain shows, and only ask_again sends.
+        permissionDecisionReason: input.tool_name.endsWith("__payment")
+          ? `${input.tool_name} writes what the chain shows to the payment record, which can free counted USD, and with ask_again sends the signed payment to the seller again; it is marked for a person's approval.`
+          : `${input.tool_name} can sign, pay or broadcast; it is marked for a person's approval.`,
       },
     };
   };

@@ -647,7 +647,8 @@ test("x402: the receipt of an execute that lost the claim says nothing of the on
   const { intent_id } = await prep(first, w);
   const run = first.execute({ intent_id });
   await reached;
-  const second = kitOn(w, { intents: forgetful });
+  // The first one's USD is counted by its record, so a day's cap of 100 alone would refuse this one before the claim.
+  const second = kitOn(w, { intents: forgetful, policy: { ...pays, max_usd_per_day: 200 } });
   const e = await thrown<PayError>(second.execute({ intent_id }));
   assert.match(e.message, /already on record/);
   assert.deepEqual(await statuses(second), ["prepared", "failed"], "an outcome receipt, with the first one still at its signer");

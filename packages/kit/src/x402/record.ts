@@ -19,8 +19,11 @@
 //
 // Each event carries an HMAC under the kit's intent secret. A line that fails it
 // is never used, and the facts it may have changed become "unknown". A line that
-// is gone leaves no such mark: one missing before a later `sending` shows in that
-// one's `nth`, and one missing at the end takes a proof away, never adds one.
+// is gone leaves no such mark. One missing before a later `sending` shows in that
+// one's `nth`. One missing at the end shows nowhere: mostly it takes a proof away,
+// but when the lines of a second request are cut off after a first one that was
+// answered, the record reads as if there had been only the first ("delivered: no"
+// can then be wrong). `settled` never rests on that: it comes from the chain.
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { canonicalJson } from "../spec/index.js";
 
@@ -137,6 +140,20 @@ export function readPayment(secret: Uint8Array, intent_id: string, entries: read
   return p;
 }
 
+/** The execute that made the authorization says that nothing signed it, and nothing here says otherwise. */
+const nothingSigned = (p: StoredPayment): boolean => p.unsent?.signed === "no" && !p.signature && p.sends.length === 0;
+
+/** Whether the store keeps anything about a payment for this intent, damaged or not. */
+export const hasRecord = (p: StoredPayment): boolean => p.claim !== null || p.damaged;
+
+/**
+ * Whether a payment's own record lets its USD out of the daily total: it ran out
+ * unused, or it is `refused` and the record says that nothing was signed. A
+ * `refused` receipt alone is not enough: the authorization on record can be
+ * another execute's. The total (usdSpentToday in kit.ts) and `counted` both ask this.
+ */
+export const releasesUsd = (p: StoredPayment, refused: boolean): boolean => p.unused !== null || (refused && nothingSigned(p));
+
 /** What the seller sent back, for the caller only: it is never stored or logged. Text and bytes chosen by the seller. */
 export type PaidResource = { from: "seller, not checked"; content_type: string | null; encoding: "utf8" | "base64"; body: string };
 
@@ -202,7 +219,7 @@ export function paymentState(
   const open = p.damaged || at.in_flight; // something is not known yet, or not any more
   // Nothing was signed: no authorization was ever made, or the execute that made one says that nothing signed it.
   const never = !open && (p.claim
-    ? p.unsent?.signed === "no" && !p.signature && p.sends.length === 0
+    ? nothingSigned(p)
     : at.refused || at.expired || !at.consumed);
   const known = (v: YesNoUnknown): YesNoUnknown => (open && v !== "yes" ? "unknown" : v);
   const live = p.sends.filter((s) => !s.held);
@@ -223,7 +240,7 @@ export function paymentState(
     delivered = known(got.includes("yes") ? "yes" : sent === "no" ? "no" : live.length === 0 || live.length > answers.length || got.includes("unknown") ? "unknown" : "no");
   }
   // As the daily total counts it (usdSpentToday in kit.ts).
-  const counted = at.in_flight || !(at.refused || (!p.claim && (at.expired || !at.consumed)) || p.unused);
+  const counted = at.in_flight || (hasRecord(p) ? !releasesUsd(p, at.refused) : at.consumed && !at.refused && !at.expired);
   const { intent_id, url, network, asset, amount, pay_to } = intent;
   const claims = answers.flatMap((a) => (a.seller_claim ? [a.seller_claim] : []));
   return {

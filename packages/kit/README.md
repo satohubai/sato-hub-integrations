@@ -598,15 +598,22 @@ the daily total, in which the payment is counted already.
 The `payment` tool (MCP, adapters) takes the `intent_id`, and `ask_again: true`, which there always means
 `if_settled`. It is offered with `x402_prepare` only, so never in research mode or without the payments module.
 It is not marked read-only: it reads the chain, writes what it finds to the payment record, can free counted
-USD, and with `ask_again` sends the signed payment to the seller again. So hosts ask a person before each call,
-and the AgentKit, LangChain and elizaOS adapters refuse it without `approve`. `sato-kit payment` takes
-`--ask-again if-settled` or `--ask-again always`.
+USD, and with `ask_again` sends the signed payment to the seller again. So the kit marks it as needing a
+person's approval. Whether a person is asked is up to your host. The AgentKit, LangChain and elizaOS adapters
+refuse it without `approve`. `sato-kit payment` takes `--ask-again if-settled` or `--ask-again always`.
 
 **When the USD is freed.** Only with proof: the token says that the authorization is unused at a finalized
 block whose own time is later than the authorization's end. This computer's clock does not count. A finalized
 block can come many minutes after that end. Nothing looks on its own: call `kit.payment`, the `payment` tool or
 `sato-kit payment` with the `intent_id`, with an RPC set. Until then the USD stays counted on the days the kit
-counts any send that may have gone out.
+counts any send that may have gone out. A `refused` receipt frees it too, but not when an authorization is on
+record and the record does not say that nothing was signed.
+
+**One case stays unknown for good.** When the kit's process stops after it took the intent and before it wrote
+the authorization, every fact reads `unknown` and stays so: there is no authorization to look up on chain. The
+kit had not asked the signer yet, but the record cannot show that. The USD is counted until the intent's expiry
+day is over. An owner can check the paying account for a transfer to `pay_to`, and then prepare a new payment
+under a new `request_id`.
 
 **What to know before you use it:**
 
@@ -795,8 +802,9 @@ Its actions read arguments from `options.parameters` (then
 Error codes: `unknown_tool`, `invalid_input`, `policy_refused`,
 `approval_required`, `approval_denied`, `not_configured`, `uncertain_send`,
 `sent_not_recorded`, `module_not_enabled`, `kit_stopped`, `error`. A policy refusal lists each
-`{ rule, limit, observed }`. `execute` takes `{ intent_id }` and nothing else,
-and every host asks a person before it runs.
+`{ rule, limit, observed }`. `execute` takes `{ intent_id }` and nothing else.
+The kit marks it as needing a person's approval; whether a person is asked is up
+to your host.
 
 `uncertain_send` means the payload reached the signer and may have been sent;
 `sent_not_recorded` means it was sent and its receipt could not be written.

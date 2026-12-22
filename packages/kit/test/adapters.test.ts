@@ -97,6 +97,11 @@ test("claude-agent-sdk: server lists tools with annotations and _meta, carries t
   const hook = requireApprovalHook({ serverName: "wallet" });
   const ask: any = await hook({ hook_event_name: "PreToolUse", tool_name: "mcp__wallet__execute", tool_input: {}, tool_use_id: "x" } as any, "x", { signal: new AbortController().signal });
   assert.equal(ask.hookSpecificOutput.permissionDecision, "ask");
+  assert.match(ask.hookSpecificOutput.permissionDecisionReason, /can sign, pay or broadcast/);
+  const look: any = await hook({ hook_event_name: "PreToolUse", tool_name: "mcp__wallet__payment", tool_input: {}, tool_use_id: "x" } as any, "x", { signal: new AbortController().signal });
+  assert.equal(look.hookSpecificOutput.permissionDecision, "ask");
+  assert.doesNotMatch(look.hookSpecificOutput.permissionDecisionReason, /\b(signs|pays|can sign)\b/, "a plain look does neither");
+  assert.match(look.hookSpecificOutput.permissionDecisionReason, /writes what the chain shows.*with ask_again sends/);
   const pass: any = await hook({ hook_event_name: "PreToolUse", tool_name: "mcp__wallet__chain_read", tool_input: {}, tool_use_id: "x" } as any, "x", { signal: new AbortController().signal });
   assert.deepEqual(pass, {});
 });

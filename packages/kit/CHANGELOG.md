@@ -14,12 +14,14 @@
     `settled` say `yes`.
   - When it is not known whether the payment went through, `execute` throws `UncertainSendError` (with `payment`)
     and the USD stays counted. It is freed only when the chain shows that the authorization is unused at a
-    finalized block later than its end.
+    finalized block later than its end. An authorization on record keeps the USD counted also when the mark that
+    the intent was used is lost, or a receipt says `refused` and the record does not say that nothing was signed.
   - New: `kit.payment(intent_id, { ask_again })`, `sato-kit payment --intent <id> [--ask-again if-settled|always]`,
     and a tool, `payment`, with `intent_id` and `ask_again`, offered with `x402_prepare` only. They say where a
     payment stands and can ask the seller for the resource again with the same authorization. They sign nothing.
     The tool is not read-only: it writes what the chain shows to the payment record, can free counted USD, and
-    with `ask_again` sends the signed payment again. Hosts ask a person before each call of it.
+    with `ask_again` sends the signed payment again. The kit marks it as needing a person's approval, as it does
+    `execute`; whether a person is asked is up to the host.
   - A resource that came is handed over also when the store or the receipt log breaks after it. The kit does not
     keep its body.
   - `prepare` takes a `request_id` for an x402 payment.
