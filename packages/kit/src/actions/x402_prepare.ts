@@ -18,9 +18,10 @@
 // (src/x402/pay.ts). It does that on EVM chains only: a Solana payment can be
 // prepared here, for another payer, and execute refuses it.
 import { ACTION_SCHEMA_ID, allowlistPermits, odaIdToToolName } from "../spec/index.js";
-import type { ActionDescriptor, OdaChain, Refusal, UnsignedX402Payment } from "../spec/index.js";
+import type { ActionDescriptor, OdaChain, Refusal, SatoPolicy, UnsignedX402Payment } from "../spec/index.js";
 import type { ActionContext, PrepareAction, PrepareBuild } from "../types.js";
 import { chainLabel, chainNetwork } from "../policy/chain-network.js";
+import { malformed, NEEDS, whatIs } from "../policy/fields.js";
 import { withReadable } from "../send-errors.js";
 import { clean } from "../hub/bounded.js";
 import { ActionInputError, ActionRefusedError, baseUnits, http, obj } from "./_util.js";
@@ -206,14 +207,23 @@ export function x402Offers(headers: Headers, body: unknown, url: string): X402Of
   return out;
 }
 
+type Allowed = Pick<SatoPolicy, "allow_chains" | "allow_tokens" | "allow_recipients">;
+
+/** The policy's lists that a requirement is held against, each read once. One that is not a list is refused by name. */
+function allowedBy({ allow_chains, allow_tokens, allow_recipients }: SatoPolicy): Allowed {
+  const lists = { allow_chains, allow_tokens, allow_recipients };
+  const wrong = Object.entries(lists).filter(([, v]) => !Array.isArray(v));
+  if (wrong.length > 0) throw new ActionRefusedError(`${ID}: the policy has a list that is missing or malformed`, wrong.map(([field, v]) => malformed(field, NEEDS.list, whatIs(v))));
+  return lists;
+}
+
 /** The refusals one requirement meets under the budget and policy; empty = it fits. */
-function refusalsFor({ req, raw }: X402Offer, max: bigint, asset: string | null, network: string | null, ctx: ActionContext): Refusal[] {
+function refusalsFor({ req, raw }: X402Offer, max: bigint, asset: string | null, network: string | null, p: Allowed): Refusal[] {
   const r: Refusal[] = [];
   const method = transferMethod(raw);
   if (method !== "eip3009" && req.chain && !req.chain.startsWith("solana")) {
     r.push({ rule: "unknown_verdict", limit: "eip3009", observed: method, message: `transfer method ${method} is not supported on an EVM chain; only eip3009 (transferWithAuthorization)` });
   }
-  const p = ctx.policy;
   if (req.scheme !== "exact") {
     r.push({ rule: "unknown_verdict", limit: "exact", observed: req.scheme, message: `scheme ${req.scheme} is not supported; only exact` });
   }
@@ -249,6 +259,8 @@ export async function buildX402Prepare(input: unknown, ctx: ActionContext): Prom
   const asset = typeof o.asset === "string" && o.asset ? o.asset : null;
   const network = typeof o.network === "string" && o.network ? o.network : null;
 
+  const allowed = allowedBy(ctx.policy);
+
   const res = await http(ctx, url);
   if (res.status !== 402) throw withReadable(new Error(`${ID}: ${url} answered HTTP ${res.status}, not 402 — no payment is required`), url);
   const offers = x402Offers(res.headers, res.body, url);
@@ -257,7 +269,7 @@ export async function buildX402Prepare(input: unknown, ctx: ActionContext): Prom
   const all: Refusal[] = [];
   for (const offer of offers) {
     const { req } = offer;
-    const refusals = refusalsFor(offer, max, asset, network, ctx);
+    const refusals = refusalsFor(offer, max, asset, network, allowed);
     if (refusals.length) {
       all.push(...refusals.map((x) => ({ ...x, message: `${req.network}/${req.asset}: ${x.message}` })));
       continue;

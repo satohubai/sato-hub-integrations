@@ -1520,11 +1520,11 @@ test("x402: execute holds to the policy, the network rule, the modules and the i
 // ── the doors ────────────────────────────────────────────────────────────────
 
 type Env = { ok: boolean; result: PaymentState; error?: { code: string; message: string } };
-/** The payment tool as the adapters and an MCP client call it. The client checks every answer against the output schema. */
-const PAYMENT_DOORS: Record<string, (kit: Kit) => Promise<{ payment: (args: object) => Promise<Env>; status: (args: object) => Promise<{ ok: boolean; result: object }>; close(): Promise<void> }>> = {
+/** The payment tools as the adapters and an MCP client call them. The client checks every answer against the output schema. */
+const PAYMENT_DOORS: Record<string, (kit: Kit) => Promise<{ prepare: (args: object) => Promise<Env>; payment: (args: object) => Promise<Env>; status: (args: object) => Promise<{ ok: boolean; result: object }>; close(): Promise<void> }>> = {
   adapter: async (kit) => {
     const doors = kitSurface(kit, { policy: pays, actions: [x402PrepareAction()], fetch: (async () => { throw new Error("offline"); }) as never });
-    return { payment: async (args) => await doors.call("payment", args) as unknown as Env, status: async (args) => await doors.call("status", args) as never, close: async () => {} };
+    return { prepare: async (args) => await doors.call("x402_prepare", args) as unknown as Env, payment: async (args) => await doors.call("payment", args) as unknown as Env, status: async (args) => await doors.call("status", args) as never, close: async () => {} };
   },
   MCP: async (kit) => {
     const server = createKitMcpServer(kit, { policy: pays, actions: [x402PrepareAction()], fetch: (async () => { throw new Error("offline"); }) as never });
@@ -1537,7 +1537,7 @@ const PAYMENT_DOORS: Record<string, (kit: Kit) => Promise<{ payment: (args: obje
       const r = await client.callTool({ name, arguments: args as Record<string, unknown> });
       return { ok: r.isError !== true, result: r.structuredContent as never, error: r._meta?.[ERROR_META_KEY] as never, text: JSON.stringify(r) };
     };
-    return { payment: (args) => call("payment", args), status: (args) => call("status", args), close: async () => { await client.close(); await server.close(); } };
+    return { prepare: (args) => call("x402_prepare", args), payment: (args) => call("payment", args), status: (args) => call("status", args), close: async () => { await client.close(); await server.close(); } };
   },
 };
 
@@ -1553,6 +1553,30 @@ for (const [door, open] of Object.entries(PAYMENT_DOORS)) {
     assert.equal(r.ok, false);
     assert.deepEqual((r.error as { refusals?: unknown }).refusals, [{ ...OVER, message: "rules at [url removed] said no to [hex removed]" }]);
     assert.ok(!JSON.stringify(r).includes("rules.example") && !JSON.stringify(r).includes(key));
+  });
+
+  test(`x402: the refusals x402_prepare (${door}) gives the model hold no address or key a seller wrote into its terms`, async (t) => {
+    const w = await world(t);
+    const key = "ab".repeat(32);
+    const long = "9".repeat(40); // a plain amount stays, also one that would pass for hex
+    const bad = `https://seller.example/${key} ${key}`;
+    w.seller.terms = { scheme: `exact ${bad}`, network: `eip155:1 ${bad}`, payTo: `${PAYEE} ${bad}`, amount: long, extra: { assetTransferMethod: key } };
+    const d = await open(kitOn(w));
+    t.after(() => d.close());
+    const r = await d.prepare(paidInput(w));
+    assert.equal(r.ok, false);
+    const said = JSON.stringify(r);
+    assert.ok(!said.includes("seller.example") && !said.includes(key), said);
+    const { refusals } = r.error as unknown as { refusals: Array<{ rule: string; limit: string; observed: string; message: string }> };
+    assert.deepEqual(refusals.map((x) => [x.rule, x.limit, x.observed]), [
+      ["unknown_verdict", "exact", "exact [url removed] [hex removed]"],
+      ["chain_allowlist", "a known x402 network", "eip155:1 [url removed] [hex removed]"],
+      ["max_per_trade", AMOUNT, long],
+    ]);
+    // On a network the kit knows: the method and the payee, with the chain and the token as they are.
+    w.seller.terms = { payTo: `${PAYEE} ${bad}`, extra: { assetTransferMethod: "ab".repeat(18) } };
+    const known = await d.prepare(paidInput(w));
+    assert.ok(!JSON.stringify(known).includes("abab"), JSON.stringify(known));
   });
 
   test(`x402: the payment tool (${door}) says where a payment stands, and asks again only for a settled one`, async (t) => {

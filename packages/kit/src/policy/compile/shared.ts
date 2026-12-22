@@ -5,6 +5,8 @@
 import type { SatoPolicy } from "../../spec/index.js";
 import type { NotCompiled } from "./cdp.js";
 import { OPT_IN_CHAINS, chainLabel } from "../chain-network.js";
+import { POLICY_FIELDS, readPolicyFields } from "../fields.js";
+import type { PolicyField } from "../fields.js";
 
 /** ODA chain -> EVM chain id. Chains missing here (Solana) are not EVM. */
 export const EVM_CHAIN_IDS: Record<string, number> = {
@@ -47,8 +49,20 @@ export type Plan = {
   not: NotCompiled[];
 };
 
+/** What the helpers below read: the policy's fields, checked, and not the policy itself. */
+export type CheckedPolicy = Pick<SatoPolicy, PolicyField>;
+
+/**
+ * The first step of every compiler. A field that is missing or malformed stops
+ * the compile with a PolicyFieldError: left alone, most of them would come out
+ * as "no limit" in a document that a signer then enforces.
+ */
+export function checkedPolicy(policy: SatoPolicy): CheckedPolicy {
+  return readPolicyFields(policy, POLICY_FIELDS, "the policy was not compiled");
+}
+
 /** The part of every EVM signer compiler that reads the policy. */
-export function plan(policy: SatoPolicy, signer: string, network?: string): Plan {
+export function plan(policy: CheckedPolicy, signer: string, network?: string): Plan {
   const not: NotCompiled[] = [];
   let chains = policy.allow_chains.map((c) => c.toLowerCase());
   if (network) {
@@ -136,7 +150,7 @@ export function plan(policy: SatoPolicy, signer: string, network?: string): Plan
 }
 
 /** Fields no EVM signer policy can express; identical wording across compilers. */
-export function commonNotCompiled(policy: SatoPolicy, signer: string): NotCompiled[] {
+export function commonNotCompiled(policy: CheckedPolicy, signer: string): NotCompiled[] {
   const not: NotCompiled[] = [];
   const has = (b: boolean, field: string, reason: string) => { if (b) not.push({ field, reason }); };
   has(policy.allow_tokens.length > 0, "allow_tokens", `${signer} policies here carry no token allowlist; the kit's pre-flight checks it.`);

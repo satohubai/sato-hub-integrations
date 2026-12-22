@@ -16,6 +16,20 @@
   - **Now refused, and worked before:** a cap written as a text (`"50"`), and an amount in `max_per_trade` in hex
     or with spaces.
   - **0.1.1 has this fault too.** There, give every field, or read the policy with `parsePolicyFile`.
+- **The policy compilers stop at a field that is missing or malformed (fix).** This too concerns only a policy
+  object you build yourself. `compileCdpPolicy`, `compilePrivyPolicy` and `compileTurnkeyPolicy` could turn such a
+  field into a document that allows more than the policy says: `allow_contracts: ""` gave no address list, and a
+  `Map` in `max_per_trade` gave no cap. Now they throw a `PolicyFieldError` before they compile anything. Its
+  `faults` list every bad field, with what stands there and what is needed. All fields count, also those a provider
+  cannot express, and every amount in `max_per_trade`. **Compile again** if you made a document from a policy you
+  built yourself.
+- **`status` no longer shows a missing cap as no cap (fix).** With a field that it shows missing or malformed, it
+  now gives the same error instead of an answer.
+- **`x402_prepare` refuses by name a policy list that is not a list.** It used to throw a `TypeError`, or read an
+  empty text as "any" until the kit's own check refused it. It now refuses before it asks the seller.
+- **What a seller wrote is cleaned in the refusals of `x402_prepare` (fix).** When no offer fits, the refusals quote
+  the seller's terms, and the model reads them. URLs and long hex values are now taken out, as in every other
+  refusal.
 - **An `evaluate` that returns a promise no longer ends the process (fix).** The kit refuses a promise, but left it
   unhandled: when it rejected later, Node ended the process and printed the raw error. The call still throws, and
   signs nothing.

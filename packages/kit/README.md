@@ -251,7 +251,9 @@ Apart from the private key check, only the shape is checked for:
 
 `compileCdpPolicy`, `compilePrivyPolicy` and `compileTurnkeyPolicy` turn one `sato.policy/v1` into
 the provider's native policy document. Each result lists what did not compile (`not_compiled`) with
-the reason, so a rule the provider cannot express is never silently dropped.
+the reason, so a rule the provider cannot express is never silently dropped. A policy field that is
+missing or malformed throws a `PolicyFieldError` that lists every such field in `faults`, and nothing
+is compiled.
 
 ### CLI
 

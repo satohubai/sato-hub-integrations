@@ -28,7 +28,7 @@
  */
 import type { OdaChain, SatoPolicy } from "../../spec/index.js";
 import type { NotCompiled } from "./cdp.js";
-import { commonNotCompiled, plan, sortNot } from "./shared.js";
+import { checkedPolicy, commonNotCompiled, plan, sortNot } from "./shared.js";
 
 export type PrivyCondition =
   | { field_source: "ethereum_transaction"; field: "to" | "value" | "chain_id"; operator: "in" | "eq" | "lte"; value: string | string[] }
@@ -64,9 +64,10 @@ export const ERC20_TRANSFER_ABI = [
 const METHODS = ["eth_signTransaction", "eth_sendTransaction"] as const;
 
 export function compilePrivyPolicy(
-  policy: SatoPolicy,
+  given: SatoPolicy,
   opts: { address: `0x${string}`; network?: OdaChain },
 ): PrivyCompileResult {
+  const policy = checkedPolicy(given);
   const p = plan(policy, "Privy", opts.network);
   const not = [...p.not, ...commonNotCompiled(policy, "Privy")];
   const rules: PrivyRule[] = [];

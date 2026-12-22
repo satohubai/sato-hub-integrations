@@ -25,7 +25,7 @@
  */
 import type { OdaChain, SatoPolicy } from "../../spec/index.js";
 import { chainLabel } from "../chain-network.js";
-import { commonNotCompiled, EVM_CHAIN_IDS, plan, sortNot } from "./shared.js";
+import { checkedPolicy, commonNotCompiled, EVM_CHAIN_IDS, plan, sortNot } from "./shared.js";
 
 export type CdpCriterion =
   | { type: "ethValue"; ethValue: string; operator: "<=" }
@@ -65,9 +65,10 @@ const CDP_BY_ID = new Map<number, string>(
 );
 
 export function compileCdpPolicy(
-  policy: SatoPolicy,
+  given: SatoPolicy,
   opts: { address: `0x${string}`; network?: OdaChain },
 ): CdpCompileResult {
+  const policy = checkedPolicy(given);
   const pl = plan(policy, "CDP", opts.network);
   // plan's ERC-20 cap wording describes Privy/Turnkey; CDP compiles no token caps.
   const not: NotCompiled[] = pl.not.filter((x) => !(x.field === "max_per_trade" && x.reason.startsWith("ERC-20 caps")));

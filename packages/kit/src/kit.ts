@@ -525,9 +525,10 @@ export function createKit(opts: KitOptions): Kit {
       try {
         built = await a.build(input, ctx);
       } catch (e) {
-        // A build that found nothing it may build names its rules; keep them on the error.
+        // A build that found nothing it may build names its rules; keep them on the error. They can quote what a seller wrote.
         if (e instanceof ActionRefusedError) {
-          throw Object.assign(new Error(`action "${id}" refused before an intent was built: ${refusalList(e.refusals)}`), { refusals: e.refusals });
+          const refusals = e.refusals.map(readRefusal);
+          throw Object.assign(new Error(`action "${id}" refused before an intent was built: ${refusalList(refusals)}`), { refusals });
         }
         throw e;
       }

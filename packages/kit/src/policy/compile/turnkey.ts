@@ -31,7 +31,7 @@
  */
 import type { OdaChain, SatoPolicy } from "../../spec/index.js";
 import type { NotCompiled } from "./cdp.js";
-import { commonNotCompiled, plan, sortNot } from "./shared.js";
+import { checkedPolicy, commonNotCompiled, plan, sortNot } from "./shared.js";
 
 export type TurnkeyPolicy = {
   policyName: string;
@@ -48,9 +48,10 @@ const list = (xs: readonly (string | number)[]) =>
   "[" + xs.map((x) => (typeof x === "number" ? String(x) : `'${x}'`)).join(", ") + "]";
 
 export function compileTurnkeyPolicy(
-  policy: SatoPolicy,
+  given: SatoPolicy,
   opts: { address: `0x${string}`; network?: OdaChain },
 ): TurnkeyCompileResult {
+  const policy = checkedPolicy(given);
   const p = plan(policy, "Turnkey", opts.network);
   const not = [...p.not, ...commonNotCompiled(policy, "Turnkey")];
   const who = opts.address.slice(0, 10);

@@ -2,6 +2,7 @@
 // The fetch of actions-status.json is the door's job (inject fetch, time out,
 // treat any failure as unreachable); this turns what it got into the output.
 import type { PolicyNetwork, SatoPolicy } from "../spec/index.js";
+import { readPolicyFields } from "../policy/fields.js";
 import { AUTOMATION_NOTE } from "../modules.js";
 import type { KitModule } from "../modules.js";
 import { KIT_VERSION } from "../version.js";
@@ -56,9 +57,13 @@ function findEntry(entries: readonly ActionStatusEntry[], def: ToolDef): ActionS
     ?? entries.find((e) => typeof e.id === "string" && e.id.startsWith("sato-kit:") && typeof e.name === "string" && keys.has(e.name));
 }
 
+/** The policy's fields in the answer. */
+const SHOWN = ["network", "allow_chains", "allow_venues", "max_usd_per_trade", "max_usd_per_day", "max_slippage_bps", "intent_ttl_s", "unknown_verdict", "human_approval"] as const;
+
 /**
  * `actionsStatus` is the parsed actions-status.json, or null when it could not
  * be read. Unreachable → every tool "unknown", never a guessed result.
+ * Throws a PolicyFieldError when a policy field it shows is missing or malformed.
  */
 export function buildStatus(input: {
   policy: SatoPolicy;
@@ -70,10 +75,11 @@ export function buildStatus(input: {
   /** What kit.stopState() answered, when the kit has one. */
   stop?: StopState;
 }): StatusOutput {
-  const p = input.policy;
+  // A cap left out of the answer reads as "none", and an empty list as "any". A field that says neither has no place here.
+  const p = readPolicyFields(input.policy, SHOWN, "the policy cannot be shown");
   const policy: StatusOutput["policy"] = {
-    allow_chains: [...p.allow_chains],
-    allow_venues: [...p.allow_venues],
+    allow_chains: p.allow_chains,
+    allow_venues: p.allow_venues,
     intent_ttl_s: p.intent_ttl_s,
     unknown_verdict: p.unknown_verdict,
     human_approval: p.human_approval,

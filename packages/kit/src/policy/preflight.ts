@@ -21,10 +21,11 @@
  *
  * Pure: same policy + facts -> same result. Refusals are sorted by rule id.
  */
-import { allowlistPermits, BASE_UNITS_RE, CHAIN_QUALIFIED_RE } from "../spec/index.js";
+import { allowlistPermits, BASE_UNITS_RE } from "../spec/index.js";
 import type { PolicyRuleId, Refusal } from "../spec/index.js";
 import type { EvaluatePreflight, PreflightFacts, PreflightResult } from "../types.js";
 import { OPT_IN_CHAINS, OPT_IN_LIMIT, optInMessage } from "./chain-network.js";
+import { isUsd, malformed, NEEDS, tokenCapsFault, whatIs } from "./fields.js";
 
 const UNKNOWN = "unknown";
 
@@ -43,37 +44,6 @@ function listLimit(list: readonly string[]): string {
   return list.length === 0 ? "any" : list.join(",");
 }
 
-function isUsd(v: unknown): v is number {
-  return typeof v === "number" && Number.isFinite(v) && v >= 0;
-}
-
-/** What stands in a policy field, in words. The value itself only when it is a number: a text can be anything. */
-function whatIs(v: unknown): string {
-  if (v === undefined) return "missing";
-  if (v === null || typeof v === "number") return String(v);
-  if (Array.isArray(v)) return "a list";
-  return typeof v === "object" ? "an object" : typeof v === "string" ? "a text" : `a ${typeof v}`;
-}
-
-/** The refusal for a policy field that is missing or malformed. `wants` finishes the sentence "the field must be ...". */
-function malformed(field: string, wants: string, observed: string): Refusal {
-  return refusal("unknown_verdict", `${field} must be ${wants}`, observed,
-    `The policy's ${field} is ${observed}. It must be ${wants}. The policy's unknown_verdict setting does not change that.`);
-}
-
-const TOKEN_CAPS = 'an object with "<chain>:<token>" keys';
-
-/** What is wrong with max_per_trade as a whole, or null. Only its own keys are looked up, so an object that keeps its entries elsewhere (a Map) names no cap. */
-function tokenCapsFault(caps: unknown): string | null {
-  if (typeof caps !== "object" || caps === null || Array.isArray(caps)) return whatIs(caps);
-  const keys = Object.keys(caps);
-  const proto = Object.getPrototypeOf(caps) as object | null;
-  if (keys.length === 0 && proto !== null && Object.getPrototypeOf(proto) !== null) return whatIs(caps);
-  // A key in another form never matches a trade, so its cap would never apply. Keys are compared without case.
-  const bad = keys.find((k) => !CHAIN_QUALIFIED_RE.test(k.toLowerCase()));
-  return bad === undefined ? null : bad.slice(0, 80);
-}
-
 export const evaluatePreflight: EvaluatePreflight = (policy, facts: PreflightFacts): PreflightResult => {
   const out: Refusal[] = [];
   // Each field is read once, here: the policy is the host's live object, and a field can be a getter.
@@ -85,12 +55,12 @@ export const evaluatePreflight: EvaluatePreflight = (policy, facts: PreflightFac
   /** The cap, or null for none. One that is neither is refused, and is then not compared with anything. */
   const cap = (field: string, v: unknown): number | null => {
     if (v === null || isUsd(v)) return v;
-    out.push(malformed(field, "null or a number of 0 or more", whatIs(v)));
+    out.push(malformed(field, NEEDS.cap, whatIs(v)));
     return null;
   };
   const isList = (field: string, v: unknown): v is readonly string[] => {
     if (Array.isArray(v)) return true;
-    out.push(malformed(field, "a list", whatIs(v)));
+    out.push(malformed(field, NEEDS.list, whatIs(v)));
     return false;
   };
 
@@ -166,14 +136,14 @@ export const evaluatePreflight: EvaluatePreflight = (policy, facts: PreflightFac
   if (facts.token !== undefined) {
     const key = `${facts.chain}:${facts.token}`;
     const fault = tokenCapsFault(max_per_trade);
-    if (fault !== null) out.push(malformed("max_per_trade", TOKEN_CAPS, fault));
+    if (fault !== null) out.push(malformed("max_per_trade", NEEDS.tokenCaps, fault.key?.slice(0, 80) ?? fault.observed));
     const name = fault === null ? Object.keys(max_per_trade).sort().find((k) => k.toLowerCase() === key.toLowerCase()) : undefined;
     if (name !== undefined) {
       const written: unknown = max_per_trade[name];
       const most = String(written);
       const amt = facts.token_amount_base_units;
       if (!BASE_UNITS_RE.test(most)) {
-        out.push(malformed(`max_per_trade for ${key}`, "base units as a decimal text", whatIs(written)));
+        out.push(malformed(`max_per_trade for ${key}`, NEEDS.baseUnits, whatIs(written)));
       } else if (amt === undefined || !BASE_UNITS_RE.test(amt)) {
         if (refuseUnknown) out.push(refusal("unknown_verdict", most, UNKNOWN,
           `max_per_trade for ${key} is ${most} and the trade's base-unit amount could not be read.`));
@@ -199,7 +169,7 @@ export const evaluatePreflight: EvaluatePreflight = (policy, facts: PreflightFac
   // ttl
   const ttl = facts.ttl_s;
   if (typeof intent_ttl_s !== "number" || !Number.isFinite(intent_ttl_s)) {
-    out.push(malformed("intent_ttl_s", "a number of seconds", whatIs(intent_ttl_s)));
+    out.push(malformed("intent_ttl_s", NEEDS.seconds, whatIs(intent_ttl_s)));
   } else if (typeof ttl !== "number" || !Number.isFinite(ttl) || ttl <= 0 || ttl > intent_ttl_s) {
     out.push(refusal("intent_ttl", intent_ttl_s, ttl,
       `The requested intent lifetime ${str(ttl)} s is not within 1..${intent_ttl_s} s.`));

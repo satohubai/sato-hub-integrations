@@ -1,4 +1,5 @@
 export { evaluatePreflight } from "./preflight.js";
+export { PolicyFieldError, type PolicyFieldFault } from "./fields.js";
 export {
   compileCdpPolicy,
   CDP_NETWORKS,
