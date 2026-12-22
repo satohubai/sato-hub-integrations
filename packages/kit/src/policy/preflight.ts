@@ -144,13 +144,21 @@ export const evaluatePreflight: EvaluatePreflight = (policy, facts: PreflightFac
     const key = `${facts.chain}:${facts.token}`;
     const found = tokenCapKeys(max_per_trade);
     if (!("keys" in found)) out.push(malformed("max_per_trade", NEEDS.tokenCaps, found.key?.slice(0, 80) ?? found.observed));
-    const name = "keys" in found ? [...found.keys].sort().find((k) => k.toLowerCase() === key.toLowerCase()) : undefined;
-    if (name !== undefined) {
-      const written: unknown = max_per_trade[name]; // once: it can be a getter
-      const most = String(written);
+    // A policy built in code can cap one token under two spellings. Every cap
+    // that matches holds, so the smallest decides. Solana addresses are compared
+    // without case too: a cap can then bind a token it does not name, never miss
+    // the one it names.
+    const same = "keys" in found ? found.keys.filter((k) => k.toLowerCase() === key.toLowerCase()) : [];
+    const caps = same.sort().map((k) => {
+      const written: unknown = max_per_trade[k]; // once: it can be a getter
+      return { written, most: String(written) };
+    });
+    if (caps.length > 0) {
+      const wrong = caps.find((c) => !BASE_UNITS_RE.test(c.most));
       const amt = facts.token_amount_base_units;
-      if (!BASE_UNITS_RE.test(most)) {
-        out.push(malformed(`max_per_trade for ${key}`, NEEDS.baseUnits, whatIs(written)));
+      const most = wrong ? "" : caps.map((c) => c.most).reduce((a, b) => (BigInt(b) < BigInt(a) ? b : a));
+      if (wrong) {
+        out.push(malformed(`max_per_trade for ${key}`, NEEDS.baseUnits, whatIs(wrong.written)));
       } else if (amt === undefined || !BASE_UNITS_RE.test(amt)) {
         if (refuseUnknown) out.push(refusal("unknown_verdict", most, UNKNOWN,
           `max_per_trade for ${key} is ${most} and the trade's base-unit amount could not be read.`));

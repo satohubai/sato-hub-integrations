@@ -647,7 +647,8 @@ test('"bnb" is the only spelling, as in the contract', async () => {
     await assert.rejects(kit.read("chain.read", { chain, kind: "native_balance", address: ME }), /chain must be one of .*bnb/, String(chain));
     await assert.rejects(fromGoatPlugin(sender, { chain: chain as never }), ActionInputError, String(chain));
   }
-  // A policy that names another spelling has not named bnb.
-  const wrong = await kitOn(pol({ network: "mainnet", allow_chains: ["bsc"] }));
+  // A policy file with another spelling is refused; a policy built in code with one has not named bnb.
+  assert.throws(() => pol({ network: "mainnet", allow_chains: ["bsc"] }), /unknown chain "bsc"/);
+  const wrong = await kitOn({ ...pol({ network: "mainnet" }), allow_chains: ["bsc"] });
   assert.deepEqual(rules(await wrong.kit.prepare("goat.send.native", { to: DEST, amount: "1" })), ["chain_allowlist"]);
 });

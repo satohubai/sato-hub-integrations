@@ -25,6 +25,7 @@ import type { EvmChain } from "../actions/_util.js";
 import { isUsdc, transferMethod, x402Chain, x402Offers } from "../actions/x402_prepare.js";
 import type { X402Offer, X402Requirement } from "../actions/x402_prepare.js";
 import { TimedOutError, clean, getBounded } from "../hub/bounded.js";
+import { redactText } from "../send-errors.js";
 import { compactToFull } from "../signers/match.js";
 import type { KitFetch } from "../types.js";
 import type { AnswerEvent, ClaimEvent, PaidResource, PaymentEvent, SellerClaim, YesNoUnknown } from "./record.js";
@@ -81,8 +82,8 @@ export type X402Terms = Omit<X402Requirement, "chain"> & { url: string; chain: E
 export function payableTerms(unsigned: { network: string; resource: string; pay_to: string; asset: string; amount: string }, params: unknown): X402Terms | { why: string } {
   const p = (typeof params === "object" && params !== null ? params : {}) as Record<string, unknown>;
   const chain = x402Chain(unsigned.network);
-  if (!chain || !PAYS_ON.includes(chain)) return { why: `network ${clean(unsigned.network, 60)} is not one it pays on. ${PAYS}` };
-  if (p.scheme !== "exact") return { why: `scheme ${clean(p.scheme, 40)} is not one it pays. ${PAYS}` };
+  if (!chain || !PAYS_ON.includes(chain)) return { why: `network ${clean(redactText(String(unsigned.network)), 60)} is not one it pays on. ${PAYS}` };
+  if (p.scheme !== "exact") return { why: `scheme ${clean(redactText(String(p.scheme)), 40)} is not one it pays. ${PAYS}` };
   if (typeof p.url !== "string" || (p.x402_version !== 1 && p.x402_version !== 2)) return { why: `it does not say which URL and x402 version to pay. ${PAYS}` };
   if (!isAddress(unsigned.asset) || !isAddress(unsigned.pay_to)) return { why: `its asset or payee is not an EVM address. ${PAYS}` };
   const { network, resource, pay_to, asset, amount } = unsigned;

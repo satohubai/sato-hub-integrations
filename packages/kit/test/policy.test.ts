@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fc from "fast-check";
 import { evaluatePreflight } from "../src/policy/index.js";
-import { POLICY_DEFAULTS, POLICY_RULE_IDS, parsePolicyFile, type SatoPolicy } from "../src/spec/index.js";
+import { ODA_CHAINS, POLICY_DEFAULTS,POLICY_RULE_IDS, parsePolicyFile, type SatoPolicy } from "../src/spec/index.js";
 import type { PreflightFacts } from "../src/types.js";
 import { HIDDEN_CAPS, HIDDEN_LISTS } from "./policy-fixtures.js";
 
@@ -121,6 +121,42 @@ test("a token cap that cannot be read, or whose name can never match, refuses", 
   assert.equal(evaluatePreflight(loose({ max_per_trade: { "Base-Sepolia:usdc": 60000000 } }), t).ok, true);
   assert.deepEqual(rules(evaluatePreflight(loose({ max_per_trade: { "Base-Sepolia:usdc": 59999999 } }), t)), ["max_per_trade"]);
   assert.equal(evaluatePreflight(loose({ max_per_trade: Object.create(null) }), t).ok, true);
+});
+
+test("one token capped under two spellings: the smallest cap decides, whatever the order, and a malformed one refuses", () => {
+  const at = (amount: string, caps: object, f: Partial<PreflightFacts> = {}) =>
+    evaluatePreflight(loose({ max_per_trade: caps }), facts({ token: "USDC", token_amount_base_units: amount, ...f }));
+  const both = (a: unknown, b: unknown) => [{ "base-sepolia:USDC": a, "base-sepolia:usdc": b }, { "base-sepolia:usdc": b, "base-sepolia:USDC": a }, { "BASE-sepolia:usdc": a, "base-sepolia:Usdc": b }];
+  // 9 and 10 would go the other way as texts, the two long ones are equal as numbers.
+  for (const [small, large, over] of [["1", "60000000", "2"], ["9", "10", "10"], ["9007199254740992", "9007199254740993", "9007199254740993"], ["0", "5", "1"]] as const) {
+    for (const caps of [...both(small, large), ...both(large, small)]) {
+      assert.equal(at(small, caps).ok, true, JSON.stringify(caps));
+      assert.deepEqual(at(over, caps).refusals.map((r) => [r.rule, r.limit, r.observed]), [["max_per_trade", small, over]], JSON.stringify(caps));
+    }
+  }
+  for (const caps of [...both("1.5", "60"), ...both("60", null)]) {
+    assert.deepEqual(at("1", caps).refusals.map((r) => [r.rule, r.limit]), [["unknown_verdict", "max_per_trade for base-sepolia:USDC must be base units as a decimal text"]]);
+  }
+  // Two Solana mints that differ only in case are two tokens. Neither gets more than its own cap: both get the smaller one.
+  const [one, two] = ["So11111111111111111111111111111111111111112", "so11111111111111111111111111111111111111112"];
+  for (const token of [one, two]) {
+    const f = { chain: "solana-devnet", token } as const;
+    assert.equal(at("5", { [`solana-devnet:${one}`]: "5", [`solana-devnet:${two}`]: "900" }, f).ok, true);
+    assert.deepEqual(rules(at("6", { [`solana-devnet:${one}`]: "5", [`solana-devnet:${two}`]: "900" }, f)), ["max_per_trade"]);
+  }
+});
+
+test("a policy file refuses a cap that could never apply: an unknown chain, one token twice, caps it does not list", () => {
+  const said = (p: object) => { const r = parsePolicyFile({ schema: "sato.policy/v1", ...p }); return r.ok ? "" : r.error; };
+  assert.match(said({ max_per_trade: { "basee:ETH": "1" } }), /^max_per_trade: unknown chain "basee" in "basee:ETH", so the cap would not apply; this version knows ethereum, .*, bnb$/);
+  assert.match(said({ allow_chains: ["bsc"] }), /^allow_chains\[0\]: unknown chain "bsc"; this version knows /);
+  for (const f of ["allow_tokens", "allow_contracts", "allow_recipients"]) assert.match(said({ [f]: ["basee:0x1"] }), new RegExp(`^${f}\\[0\\]: unknown chain "basee" in "basee:0x1"`));
+  assert.match(said({ max_per_trade: { "base:USDC": "60000000", "base:usdc": "1" } }), /two caps for one token: "base:USDC" and "base:usdc" differ only in upper and lower case/);
+  for (const [what, make, observed] of HIDDEN_CAPS) assert.ok(said({ max_per_trade: make() }).startsWith(`max_per_trade is ${observed}`), `${what}: ${said({ max_per_trade: make() })}`);
+  // Every chain the kit knows can be named in every field.
+  for (const c of ODA_CHAINS) {
+    assert.equal(said({ allow_chains: [c], allow_tokens: [`${c}:X`], allow_contracts: [`${c}:X`], allow_recipients: [`${c}:X`], max_per_trade: { [`${c}:X`]: "1" } }), "", c);
+  }
 });
 
 test("a max_per_trade that holds more than it lists refuses by name, for the token it lists and for any other", () => {

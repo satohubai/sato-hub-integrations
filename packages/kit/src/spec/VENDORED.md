@@ -52,3 +52,15 @@ Every file was compared with Sato Hub app (private), `lib/oda/*`, branch `kit/re
 `policy.ts` and the other files are identical, so nothing here changes what a policy allows. The two `.ts` files differ
 from the source only by the `.js` import suffix; `NOTICE` and `README.md` are byte-identical (checked with `cmp`).
 `renderMarkdown.tsx`, a component of the app's own pages, is not vendored.
+
+## Re-vendor note: `policy.ts` (2026-12-22, chain names)
+
+`policy.ts` was re-copied from Sato Hub app (private), `lib/oda/policy.ts`, branch `kit/policy-chain-names`, commit
+`0c7976b40f2d3fb84ceb12696d949ae41adb126f`. `parsePolicyFile` now refuses limits that could not apply: a chain name
+that is not in `ODA_CHAINS` (in `max_per_trade`, `allow_chains`, `allow_tokens`, `allow_contracts` and
+`allow_recipients`), two `max_per_trade` keys that differ only in case, and a `max_per_trade` that holds caps it does
+not list. Its errors no longer repeat a long or unusual property name or key. Every other policy parses to the same
+result as before. The file now imports `ODA_CHAINS` from `./types`, so it differs from the source by the `.js` suffix
+of that one import; it is identical to the transformed source (checked with `cmp`).
+
+`index.ts`, `outcome.ts` and `outcomemap.ts` differ from the app at that commit and were left out on purpose.

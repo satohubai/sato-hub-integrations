@@ -5,12 +5,15 @@ import assert from "node:assert/strict";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createKit } from "../src/kit.js";
-import { fileIntentStore, paramsDigest } from "../src/intent/index.js";
+import { computeIntentId, fileIntentStore, newNonce, paramsDigest } from "../src/intent/index.js";
+import { termsDigest } from "../src/intent/request.js";
 import { fileReceiptLog } from "../src/receipts/index.js";
-import type { PolicyNetwork } from "../src/spec/index.js";
+import type { PolicyNetwork, SatoPolicy } from "../src/spec/index.js";
 import type { IntentRecord } from "../src/types.js";
 import { SECRET, T0, okSim, policy, rpc, sendAction } from "./kit-fixtures.js";
-import { inTemp, stubSigner, thrown } from "./spend-fixtures.js";
+import { PAY, each, payKit, prep } from "./request-fixtures.js";
+import { TX_HASH, inTemp, stubSigner, thrown } from "./spend-fixtures.js";
+import type { Stores } from "./spend-fixtures.js";
 
 const kitFor = (dir: string, network: PolicyNetwork, log: string[] = []) => createKit({
   policy: { ...policy, network }, rpc, secret: SECRET, clock: () => T0, signer: stubSigner(log), actions: [sendAction],
@@ -43,7 +46,58 @@ for (const network of ["testnet", "mainnet"] as const) {
   }));
 }
 
-type Edit = (rec: { intent: Record<string, unknown>; params: Record<string, unknown> }) => void;
+/**
+ * What a kit up to a16800b kept for a request_id under a policy whose network is
+ * no network: the text of it in the intent, in the bound params and in the terms.
+ */
+async function storedByAnOlderKit(stores: Stores, network: string, input: object, request_id: string): Promise<string> {
+  const { intent_id } = await prep(payKit(stores), input, { request_id: `now-${request_id}` });
+  const r = (await stores.intents.get(intent_id))!;
+  const terms_digest = termsDigest({ action: r.intent.action, policy_network: network, input });
+  const params = { ...(r.params as object), policy_network: network, request: { id: request_id, policy_network: network, terms_digest } };
+  const params_digest = paramsDigest(params);
+  const nonce = newNonce();
+  const old = computeIntentId(SECRET, { action: r.intent.action, params_digest, expires_at: r.intent.expires_at, nonce });
+  await stores.intents.put({ ...r, params, params_digest, nonce, intent: { ...r.intent, intent_id: old, policy_network: network } as IntentRecord["intent"] });
+  await stores.intents.claimRequest!({ request_id, intent_id: old, terms_digest });
+  return old;
+}
+
+each("a record an older kit made under a network that is a URL: prepare and outcome repeat none of it", async (stores) => {
+  const URL_NETWORK = "https://rpc.example/v2/madeUpKey";
+  const small = { ...PAY, amount: "10" };
+  const live = { ...policy, network: URL_NETWORK } as unknown as SatoPolicy;
+  const clean = (what: string, v: unknown) => {
+    const text = v instanceof Error ? `${v.message} ${JSON.stringify(v)} ${String(v.stack)}` : JSON.stringify(v);
+    assert.ok(!text.includes("rpc.example") && !text.includes("madeUpKey"), `${what}: ${text}`);
+  };
+  let n = 0;
+  for (const [now, given] of [["a policy with a network", policy], ["the same policy", live]] as const) {
+    for (const state of ["prepared", "executed", "uncertain"]) {
+      const what = `${state}, ${now}`;
+      const signer = stubSigner([], { async sendTransaction() { if (state === "uncertain") throw new Error("timeout"); return { tx_hash: TX_HASH }; } });
+      const request_id = `old-${n++}`;
+      const id = await storedByAnOlderKit(stores, URL_NETWORK, small, request_id);
+      if (state !== "prepared") await payKit(stores, { signer, policy }).execute({ intent_id: id }).catch(() => undefined);
+      const kit = payKit(stores, { signer, policy: given });
+      clean(`outcome, ${what}`, await kit.outcome(id));
+      if (state === "prepared") {
+        const e = await thrown<{ code: string }>(prep(kit, small, { request_id }));
+        assert.equal(e.code, "idempotency_conflict", what);
+        assert.match(e.message, /made under the policy network unknown/, what);
+        clean(what, e);
+      } else {
+        const back = await prep(kit, small, { request_id });
+        assert.deepEqual([back.intent_id, back.request?.state, back.request?.replayed], [id, state, true], what);
+        assert.equal("policy_network" in back, false, what);
+        clean(what, back);
+      }
+      clean(`outcome after, ${what}`, await kit.outcome(id));
+    }
+  }
+});
+
+type Edit = (rec:{ intent: Record<string, unknown>; params: Record<string, unknown> }) => void;
 const EDITS: Record<string, Edit> = {
   "the intent's copy": (r) => { r.intent.policy_network = "mainnet"; },
   "the bound copy": (r) => { r.params.policy_network = "mainnet"; },

@@ -81,8 +81,18 @@ if you use its subpath.
   - `max_per_trade` must be a plain object that lists all its caps, and each `allow_*` list a plain array of
     texts. A `Map`, a class, inherited or hidden caps and an array with extra properties are refused. To
     build on defaults, copy them: `{ ...defaults, "base:USDC": "5" }`.
-  - `parsePolicyFile` fills in the defaults. It is for the JSON of a policy file. Given an object built in
-    code, it leaves out inherited caps, hidden caps and those in a `Map`, without an error.
+  - One token capped under two spellings (`"base:USDC"` and `"base:usdc"`) gets the smallest of its caps.
+  - `parsePolicyFile` fills in the defaults, and refuses more than the kit's own check does. See the next point.
+- **`parsePolicyFile` refuses a limit that could not apply.** `sato-kit` and its MCP server read
+  `policy.json` with it, and stop with its error on a file it refuses. The error names the field and the entry.
+  - A chain name this version does not know, in `max_per_trade`, `allow_chains`, `allow_tokens`,
+    `allow_contracts` or `allow_recipients`. A cap on `"basee:ETH"` would never have applied. The names are
+    `ethereum`, `sepolia`, `base`, `base-sepolia`, `arbitrum`, `arbitrum-sepolia`, `optimism`,
+    `optimism-sepolia`, `polygon`, `solana`, `solana-devnet` and `bnb`, in small letters.
+  - Two `max_per_trade` keys that differ only in upper and lower case. The kit compares tokens without case,
+    Solana mints too, so it could not tell which cap you meant.
+  - A `max_per_trade` built in code that is a `Map` or a class, or holds inherited or hidden caps.
+  - It does not check that a token exists, or that a key's token is written the way the kit reads it.
 - **What the mainnet refusal at `execute` reads.** Unless the policy's `network` is `mainnet`,
   `execute` refuses a payload for a mainnet (`network_mainnet_not_enabled`), signs nothing and leaves
   the intent unused. It reads the payload: the chain name and chain id of a transaction, and for typed
@@ -812,6 +822,13 @@ Also expect:
 - **`sato-kit mcp` with no signer configured is in research mode.** 0.1.x listed `swap_prepare`,
   `x402_prepare` and `execute` there too. Add `--mode trade` to the server's arguments to have them. A
   server started with `SATO_SIGNER` set, and one you build in code, offer what they did.
+- **A `policy.json` that worked can now be refused,** and then `sato-kit` and its MCP server do not start.
+  0.1.x read a file with a mistyped chain name (`"basee:ETH"`), or with one token capped twice
+  (`"base:USDC"` and `"base:usdc"`), without an error. The cap on the mistyped chain never applied, and of
+  the two caps the larger could be the one that did. The error names the entry: correct the chain, or keep
+  one of the two caps. If an action of your own reports a chain that is not in the list under
+  "`parsePolicyFile` refuses a limit that could not apply" above, a policy file can no longer name that
+  chain; a policy you build in code can.
 - **A policy that does not name `bnb` refuses BNB Chain,** also when `allow_chains` is empty. `prepare`
   and `execute` read this from the payload (its chain name, its chain id, the chain id in a typed-data
   domain, or the x402 network), whatever chain the action reports. The kit's own actions had no `bnb` in

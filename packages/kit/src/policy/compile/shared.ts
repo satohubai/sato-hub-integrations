@@ -126,7 +126,11 @@ export function plan(policy: CheckedPolicy, signer: string, network?: string): P
       nativeCaps.set(id, prev === undefined || v < prev ? v : prev);
       unscopedCaps.push(k);
     } else if (id !== undefined && ADDRESS_RE.test(t)) {
-      tokenCaps.push({ chain: c, chain_id: id, token: t.toLowerCase() as `0x${string}`, max: v });
+      // One token capped under two spellings gets one rule, with the smallest cap.
+      const token = t.toLowerCase() as `0x${string}`;
+      const prev = tokenCaps.find((x) => x.chain_id === id && x.token === token);
+      if (!prev) tokenCaps.push({ chain: c, chain_id: id, token, max: v });
+      else if (v < prev.max) prev.max = v;
     } else symbolCaps.push(k);
   }
   if (symbolCaps.length) not.push({ field: "max_per_trade", reason: `A cap needs a native symbol or the token's 0x address on an EVM chain; not compiled: ${symbolCaps.join(", ")}.` });

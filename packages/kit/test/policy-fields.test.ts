@@ -119,6 +119,16 @@ for (const [door, compile] of Object.entries(COMPILERS)) {
     assert.deepEqual(compile(loose({ allow_contracts: list, max_per_trade: caps }), ME), compile(loose({ max_per_trade: { "base-sepolia:ETH": "7" } }), ME));
   });
 
+  test(`${door} compiler: one token capped under two spellings gets the smallest cap, whatever the order`, () => {
+    const mint = "0xabcdefabcdefabcdefabcdefabcdefabcdefabcd";
+    const made = (caps: object) => ({ ...compile(loose({ max_per_trade: caps }), ME), not_compiled: null }); // it quotes the keys as written
+    for (const [a, b] of [["base-sepolia:ETH", "base-sepolia:eth"], [`base-sepolia:${mint}`, `Base-Sepolia:${mint.toUpperCase().replace("0X", "0x")}`]] as const) {
+      const small = made({ [a]: "9" });
+      if (door !== "CDP" || a.endsWith("ETH")) assert.notDeepEqual(small, made({ [a]: "10" })); // CDP has no token caps
+      for (const caps of [{ [a]: "9", [b]: "10" }, { [a]: "10", [b]: "9" }, { [b]: "9", [a]: "10" }, { [b]: "10", [a]: "9" }]) assert.deepEqual(made(caps), small, JSON.stringify(caps));
+    }
+  });
+
   test(`${door} compiler: null and 0 keep their meaning, and an empty list still means any`, () => {
     const none = compile(loose({ max_usd_per_trade: null, max_usd_per_day: null, max_slippage_bps: null, allow_tokens: [], allow_venues: [], human_approval: false }), ME);
     const listed = (r: { not_compiled: Array<{ field: string }> }) => r.not_compiled.map((x) => x.field);

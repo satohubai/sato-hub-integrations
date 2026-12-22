@@ -1176,7 +1176,9 @@ export function createKit(opts: KitOptions): Kit {
           throw new IdempotencyConflictError(asked.id, id, now.state, { was: knownNetwork(made.policy_network) ?? NO_NETWORK, is: asked.policy_network });
         }
       }
-      return { ...intact.intent, request: { request_id: asked.id, replayed: true, ...now, durable: store.durable !== false } };
+      // An older kit stored the text of a malformed policy network; a door gives the intent to the model.
+      const { policy_network, ...rest } = intact.intent;
+      return { ...(knownNetwork(policy_network) ? intact.intent : rest), request: { request_id: asked.id, replayed: true, ...now, durable: store.durable !== false } };
     });
   }
 

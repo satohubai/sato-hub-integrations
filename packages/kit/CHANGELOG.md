@@ -2,8 +2,33 @@
 
 ## Unreleased
 
+- **A policy file that parsed before can now be refused (fix).** `parsePolicyFile` let through limits that could
+  never apply, so you could believe in a cap you did not have. It now refuses them and names the field and the
+  entry. `sato-kit` and its MCP server read `policy.json` with it, so they stop with that error until you correct
+  the file. Refused now, and accepted before:
+  - **A chain name this version does not know,** in `max_per_trade`, `allow_chains`, `allow_tokens`,
+    `allow_contracts` or `allow_recipients`. `max_per_trade: {"basee:ETH": "5"}` parsed, and trades of ETH on Base
+    had no such cap. In the four `allow_*` lists such an entry allowed nothing, which limits too much rather than
+    too little, but the error now says why. The error lists the names that are known. `bsc` is not one: BNB Chain
+    is `bnb`. If an action of your own reports a chain outside that list, a policy file can no longer name it; a
+    policy you build in code can.
+  - **Two `max_per_trade` keys that differ only in upper and lower case,** such as `base:USDC` and `base:usdc`. The
+    kit compares tokens without case, so both name one token, and the larger cap could be the one that counted.
+    This goes for Solana mints as well: two mints that differ only in case cannot both be capped in one file.
+  - **A `max_per_trade` built in code that does not list every cap it holds:** a `Map`, a class, inherited, hidden
+    or symbol keys. Those caps were left out without an error. A file on disk cannot hold any of these.
+
+  Every other policy file gives the same policy as before.
+- **One token capped twice in a policy built in code: the smallest cap counts (fix).** The kit's own check took the
+  first spelling in sort order, whatever its amount. A malformed amount under any of the spellings refuses.
+  `compilePrivyPolicy` and `compileTurnkeyPolicy` now make one deny rule for such a token, with the smallest cap.
+  They made one for each spelling, which denied the same transfers.
+- **Two more texts are cleaned (fix).** An intent that an earlier version made under a malformed policy `network` came
+  back with that text when its `request_id` was used again; it now comes back without `policy_network`. And the error
+  for an x402 payment that `execute` does not pay repeated the payload's network and scheme as they were; URLs and
+  long hex values are now taken out.
 - **A policy with a missing cap is refused, not read as "no cap" (fix).** This concerns only a policy object you
-  build yourself: one read with `parsePolicyFile` has every field, and nothing changes for it. When
+  build yourself: one read with `parsePolicyFile` has every field, and nothing here changes for it. When
   `max_usd_per_trade`, `max_usd_per_day` or `max_slippage_bps` was missing, `NaN`, `Infinity` or a text that is no
   number, the kit's own check compared the trade with it and always found it within the limit. Now a cap that is
   neither `null` (no cap) nor a number of 0 or more is refused under `unknown_verdict`, whatever the policy's

@@ -7,7 +7,7 @@ import { computeIntentId, memoryIntentStore, newNonce, paramsDigest } from "../s
 import { createKit } from "../src/kit.js";
 import { chainMismatchRefusal } from "../src/policy/payload-network.js";
 import { memoryReceiptLog } from "../src/receipts/index.js";
-import type { UnsignedPayload } from "../src/spec/index.js";
+import type { SatoPolicy, UnsignedPayload } from "../src/spec/index.js";
 import type { AnySigner, EvaluatePreflight, IntentStore, PrepareAction, Signer } from "../src/types.js";
 import { SECRET, T0, descriptor, okSim, policy, rpc } from "./kit-fixtures.js";
 import { evmTx, note, solanaTx, OTHER_SOL } from "./signer-conformance.js";
@@ -27,12 +27,13 @@ function own(unsigned: unknown, chain: string, o: { evaluate?: EvaluatePreflight
       return { params: {}, unsigned: unsigned as UnsignedPayload, facts: { action: "test.own", chain: chain as never, network: "mainnet", usd_value: 1, usd_spent_today: 0 }, summary: "Own", fee_disclosure: null };
     },
   };
+  const live: SatoPolicy = { ...policy, network: "mainnet", allow_chains: chain === "bnb" ? ["bnb"] : [] };
   const kit = createKit({
-    policy: { ...policy, network: "mainnet", allow_chains: chain === "bnb" ? ["bnb"] : [] }, rpc, secret: SECRET, clock: () => T0,
+    policy: live, rpc, secret: SECRET, clock: () => T0,
     signer: o.signer ?? stubSigner(sent), actions: [act], intents, receipts,
     simulate: async () => okSim, simulateSolana: async () => okSim, ...(o.evaluate ? { evaluate: o.evaluate } : {}),
   });
-  return { kit, sent, intents, receipts };
+  return { kit, sent, intents, receipts, policy: live };
 }
 
 /** The same intent as a kit without this check would have stored it: allowed, under a valid id. */
@@ -145,6 +146,29 @@ test("an unknown chain reported as itself, a local fork, and typed data with no 
     assert.equal(r.status, "executed");
   }
   assert.equal(chainMismatchRefusal("base", x402("eip155:31337")), null, "a fork written as a network id names no chain either");
+});
+
+test("a payload whose chain is a URL: the refusal comes back without it, at prepare and at execute", async () => {
+  const SAID = "https://u.example/madeUpKey"; // short, so cutting it alone does not hide the key
+  const cases: Array<[what: string, unsigned: UnsignedPayload, reported: string, message: RegExp]> = [
+    ["the chain is a URL", evm(SAID, 8453), "base", /^The payload names .* which is not a chain the kit knows, and the action reports the chain base\./],
+    ["the chain id is a URL", evm("base", SAID as never), "base", /^The payload names chain id .* which is not a chain the kit knows/],
+    ["the x402 network is a URL", x402(SAID), "base", /^The payload names .* which is not a chain the kit knows/],
+    ["BNB Chain and a URL", evm(SAID, 56), "bnb", /^The payload names more than one chain: BNB Chain \(bnb\) and /],
+    ["BNB Chain, and the action reports a URL", evm("bnb", 56), SAID, /^The payload is for BNB Chain \(bnb\), and the action reports the chain /],
+  ];
+  for (const [what, unsigned, reported, message] of cases) {
+    const t = own(unsigned, reported);
+    if (reported === SAID) t.policy.allow_chains = ["bnb", SAID];
+    const p = await t.kit.prepare("test.own", {});
+    assert.ok(p.policy.refusals.some((r) => r.rule === "chain_allowlist" && message.test(r.message)), `${what}: ${JSON.stringify(p.policy.refusals)}`);
+    const e = await thrown<{ refusals?: unknown[] }>(t.kit.execute({ intent_id: await storedAllowed(t.intents, p.intent_id) }));
+    for (const said of [p.policy, e.refusals ?? [], e.message]) {
+      const text = JSON.stringify(said);
+      assert.ok(!text.includes("u.example") && !text.includes("madeUpKey"), `${what}: ${text}`);
+    }
+    assert.deepEqual(t.sent, [], what);
+  }
 });
 
 // ── payload kinds ───────────────────────────────────────────────────────────

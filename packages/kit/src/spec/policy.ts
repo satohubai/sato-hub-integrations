@@ -31,9 +31,20 @@
  *   - Amounts in `max_per_trade` are BASE UNITS as decimal strings. A USD cap
  *     only bites when a price is known; with no price the reading is unknown
  *     and `unknown_verdict` decides — never a silent zero.
+ *   - A LIMIT THAT COULD NEVER APPLY IS REFUSED, not kept. The chain in
+ *     allow_chains, in an "<chain>:<token or address>" entry and in a
+ *     max_per_trade key must be one of ODA_CHAINS. A mistyped chain in a cap
+ *     matches no trade, so the owner would believe in a limit that is not
+ *     there. In an allowlist it only refuses too much, but it is the same
+ *     typing error and is found here instead of at the first refused trade. A
+ *     reader older than a chain name refuses the file and names the chain.
+ *   - Entries are compared WITHOUT CASE, Solana addresses included. Two
+ *     max_per_trade keys that differ only in case are therefore refused: a
+ *     trade would match both, and only one amount can be the limit.
  *
  * Pure and dependency-free.
  */
+import { ODA_CHAINS } from "./types.js";
 
 export const POLICY_SCHEMA_ID = "sato.policy/v1" as const;
 
@@ -189,14 +200,72 @@ function isObj(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-function list(v: unknown, field: string, re: RegExp, max = 200): string[] | string {
+/** A property name an error may repeat: short and plain. A URL is not. */
+const PLAIN_RE = /^[\w.:-]{1,24}$/;
+const named = (k: string, what: string) => `${what}${PLAIN_RE.test(k) ? ` ${JSON.stringify(k)}` : " (its name is long or has other characters, so it is not repeated)"}`;
+/** An EVM address, or the length and alphabet of a Solana one. */
+const ADDRESS_RE = /^(0x[0-9a-fA-F]{40}|[1-9A-HJ-NP-Za-km-z]{32,44})$/;
+
+/** A chain name or "<chain>:<token>" as an error repeats it. A long part is cut, unless it is a token's address. */
+function shown(entry: string): string {
+  return JSON.stringify(entry.split(":").map((s, i) => (s.length <= 20 || (i === 1 && ADDRESS_RE.test(s)) ? s : `${s.slice(0, 8)}...`)).join(":"));
+}
+
+/** What is wrong with the chain of an entry that already has the right form, or null when it is a known one. */
+function chainFault(entry: string): string | null {
+  const chain = entry.split(":", 1)[0]!;
+  if ((ODA_CHAINS as readonly string[]).includes(chain)) return null;
+  return `unknown chain ${shown(chain)}${chain === entry ? "" : ` in ${shown(entry)}`}`;
+}
+const KNOWN_CHAINS = `this version knows ${ODA_CHAINS.join(", ")}`;
+
+function list(v: unknown, field: string, re: RegExp, startsWithChain: boolean): string[] | string {
+  const max = 200;
   if (v === undefined) return [];
   if (!Array.isArray(v)) return `${field} must be an array`;
   if (v.length > max) return `${field} has more than ${max} entries`;
+  const entries: string[] = [];
   for (const [i, x] of v.entries()) {
     if (typeof x !== "string" || !re.test(x)) return `${field}[${i}] is not in the expected form`;
+    const fault = startsWithChain ? chainFault(x) : null;
+    if (fault) return `${field}[${i}]: ${fault}; ${KNOWN_CHAINS}`;
+    entries.push(x);
   }
-  return [...new Set(v as string[])];
+  return [...new Set(entries)];
+}
+
+/**
+ * max_per_trade as a copy, or what is wrong with it. Caps can also stand in a
+ * prototype, a Map, a hidden key or under a symbol, where a walk over the keys
+ * does not find them, so only a plain object that lists every key it has will
+ * do. JSON always gives one. An object of another realm (`node:vm`) is refused
+ * with them.
+ */
+function tokenCaps(v: unknown): Record<string, string> | string {
+  if (v === undefined) return {};
+  if (!isObj(v)) return "max_per_trade must be an object of token → base units";
+  const hides = (what: string) => `max_per_trade is ${what}, so it can hold caps that would not apply; it must be a plain object that lists every cap`;
+  const proto: unknown = Object.getPrototypeOf(v);
+  if (proto !== null && proto !== Object.prototype) return hides("not a plain object");
+  const caps: Record<string, string> = {};
+  const written = new Map<string, string>(); // each key without case -> as it is written
+  const keys = Reflect.ownKeys(v);
+  for (const k of keys) {
+    if (typeof k === "symbol") return hides("an object with a symbol as a key");
+    if (!Object.prototype.propertyIsEnumerable.call(v, k)) return hides("an object with a hidden key");
+  }
+  for (const [i, k] of (keys as string[]).entries()) {
+    if (!CHAIN_QUALIFIED_RE.test(k)) return `max_per_trade key ${PLAIN_RE.test(k) ? JSON.stringify(k) : `number ${i + 1}`} must be "<chain>:<token>"`;
+    const fault = chainFault(k);
+    if (fault) return `max_per_trade: ${fault}, so the cap would not apply; ${KNOWN_CHAINS}`;
+    const twin = written.get(k.toLowerCase());
+    if (twin !== undefined) return `max_per_trade has two caps for one token: ${shown(twin)} and ${shown(k)} differ only in upper and lower case, which the check does not tell apart; keep one`;
+    written.set(k.toLowerCase(), k);
+    const amount = v[k];
+    if (typeof amount !== "string" || !BASE_UNITS_RE.test(amount)) return `max_per_trade[${shown(k)}] must be base units as a decimal string`;
+    caps[k] = amount;
+  }
+  return caps;
 }
 
 function usd(v: unknown, field: string): number | null | string {
@@ -208,7 +277,7 @@ function usd(v: unknown, field: string): number | null | string {
 function parseScan(v: unknown): ScanPolicy | string {
   if (!isObj(v)) return "scan must be an object";
   for (const k of Object.keys(v)) {
-    if (!(SCAN_POLICY_KEYS as readonly string[]).includes(k)) return `unknown scan property ${JSON.stringify(k)}`;
+    if (!(SCAN_POLICY_KEYS as readonly string[]).includes(k)) return named(k, "unknown scan property");
   }
   const out: ScanPolicy = { ...SCAN_POLICY_DEFAULTS };
   const modes: [Exclude<keyof ScanPolicy, "hosted_check">, readonly string[]][] = [
@@ -234,7 +303,7 @@ function parseScan(v: unknown): ScanPolicy | string {
 export function parsePolicyFile(input: unknown): PolicyParse {
   if (!isObj(input)) return { ok: false, error: "policy must be a JSON object" };
   for (const k of Object.keys(input)) {
-    if (!(POLICY_KEYS as readonly string[]).includes(k)) return { ok: false, error: `unknown property ${JSON.stringify(k)}` };
+    if (!(POLICY_KEYS as readonly string[]).includes(k)) return { ok: false, error: named(k, "unknown property") };
   }
   if (input.schema !== POLICY_SCHEMA_ID) return { ok: false, error: `schema must be ${JSON.stringify(POLICY_SCHEMA_ID)}` };
   if (input.version !== undefined && input.version !== 1) return { ok: false, error: "version must be 1" };
@@ -242,15 +311,15 @@ export function parsePolicyFile(input: unknown): PolicyParse {
   const network = input.network === undefined ? POLICY_DEFAULTS.network : input.network;
   if (!(POLICY_NETWORKS as readonly unknown[]).includes(network)) return { ok: false, error: `network must be one of ${POLICY_NETWORKS.join(", ")}` };
 
-  const chains = list(input.allow_chains, "allow_chains", NAME_RE);
+  const chains = list(input.allow_chains, "allow_chains", NAME_RE, true);
   if (typeof chains === "string") return { ok: false, error: chains };
-  const tokens = list(input.allow_tokens, "allow_tokens", CHAIN_QUALIFIED_RE);
+  const tokens = list(input.allow_tokens, "allow_tokens", CHAIN_QUALIFIED_RE, true);
   if (typeof tokens === "string") return { ok: false, error: tokens };
-  const contracts = list(input.allow_contracts, "allow_contracts", CHAIN_QUALIFIED_RE);
+  const contracts = list(input.allow_contracts, "allow_contracts", CHAIN_QUALIFIED_RE, true);
   if (typeof contracts === "string") return { ok: false, error: contracts };
-  const recipients = list(input.allow_recipients, "allow_recipients", CHAIN_QUALIFIED_RE);
+  const recipients = list(input.allow_recipients, "allow_recipients", CHAIN_QUALIFIED_RE, true);
   if (typeof recipients === "string") return { ok: false, error: recipients };
-  const venues = list(input.allow_venues, "allow_venues", NAME_RE);
+  const venues = list(input.allow_venues, "allow_venues", NAME_RE, false);
   if (typeof venues === "string") return { ok: false, error: venues };
 
   const perTrade = usd(input.max_usd_per_trade, "max_usd_per_trade");
@@ -258,15 +327,8 @@ export function parsePolicyFile(input: unknown): PolicyParse {
   const perDay = usd(input.max_usd_per_day, "max_usd_per_day");
   if (typeof perDay === "string") return { ok: false, error: perDay };
 
-  const maxPer: Record<string, string> = {};
-  if (input.max_per_trade !== undefined) {
-    if (!isObj(input.max_per_trade)) return { ok: false, error: "max_per_trade must be an object of token → base units" };
-    for (const [k, v] of Object.entries(input.max_per_trade)) {
-      if (!CHAIN_QUALIFIED_RE.test(k)) return { ok: false, error: `max_per_trade key ${JSON.stringify(k)} must be "<chain>:<token>"` };
-      if (typeof v !== "string" || !BASE_UNITS_RE.test(v)) return { ok: false, error: `max_per_trade[${JSON.stringify(k)}] must be base units as a decimal string` };
-      maxPer[k] = v;
-    }
-  }
+  const maxPer = tokenCaps(input.max_per_trade);
+  if (typeof maxPer === "string") return { ok: false, error: maxPer };
 
   let slip: number | null = null;
   if (input.max_slippage_bps !== undefined && input.max_slippage_bps !== null) {
