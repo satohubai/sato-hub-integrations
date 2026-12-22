@@ -55,6 +55,9 @@ if you use its subpath.
   - Chain id 31337 names no chain, so a local fork can keep the name of the chain it forked.
   - A typed-data signature that names no chain id is not tied to any chain, so the chain rule cannot
     see which chain it will be used on. This includes data that carries the chain only in `domain.salt`.
+- **An `evaluate` of your own has to say yes.** An answer without `ok: true` and with an empty `refusals`
+  list is a refusal, listed under `unknown_verdict` whatever the policy's `unknown_verdict` setting is. An
+  answer whose `refusals` is not an array, such as a promise, makes the call throw before anything is signed.
 - **What the mainnet refusal at `execute` reads.** Unless the policy's `network` is `mainnet`,
   `execute` refuses a payload for a mainnet (`network_mainnet_not_enabled`), signs nothing and leaves
   the intent unused. It reads the payload: the chain name and chain id of a transaction, and for typed

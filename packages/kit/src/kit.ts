@@ -365,12 +365,20 @@ export function createKit(opts: KitOptions): Kit {
     const mustSimulate = unsigned.kind === "evm_tx" || unsigned.kind === "solana_tx";
     // A copy: the evaluator can be the caller's own, and the rules below read the facts and the simulation again.
     const verdict = evaluate(policy, structuredClone({ ...facts, usd_spent_today, simulation, ttl_s }));
+    // Not a list of refusals (a promise, a Set): no verdict to act on, and a copy of it could come out empty.
+    if (!Array.isArray(verdict.refusals)) throw new TypeError("the policy check (`evaluate`) did not return { ok, refusals } with an array of refusals, and it cannot be async. Without that, nothing is allowed");
+    // Read from the evaluator's own list, before the filter below: a refusal by those rules alone does have a reason.
+    const noReason = verdict.ok !== true && verdict.refusals.length === 0;
     // simulation_required applies to EVM transactions; an x402 payment is a signed
     // authorization with no transaction to simulate, so those rules do not apply.
     // typed_data likewise has no on-chain effect until the Safe's owners execute.
     const refusals = mustSimulate
       ? [...verdict.refusals]
       : verdict.refusals.filter((x) => !EVM_ONLY_RULES.has(x.rule));
+    if (noReason) {
+      refusals.push(refusal("unknown_verdict", "allowed", "refused without a reason",
+        "The policy check refused this and gave no reason. The policy's unknown_verdict setting does not change that."));
+    }
     // require_simulation is constant: an EVM or Solana tx never leaves prepare
     // unsimulated, whatever the evaluator returned.
     if (mustSimulate) {

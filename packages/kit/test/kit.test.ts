@@ -112,6 +112,65 @@ test("kit adds simulation_required even if the evaluator forgets it", async () =
   assert.deepEqual(p.policy.refusals.map((r) => r.rule), ["simulation_required"]);
 });
 
+/** A kit whose evaluator says what `answer` holds at that moment. */
+function answering(first: unknown, over: { policy?: typeof policy } = {}) {
+  const now = { answer: first };
+  const sent: UnsignedEvmTx[] = [];
+  const receipts = memoryReceiptLog();
+  const kit = createKit({ policy, rpc, secret: SECRET, clock: () => T0, actions: [sendAction], signer: fakeSigner(sent), receipts,
+    evaluate: () => now.answer as never, simulate: async () => okSim, ...over });
+  return { kit, now, sent, receipts };
+}
+const YES = { ok: true, refusals: [] };
+const NO_REASON = { rule: "unknown_verdict", limit: "allowed", observed: "refused without a reason", message: "The policy check refused this and gave no reason. The policy's unknown_verdict setting does not change that." };
+
+for (const answer of [{ ok: false, refusals: [] }, { refusals: [] }, { ok: "true", refusals: [] }]) {
+  test(`an evaluator that answers ${JSON.stringify(answer)} refuses at prepare`, async () => {
+    const a = answering(answer, { policy: { ...policy, unknown_verdict: "allow" } });
+    const p = await a.kit.prepare("test.send", { amount: "5" });
+    assert.deepEqual(p.policy, { ok: false, refusals: [NO_REASON] });
+    a.now.answer = YES; // what prepare refused stays refused
+    await assert.rejects(a.kit.execute({ intent_id: p.intent_id }), /unknown_verdict \(limit allowed, observed refused without a reason\)/);
+    assert.deepEqual([a.sent.length, (await a.receipts.read()).map((r) => r.status)], [0, ["refused"]]);
+  });
+
+  test(`an evaluator that answers ${JSON.stringify(answer)} from now on refuses at execute`, async () => {
+    const b = answering(YES);
+    const q = await b.kit.prepare("test.send", { amount: "5" });
+    assert.equal(q.policy.ok, true);
+    b.now.answer = answer;
+    await assert.rejects(b.kit.execute({ intent_id: q.intent_id }), (e: Error & { refusals?: unknown }) => {
+      assert.equal(e.message, `intent ${q.intent_id} was refused by the current policy at execute: unknown_verdict (limit allowed, observed refused without a reason)`);
+      assert.deepEqual(e.refusals, [NO_REASON]);
+      return true;
+    });
+    assert.equal(b.sent.length, 0);
+    b.now.answer = YES; // the refusal did not use the intent
+    assert.equal((await b.kit.execute({ intent_id: q.intent_id })).status, "executed");
+  });
+}
+
+const NO_VERDICT: Array<[string, () => unknown]> = [
+  ["nothing", () => undefined],
+  ["null", () => null],
+  ["a promise of a yes", () => Promise.resolve(YES)],
+  ["a yes without a list", () => ({ ok: true })],
+  ["a yes with an empty Set", () => ({ ok: true, refusals: new Set() })],
+  ["a yes with an empty text", () => ({ ok: true, refusals: "" })],
+];
+for (const [what, answer] of NO_VERDICT) {
+  test(`an evaluator that answers ${what} allows nothing: prepare and execute throw`, async () => {
+    const { kit, now, sent, receipts } = answering(YES);
+    const p = await kit.prepare("test.send", { amount: "5" });
+    now.answer = answer();
+    await assert.rejects(kit.prepare("test.send", { amount: "5" }), TypeError);
+    await assert.rejects(kit.execute({ intent_id: p.intent_id }), TypeError);
+    assert.deepEqual([sent.length, (await receipts.read()).map((r) => r.status)], [0, ["prepared"]]);
+    now.answer = YES;
+    assert.equal((await kit.execute({ intent_id: p.intent_id })).status, "executed");
+  });
+}
+
 test("no signer -> execute rejected; unknown ids name themselves", async () => {
   const kit = createKit({ policy, rpc, actions: [sendAction, readAction], evaluate: () => ({ ok: true, refusals: [] }), simulate: async () => okSim });
   const p = await kit.prepare("test.send", { amount: "5" });

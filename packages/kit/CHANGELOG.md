@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **A policy check of your own that says no without a reason is now a refusal (fix).** This concerns only a kit
+  with its own `evaluate` (`createKit({ evaluate })`). When it returned `ok: false` with an empty `refusals`
+  list, the kit read only the list and went on as if it had said yes, at `prepare` and at `execute`. **0.1.1
+  does this too:** there, put a refusal in the list whenever you return `ok: false`. Now any answer without
+  `ok: true` and with an empty list is refused at `prepare`, at `execute` and when a payment is asked for again,
+  under the rule `unknown_verdict`. An answer whose `refusals` is not an array throws, and nothing is signed.
+  The kit's own check always gives its reasons, so nothing changes for it.
 - **Ask what happened to an intent (additive).** `kit.outcome(intent_id)` and `sato-kit outcome --intent <id>` link
   what is stored about it: what was asked, the venue, the policy's decision at `prepare` and at `execute` (rule
   names only), the simulation, the attempts and the ids to look up. `signed`, `sent`, `confirmed` and

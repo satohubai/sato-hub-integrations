@@ -214,7 +214,11 @@ export type PreflightFacts = {
 
 export type PreflightResult = { ok: boolean; refusals: Refusal[] };
 
-/** Pure: same policy + facts -> same result. Implemented in src/policy/preflight.ts. */
+/**
+ * Pure: same policy + facts -> same result. Implemented in src/policy/preflight.ts.
+ * Not async. An answer without `ok: true` and with no refusals is a refusal: the
+ * kit lists it under `unknown_verdict`.
+ */
 export type EvaluatePreflight = (policy: SatoPolicy, facts: PreflightFacts) => PreflightResult;
 
 /**

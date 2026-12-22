@@ -23,6 +23,7 @@ import { fileIntentStore, loadOrCreateIntentSecret, memoryIntentStore } from "..
 import type { KitOptions } from "../src/kit.js";
 import { createKitMcpServer, ERROR_META_KEY } from "../src/mcp/server.js";
 import { outsideCatalog } from "../src/outside/index.js";
+import { evaluatePreflight } from "../src/policy/index.js";
 import { fileReceiptLog } from "../src/receipts/index.js";
 import { humanApprove } from "../src/signers/index.js";
 import type { StopState } from "../src/stop.js";
@@ -882,6 +883,49 @@ for (const [what, over, why, next] of REFUSED_NOW) {
     assert.deepEqual(facts(await kit.payment(id)), SETTLED);
   });
 }
+
+test("x402: a policy check that says no without a reason stops a payment at prepare", async (t) => {
+  const w = await world(t);
+  const refusing = kitOn(w, { evaluate: () => ({ ok: false, refusals: [] }) });
+  const { intent_id, policy } = await prep(refusing, w);
+  assert.deepEqual([policy.ok, policy.refusals.map((r) => r.rule)], [false, ["unknown_verdict"]]);
+  await assert.rejects(kitOn(w).execute({ intent_id }), /unknown_verdict/);
+  assert.deepEqual([w.asked.length, records(w).length, w.seller.paid.length], [0, 0, 0]);
+});
+
+test("x402: a policy check that says no without a reason stops a payment at execute", async (t) => {
+  const w = await world(t);
+  const { intent_id } = await prep(kitOn(w), w);
+  const e = await thrown(kitOn(w, { evaluate: () => ({ ok: false, refusals: [] }) }).execute({ intent_id }));
+  assert.equal(e.message, `intent ${intent_id} was refused by the current policy at execute: unknown_verdict (limit allowed, observed refused without a reason)`);
+  assert.deepEqual([w.asked.length, records(w).length, w.seller.paid.length], [0, 0, 0]);
+});
+
+test("x402: a policy check that says no without a reason, or gives no verdict, stops asking again", async (t) => {
+  const w = await world(t);
+  const id = await settledOnly(w, kitOn(w));
+  for (const ask_again of [true, "if_settled"] as const) {
+    const e = await thrown(kitOn(w, { evaluate: () => ({ ok: false, refusals: [] }) }).payment(id, { ask_again }));
+    assert.equal(e.message, notAsked(id, "the current policy refuses it: unknown_verdict (limit allowed, observed refused without a reason)", POLICY_NEXT));
+  }
+  await assert.rejects(kitOn(w, { evaluate: (async () => ({ ok: true, refusals: [] })) as never }).payment(id, { ask_again: true }), TypeError);
+  assert.deepEqual([w.asked.length, w.seller.paid.length], [1, 1]);
+});
+
+test("x402: a refusal only by a rule for EVM transactions does not stop a payment", async (t) => {
+  const w = await world(t);
+  const told: string[][] = [];
+  const kit = kitOn(w, { evaluate: (policy, facts) => {
+    const verdict = evaluatePreflight(policy, facts);
+    told.push([String(verdict.ok), ...verdict.refusals.map((r) => r.rule)]);
+    return verdict;
+  } });
+  const { intent_id, policy } = await prep(kit, w);
+  assert.deepEqual(policy, { ok: true, refusals: [] });
+  assert.equal((await kit.execute({ intent_id })).status, "executed");
+  assert.deepEqual(told, [["false", "simulation_required"], ["false", "simulation_required"]], "what the kit's own check answered");
+  assert.equal(w.seller.paid.length, 1);
+});
 
 test("x402: ask_again takes true, false or if_settled", async (t) => {
   const w = await world(t);
