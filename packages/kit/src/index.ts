@@ -17,7 +17,7 @@ export { loadOrCreateIntentSecret, verifyIntentId } from "./intent/index.js";
 
 // M1: the one tool surface, the shared config loader, and the doors built on them.
 export * from "./surface/index.js";
-export { loadKitFromEnv, rpcEnvName, KitConfigError, DEFAULT_FORK_RPC_URL, SATO_DIR, POLICY_FILE } from "./config/index.js";
+export { loadKitFromEnv, modeFromEnv, rpcEnvName, KitConfigError, DEFAULT_FORK_RPC_URL, SATO_DIR, POLICY_FILE } from "./config/index.js";
 export type { LoadKitOptions, LoadedKit } from "./config/index.js";
 
 // Phase 2 wave 2: typed_data (Safe Transaction Service) and solana_tx payloads.

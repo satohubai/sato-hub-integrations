@@ -47,7 +47,11 @@ Or use the plugin manifest in `.codex-plugin/plugin.json` (skills from `skill/`,
 { "command": "npx", "args": ["-y", "@satohub/kit@0.1", "mcp"] }
 ```
 
-For the full tool set add `--toolsets all` to `args`.
+Started like this, with no signer configured, the server is in research mode: read, quote, preview,
+search, describe and status tools, and none that prepares, signs or sends a transaction. It creates no
+`.sato/` folder. Add `--mode trade` to `args` for the prepare tools and `execute`; `execute` also needs
+a signer. The mode is fixed when the server starts. Add `--toolsets all` for every other tool the mode
+allows.
 
 ## Formats followed (checked 2026-09-26)
 

@@ -59,6 +59,48 @@ export const DEFAULT_TOOL_NAMES = [
   "actions_describe",
 ] as const;
 
+/**
+ * What a server may offer at all. "research" has no tool that prepares, signs
+ * or sends a transaction; "trade" has every tool. The mode bounds the tool set:
+ * toolsets and an explicit `tools` list choose within it, never beyond it.
+ * Whoever starts the server sets it once; nothing a caller sends changes it.
+ */
+export const KIT_MODES = ["research", "trade"] as const;
+export type KitMode = (typeof KIT_MODES)[number];
+
+/** The default profile of the research mode, in this exact order. The trade mode's is DEFAULT_TOOL_NAMES. */
+export const RESEARCH_TOOL_NAMES = [
+  "chain_read",
+  "swap_quote",
+  "swap_preview",
+  "status",
+  "actions_search",
+  "actions_describe",
+] as const;
+
+/** Effects that change nothing. kit.read takes no action with any other. */
+export const PASSIVE_EFFECTS: readonly OdaEffect[] = ["read", "quote", "simulate"];
+
+/** A mode as given, or an error: a misspelt "research" must never mean "trade". */
+export function parseKitMode(mode: unknown): KitMode {
+  if (!(KIT_MODES as readonly unknown[]).includes(mode)) throw new Error(`mode must be ${KIT_MODES.join(" or ")}`);
+  return mode as KitMode;
+}
+
+/** The actions a mode may offer. Research goes by what an action declares as well as by its kind. */
+export function actionsInMode(actions: readonly AnyAction[], mode: KitMode): readonly AnyAction[] {
+  if (parseKitMode(mode) === "trade") return actions;
+  return actions.filter((a) => {
+    const { effects } = a.descriptor;
+    return !isPrepare(a) && effects.length > 0 && effects.every((e) => PASSIVE_EFFECTS.includes(e));
+  });
+}
+
+/** What a research server says about any name it does not offer. Facts only: what it offers, and who sets the mode. */
+export function notOfferedInResearch(name: string): string {
+  return `this server does not offer "${name}". It was started in research mode: it offers read, quote, preview, search, describe and status tools, and none that prepares, signs or sends a transaction. The mode is set when the server starts, by whoever starts it.`;
+}
+
 /** Tools that are not ODA actions; defined here, not by a descriptor. */
 export const META_TOOL_NAMES = ["execute", "status", "actions_search", "actions_describe"] as const;
 export type MetaToolName = (typeof META_TOOL_NAMES)[number];
@@ -263,20 +305,57 @@ function fromAction(a: AnyAction): ToolDef {
   };
 }
 
-function fromMeta(name: MetaToolName): ToolDef {
+/** What the meta tools say in research mode, where the trade wording would name tools the server does not have. */
+const RESEARCH_META: Partial<Record<MetaToolName, string>> = {
+  status:
+    "Reports how this server is set up: its version, its mode, the network (fork, testnet or mainnet), a summary of the policy file, and for each tool it offers the date it last passed the nightly Sato Status checks when that record can be reached. Use it to see what this server can and cannot do. It reads local configuration and one public status file; it changes nothing.",
+  actions_search:
+    "Finds the actions this server offers whose id or title contains the query text, and returns each one's id, tool name, title and effects. Use it to discover which tool fits a task before calling it. An empty query lists every action this server offers. It changes nothing.",
+  actions_describe:
+    "Returns the full sato.action/v1 descriptor for one action this server offers, given its id (swap.quote) or its tool name (swap_quote): effects, what it can do with a key and with money, the chains it supports, its input and output schemas and the exact upstream versions it wraps. Use it before calling an unfamiliar tool. It changes nothing.",
+};
+
+function fromMeta(name: MetaToolName, mode: KitMode): ToolDef {
   const { effects, ...rest } = metaDefs()[name];
-  return { ...rest, oda_id: null, ...hintsFor(effects) };
+  const def: ToolDef = { ...rest, oda_id: null, ...hintsFor(effects) };
+  if (mode === "trade") return def;
+  if (name === "status") {
+    const { properties, required } = def.outputSchema as { properties: Record<string, unknown>; required: string[] };
+    def.outputSchema = { ...def.outputSchema, properties: { ...properties, mode: { type: "string", enum: [mode] } }, required: [...required, "mode"] } as JsonSchemaObject;
+  }
+  return { ...def, description: RESEARCH_META[name] ?? def.description };
+}
+
+/** Exactly the named tools, in the order given, or an error that names the one this mode or registry does not have. */
+function pick(defs: readonly ToolDef[], names: readonly string[], mode: KitMode): ToolDef[] {
+  const out: ToolDef[] = [];
+  for (const name of names) {
+    const d = resolveTool(defs, name);
+    if (!d) {
+      const has = `can offer: ${defs.map((x) => x.name).join(", ")}`;
+      throw new Error(mode === "research"
+        ? `tools: "${name}" cannot be offered in research mode, which has no tool that prepares, signs or sends a transaction. This mode ${has}`
+        : `tools: unknown tool "${name}". This server ${has}`);
+    }
+    if (out.includes(d)) throw new Error(`tools: "${name}" is listed twice`);
+    out.push(d);
+  }
+  return out;
 }
 
 /**
- * Every tool, in a fixed order. "default" is exactly DEFAULT_TOOL_NAMES
- * (a default name with no registered action is left out rather than
- * invented); "all" appends every other registered action in registry order.
+ * Every tool the mode offers, in a fixed order. Mode "trade" (the default) with
+ * toolsets "default" is exactly DEFAULT_TOOL_NAMES, and mode "research" exactly
+ * RESEARCH_TOOL_NAMES (a name with no registered action is left out rather than
+ * invented); "all" appends every other registered action the mode allows, in
+ * registry order. `tools` (tool names or action ids) replaces toolsets: exactly
+ * those, and an error for one the mode does not allow.
  */
-export function toolDefinitions(opts: { actions: readonly AnyAction[]; toolsets?: Toolsets }): ToolDef[] {
-  const toolsets = opts.toolsets ?? "default";
+export function toolDefinitions(opts: { actions: readonly AnyAction[]; toolsets?: Toolsets; mode?: KitMode; tools?: readonly string[] }): ToolDef[] {
+  const mode = parseKitMode(opts.mode ?? "trade");
+  const toolsets = opts.tools ? "all" : opts.toolsets ?? "default";
   const byName = new Map<string, AnyAction>();
-  for (const a of opts.actions) {
+  for (const a of actionsInMode(opts.actions, mode)) {
     if (byName.has(a.descriptor.name)) throw new Error(`duplicate tool name "${a.descriptor.name}"`);
     if ((META_TOOL_NAMES as readonly string[]).includes(a.descriptor.name)) {
       throw new Error(`action "${a.descriptor.id}" collides with the meta tool "${a.descriptor.name}"`);
@@ -284,17 +363,18 @@ export function toolDefinitions(opts: { actions: readonly AnyAction[]; toolsets?
     byName.set(a.descriptor.name, a);
   }
   const out: ToolDef[] = [];
-  for (const name of DEFAULT_TOOL_NAMES) {
-    if ((META_TOOL_NAMES as readonly string[]).includes(name)) out.push(fromMeta(name as MetaToolName));
+  const profile: readonly string[] = mode === "research" ? RESEARCH_TOOL_NAMES : DEFAULT_TOOL_NAMES;
+  for (const name of profile) {
+    if ((META_TOOL_NAMES as readonly string[]).includes(name)) out.push(fromMeta(name as MetaToolName, mode));
     else {
       const a = byName.get(name);
       if (a) out.push(fromAction(a));
     }
   }
   if (toolsets === "all") {
-    for (const [name, a] of byName) if (!(DEFAULT_TOOL_NAMES as readonly string[]).includes(name)) out.push(fromAction(a));
+    for (const [name, a] of byName) if (!profile.includes(name)) out.push(fromAction(a));
   }
-  return out;
+  return opts.tools ? pick(out, opts.tools, mode) : out;
 }
 
 /**

@@ -78,4 +78,6 @@ Any venue is accepted. `sato` is the labelled default and its fee sentence is re
 
 ## As an MCP server
 
-`npx -y @satohub/kit@0.1 mcp` starts a local stdio MCP server with the same tools.
+`npx -y @satohub/kit@0.1 mcp` starts a local stdio MCP server. With no signer
+configured it offers reads, quotes and discovery only. `--mode trade` adds the prepare tools and
+`execute`; whoever starts the server chooses.

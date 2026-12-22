@@ -24,6 +24,11 @@
 //                SATO_FORK_PRIVATE_KEY when set (an anvil dev key) or a throwaway
 //                in-memory key otherwise. Any other SATO_SIGNER value is an error.
 //                Real signers (OWS, CDP, …) are wired in code, not by env.
+//
+// mode "research" (see KIT_MODES) reads policy.json and the RPC settings and
+// nothing else in this list: no signer setting, no key, no .sato/. Its kit has
+// no prepare action registered and keeps nothing on the disk. Only the MCP
+// server uses it; the CLI's own commands load "trade", the default.
 import { readFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { createPublicClient, http, type PublicClient } from "viem";
@@ -35,6 +40,8 @@ import { createKit } from "../kit.js";
 import { fileIntentStore, loadOrCreateIntentSecret } from "../intent/store.js";
 import { fileReceiptLog } from "../receipts/log.js";
 import { viemLocalSigner } from "../signers/viem-local.js";
+import { KIT_MODES, actionsInMode } from "../surface/index.js";
+import type { KitMode } from "../surface/index.js";
 
 export const DEFAULT_FORK_RPC_URL = "http://127.0.0.1:8545";
 export const SATO_DIR = ".sato";
@@ -46,6 +53,8 @@ export type LoadKitOptions = {
   /** One URL for every chain, or chain → URL. Wins over env. */
   rpc?: string | Partial<Record<OdaChain, string>>;
   network?: PolicyNetwork;
+  /** Default "trade". "research" loads no signer, key or .sato/, and registers no prepare action. */
+  mode?: KitMode;
   /** Defaults to process.env. Injected in tests. */
   env?: Record<string, string | undefined>;
   fetch?: KitFetch;
@@ -61,8 +70,10 @@ export type LoadedKit = {
   kit: Kit;
   policy: SatoPolicy;
   network: PolicyNetwork;
+  mode: KitMode;
   /** Absolute path of the policy file, or null when the default policy is in force. */
   policyPath: string | null;
+  /** Where .sato/ is, or would be: mode "research" neither reads nor creates it. */
   satoDir: string;
   signer: Signer | null;
   actions: readonly AnyAction[];
@@ -81,6 +92,11 @@ const RANK: Record<PolicyNetwork, number> = { fork: 0, testnet: 1, mainnet: 2 };
 
 export function rpcEnvName(chain: OdaChain): string {
   return `SATO_RPC_URL_${chain.toUpperCase().replace(/-/g, "_")}`;
+}
+
+/** The mode of an MCP server that was started without one: "trade" when a signer is configured (SATO_SIGNER), else "research". */
+export function modeFromEnv(env: Record<string, string | undefined> = process.env): KitMode {
+  return env.SATO_SIGNER ? "trade" : "research";
 }
 
 async function readPolicy(path: string, explicit: boolean): Promise<{ policy: SatoPolicy; path: string | null }> {
@@ -108,6 +124,8 @@ async function readPolicy(path: string, explicit: boolean): Promise<{ policy: Sa
 
 export async function loadKitFromEnv(opts: LoadKitOptions): Promise<LoadedKit> {
   const env = opts.env ?? process.env;
+  const mode = opts.mode ?? "trade";
+  if (!KIT_MODES.includes(mode)) throw new KitConfigError(`mode must be ${KIT_MODES.join(" or ")}`);
   const cwd = resolve(opts.cwd);
   const explicit = opts.policyPath !== undefined;
   const policyFile = explicit ? (isAbsolute(opts.policyPath!) ? opts.policyPath! : join(cwd, opts.policyPath!)) : join(cwd, POLICY_FILE);
@@ -143,6 +161,15 @@ export async function loadKitFromEnv(opts: LoadKitOptions): Promise<LoadedKit> {
     return c;
   };
 
+  const satoDir = join(cwd, SATO_DIR);
+  const actions = actionsInMode(opts.actions ?? coreActions(), mode);
+  const parts = { policy, rpc, actions, fetch: opts.fetch, clock: opts.clock, fixtures: opts.fixtures };
+  if (mode === "research") {
+    // Before any signer setting is read. With no prepare action there is never an
+    // intent, so the in-memory stores createKit falls back to stay empty.
+    return { kit: createKit(parts), policy, network, mode, policyPath, satoDir, signer: null, actions, rpcUrl };
+  }
+
   let signer: Signer | null = null;
   const signerEnv = env.SATO_SIGNER;
   if (signerEnv !== undefined && signerEnv !== "") {
@@ -154,20 +181,13 @@ export async function loadKitFromEnv(opts: LoadKitOptions): Promise<LoadedKit> {
       : viemLocalSigner({ generate: true, rpc, fork: true });
   }
 
-  const satoDir = join(cwd, SATO_DIR);
   const secret = await loadOrCreateIntentSecret(satoDir);
-  const actions = opts.actions ?? coreActions();
   const kit = createKit({
-    policy,
+    ...parts,
     secret,
-    rpc,
-    actions,
     signer: signer ?? undefined,
     intents: fileIntentStore(join(satoDir, "intents")),
     receipts: fileReceiptLog(join(satoDir, "receipts.jsonl")),
-    fetch: opts.fetch,
-    clock: opts.clock,
-    fixtures: opts.fixtures,
   });
-  return { kit, policy, network, policyPath, satoDir, signer, actions, rpcUrl };
+  return { kit, policy, network, mode, policyPath, satoDir, signer, actions, rpcUrl };
 }

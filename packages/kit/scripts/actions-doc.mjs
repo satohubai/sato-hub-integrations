@@ -33,7 +33,7 @@ export function renderActionsDoc({ actions, defaultDefs, allDefs }) {
   for (const def of allDefs.filter((x) => x.oda_id === null)) {
     lines.push(`| \`${def.name}\` | ${def.kind} | ${def._meta["sato/effects"].map((e) => `\`${e}\``).join(", ")} | ${inDefault.has(def.name) ? "default, all" : "all"} |`);
   }
-  lines.push("", `Default MCP profile, in order: ${defaultDefs.map((d) => `\`${d.name}\``).join(", ")}.`, "", END);
+  lines.push("", `Default profile of the MCP server's trade mode, in order: ${defaultDefs.map((d) => `\`${d.name}\``).join(", ")}.`, "", END);
   return lines.join("\n");
 }
 

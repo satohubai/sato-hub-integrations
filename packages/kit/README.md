@@ -70,7 +70,8 @@ if you use its subpath.
 Generated from the registered descriptors by `node scripts/gen-actions-doc.mjs` (after
 `npm run build`); `test/readme-actions.test.ts` fails when this table drifts from the registry.
 "custody" is the descriptor's own answer to three `sato.custody/v1` questions. `toolset` says
-whether the tool is in the default MCP profile or only under `--toolsets all`.
+whether the tool is in the default profile of the MCP server's trade mode, or only under
+`--toolsets all`. Research mode has its own list: see "MCP server" below.
 
 <!-- BEGIN GENERATED: actions (scripts/gen-actions-doc.mjs) -->
 
@@ -106,7 +107,7 @@ whether the tool is in the default MCP profile or only under `--toolsets all`.
 | `actions_search` | meta | `read` | default, all |
 | `actions_describe` | meta | `read` | default, all |
 
-Default MCP profile, in order: `chain_read`, `swap_quote`, `swap_prepare`, `x402_prepare`, `execute`, `status`, `actions_search`, `actions_describe`.
+Default profile of the MCP server's trade mode, in order: `chain_read`, `swap_quote`, `swap_prepare`, `x402_prepare`, `execute`, `status`, `actions_search`, `actions_describe`.
 
 <!-- END GENERATED: actions -->
 
@@ -162,7 +163,8 @@ the reason, so a rule the provider cannot express is never silently dropped.
 sato-kit read <action> --input '<json>'      run a read-only action
 sato-kit prepare <action> --input '<json>'   build an intent; nothing is signed
 sato-kit execute --intent <intent_id>        hand one prepared intent to the signer
-sato-kit mcp [--toolsets default|all]        local MCP server over stdio
+sato-kit mcp [--mode research|trade] [--toolsets default|all]
+                                             local MCP server over stdio
 sato-kit doctor                              check config, Sato Status and template drift
 ```
 
@@ -172,9 +174,35 @@ Config comes from the working directory: `policy.json` (absent means the default
 
 ### MCP server
 
-`npx -y @satohub/kit@0.1 mcp` runs a stdio MCP server (registry name `ai.satohub/kit`). The default
-profile is the eight tools listed above; `--toolsets all` adds every other registered action.
-Tools that sign carry `anthropic/requiresUserInteraction` in `_meta`.
+`npx -y @satohub/kit@0.1 mcp` runs a stdio MCP server (registry name `ai.satohub/kit`). It runs in one
+of two modes, set when the process starts:
+
+| mode | default tools | `--toolsets all` adds |
+| --- | --- | --- |
+| `research` | `chain_read`, `swap_quote`, `swap_preview`, `status`, `actions_search`, `actions_describe` | every other read, quote or simulate action |
+| `trade` | the eight tools listed above | every other registered action |
+
+`--mode research` or `--mode trade` picks one. Without `--mode`, the server is in `trade` mode when
+`SATO_SIGNER` is set and in `research` mode when it is not.
+
+- **Research** has no tool that prepares, signs or sends a transaction. The process reads
+  `policy.json` and the RPC settings; it does not read a signer setting or a key, and it neither reads
+  nor creates `.sato/`. `swap_preview` answers `not_offered` until Sato Hub's preview endpoint is live
+  (see "Price preview without a wallet").
+- **Trade** has the prepare tools and `execute`. Preparing needs no signer; `execute` does. Tools that
+  sign carry `anthropic/requiresUserInteraction` in `_meta`.
+- **What a server lists is what it finds and runs.** In research mode a tool outside the mode is not
+  listed, not found by `actions_search`, not described by `actions_describe`, and refused by name when
+  it is called, by tool name or by action id, including `execute` with an intent id prepared
+  elsewhere. In trade mode `actions_search` and `actions_describe` also cover registered actions that
+  need `--toolsets all`.
+- **Nothing a caller sends changes the mode.** To change it, start the server again.
+- **This is a tool list, not a wall.** An agent with a shell in the same folder can still run
+  `sato-kit prepare`, `sato-kit execute`, or a second server in another mode.
+
+In code, `createKitMcpServer(kit, { mode })` takes the same names. Without `mode` it is `trade`: a kit
+does not say whether it has a signer. `tools: ["swap_quote", …]` offers exactly those tools and throws
+when the mode does not allow one.
 
 ### Sato Status
 
@@ -324,6 +352,9 @@ Also expect:
 - **`proposeIntent` refuses a mainnet payload unless the intent was prepared under a `mainnet`
   policy.** An intent prepared before this version does not record its policy network, so prepare it
   again.
+- **`sato-kit mcp` with no signer configured is in research mode.** 0.1.x listed `swap_prepare`,
+  `x402_prepare` and `execute` there too. Add `--mode trade` to the server's arguments to have them. A
+  server started with `SATO_SIGNER` set, and one you build in code, offer what they did.
 - **`execute` has new errors and codes.** See "Spending limits in the library" above and "Host
   adapters: envelope and error codes" below.
 
@@ -411,7 +442,7 @@ const kit = createKit({ ...opts, actions: [...coreActions(), ...actions] });
 - A schema that cannot be made portable is listed in `not_consumable` with the lint's reasons rather than turned into a tool. An amount-named string with no pattern is narrowed to a decimal pattern and listed in `consumed[].tightened`.
 - The USD value of a consumed action is unknown, so a `max_usd_*` cap refuses it under `unknown_price`; `max_per_trade` reads the ERC-20 amount or the native value off the captured transaction.
 - AgentKit's own `@CreateAction` decorator posts an invocation analytics event to `cca-lite.coinbase.com` on every invoke; the kit does not block or add to it.
-- Consumed actions appear under toolsets `"all"` and through `actions_search` / `actions_describe`; the default MCP profile is unchanged.
+- Consumed actions appear under toolsets `"all"` and through `actions_search` / `actions_describe`; the default profiles are unchanged. Those that prepare or sign are never in research mode.
 
 ## Consuming an existing GOAT plugin (`@satohub/kit/goat`)
 
@@ -434,8 +465,8 @@ if (p.status === "preview") console.log(p.estimated_buy_amount, p.venue, p.sato_
 else console.log(p.reason);
 ```
 
-The same thing is a read action, `swap.preview` (tool `swap_preview`), under toolset `all`. It is not
-in the default MCP profile. A wrong input throws before anything is sent; every other ending is a
+The same thing is a read action, `swap.preview` (tool `swap_preview`). The MCP server lists it in
+research mode; in trade mode, and in the host adapters, it is under toolset `all`. A wrong input throws before anything is sent; every other ending is a
 result with a `reason`.
 
 - **Input.** `sell_amount` is in base units, digits only. A token is a contract address, or one of the

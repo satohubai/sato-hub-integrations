@@ -11,3 +11,13 @@ export const SERVER_INSTRUCTIONS = [
   "Discovery: actions_search and actions_describe list the actions and their descriptors (effects, custody declaration, chains, schemas, upstream versions). status reports the kit version, network mode, policy summary and when each tool last passed the nightly Sato Status checks.",
   "Verification data (digests, receipts, simulation details) is in structured content; the text mirror is a summary.",
 ].join("\n");
+
+/** What a server in research mode says instead. It names only tools that mode can offer. */
+export const RESEARCH_INSTRUCTIONS = [
+  "Sato Kit, in research mode: it reads onchain data and asks for prices.",
+  "Offered: read, quote, preview, search, describe and status tools. No tool here prepares, signs or sends a transaction. The mode is set when the server starts, by whoever starts it; no tool changes it.",
+  "Network: fork by default, so chain reads go to a local fork unless policy.json or an RPC setting says otherwise; call status to see which network is in force.",
+  "Quotes: swap_quote returns quotes unranked; pick with the person, not for them. Each says where it came from and what fee it carries. Pass venue \"direct\" to skip Sato Hub. A quote or a preview is an estimate: it reserves nothing and starts nothing.",
+  "Discovery: actions_search and actions_describe list the actions this server offers and their descriptors (effects, custody declaration, chains, schemas, upstream versions).",
+  "Complete results are in structured content; the text mirror is a summary.",
+].join("\n");

@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { DEFAULT_TOOL_NAMES, SERVER_INSTRUCTIONS, coreActions, createKit } from "../src/index.js";
+import { DEFAULT_TOOL_NAMES, RESEARCH_TOOL_NAMES, SERVER_INSTRUCTIONS, coreActions, createKit } from "../src/index.js";
 import { createKitMcpServer, textMirror, TEXT_MIRROR_MAX_CHARS } from "../src/mcp/server.js";
 import type { AnyAction, PrepareAction } from "../src/types.js";
 import { SECRET, T0, okSim, policy, rpc, sendAction } from "./kit-fixtures.js";
@@ -125,7 +125,7 @@ test("a stdio spawn answers initialize (2025-11-25) + tools/list in under 10 s",
     send({ jsonrpc: "2.0", id: 2, method: "tools/list" });
     const list = await waitFor(2);
     const names = (list.result as { tools: Array<{ name: string }> }).tools.map((t) => t.name);
-    assert.deepEqual(names, [...DEFAULT_TOOL_NAMES]);
+    assert.deepEqual(names, [...RESEARCH_TOOL_NAMES]); // env: {} has no signer
     assert.ok(Date.now() - t0 < 10_000, `took ${Date.now() - t0} ms`);
   } finally {
     child.kill("SIGKILL");

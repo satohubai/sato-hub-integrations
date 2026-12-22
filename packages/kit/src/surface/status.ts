@@ -3,7 +3,7 @@
 // treat any failure as unreachable); this turns what it got into the output.
 import type { PolicyNetwork, SatoPolicy } from "../spec/index.js";
 import { KIT_VERSION } from "../version.js";
-import type { ToolDef } from "./tools.js";
+import type { KitMode, ToolDef } from "./tools.js";
 
 export type ToolStatusResult = "green" | "red" | "error" | "not_listed" | "unknown";
 
@@ -23,6 +23,8 @@ export type StatusOutput = {
   };
   status_source: "reachable" | "unreachable";
   tools: Array<{ name: string; result: ToolStatusResult; last_green?: string; failing_step?: string; upstream_version?: string }>;
+  /** Present on a server in research mode only. */
+  mode?: "research";
 };
 
 type ActionStatusEntry = {
@@ -54,6 +56,7 @@ export function buildStatus(input: {
   tools: readonly ToolDef[];
   signerKind: string | null;
   actionsStatus: unknown | null;
+  mode?: KitMode;
 }): StatusOutput {
   const p = input.policy;
   const policy: StatusOutput["policy"] = {
@@ -95,5 +98,6 @@ export function buildStatus(input: {
     policy,
     status_source: reachable ? "reachable" : "unreachable",
     tools,
+    ...(input.mode === "research" ? { mode: input.mode } : {}),
   };
 }

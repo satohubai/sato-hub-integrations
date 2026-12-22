@@ -38,10 +38,13 @@ Usage:
   sato-kit read <action> --input '<json>'      run a read-only action
   sato-kit prepare <action> --input '<json>'   build an intent; nothing is signed
   sato-kit execute --intent <intent_id>        hand one prepared intent to the signer
-  sato-kit mcp [--toolsets default|all]        local MCP server over stdio
+  sato-kit mcp [--mode research|trade] [--toolsets default|all]
+                                               local MCP server over stdio
   sato-kit doctor                              check config, Sato Status and template drift
 
 <action> is an action id (swap.prepare) or a tool name (swap_prepare).
+mcp --mode: research reads and quotes only; trade also has the prepare tools and
+execute. Without --mode it is trade when SATO_SIGNER is set, else research.
 Options: --json  --policy <file>  --rpc <url>  --help  --version
 Config: ./policy.json, ./.sato/, SATO_RPC_URL_<CHAIN>, SATO_SIGNER. Fork network by default.
 Exit: 0 ok, 2 refused by policy, 1 error.
@@ -56,7 +59,7 @@ const VALUE_FLAGS: Record<Command, readonly string[]> = {
   prepare: ["--input", "--policy", "--rpc"],
   // execute takes the intent id and nothing else: every parameter was bound at prepare.
   execute: ["--intent"],
-  mcp: ["--toolsets", "--policy", "--rpc"],
+  mcp: ["--mode", "--toolsets", "--policy", "--rpc"],
   doctor: ["--policy", "--rpc"],
 };
 
@@ -314,8 +317,10 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       if (p.positionals.length > 0) throw new CliError("usage", `unexpected argument "${p.positionals[0]}"`);
       const toolsets = p.flags.get("--toolsets") ?? "default";
       if (toolsets !== "default" && toolsets !== "all") throw new CliError("usage", "--toolsets must be default or all");
+      const mode = p.flags.get("--mode");
+      if (mode !== undefined && mode !== "research" && mode !== "trade") throw new CliError("usage", "--mode must be research or trade");
       const { runStdio } = await import("../mcp/index.js");
-      await runStdio({ cwd: io.cwd, env: io.env, policyPath: p.flags.get("--policy"), rpc: p.flags.get("--rpc"), toolsets });
+      await runStdio({ cwd: io.cwd, env: io.env, policyPath: p.flags.get("--policy"), rpc: p.flags.get("--rpc"), toolsets, mode });
       return EXIT_OK;
     }
     const out = command === "read" ? await cmdRead(p, io)

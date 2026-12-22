@@ -1,5 +1,10 @@
 // The kit's local MCP server. Its tools are exactly toolDefinitions({ actions,
-// toolsets }) — the ONE tool surface — with SERVER_INSTRUCTIONS.
+// toolsets, mode, tools }) — the ONE tool surface — with that mode's instructions.
+//
+// The mode (KIT_MODES) is read once, when the server is built. In research mode
+// a name the server does not list is not found by actions_search, not described
+// and not run, whatever spelling it comes in: every lookup goes through `defs`.
+// There is no tool that changes the mode, proxies another server or runs a command.
 //
 // - read tools      → kit.read
 // - prepare tools   → kit.prepare. A refused intent (policy.ok false) is a
@@ -16,20 +21,24 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
-import type { ActionDescriptor, OdaEffect, SatoPolicy } from "../spec/index.js";
+import type { ActionDescriptor, SatoPolicy } from "../spec/index.js";
 import { POLICY_SCHEMA_ID, approvalHints, parsePolicyFile } from "../spec/index.js";
 import type { AnyAction, Kit, KitFetch } from "../types.js";
 import {
   readActionsStatusDoc,
   type StatusFetch,
+  PASSIVE_EFFECTS,
+  RESEARCH_INSTRUCTIONS,
   SERVER_INSTRUCTIONS,
   buildStatus,
+  notOfferedInResearch,
+  parseKitMode,
   resolveTool,
   toolDefinitions,
 } from "../surface/index.js";
-import type { ToolDef, Toolsets } from "../surface/index.js";
+import type { KitMode, ToolDef, Toolsets } from "../surface/index.js";
 import { sendErrorDetails } from "../send-errors.js";
-import { loadKitFromEnv } from "../config/index.js";
+import { loadKitFromEnv, modeFromEnv } from "../config/index.js";
 import type { LoadKitOptions } from "../config/index.js";
 import { KIT_USER_AGENT, KIT_VERSION } from "../version.js";
 
@@ -39,7 +48,15 @@ export const TEXT_MIRROR_MAX_CHARS = 20_000;
 export const STATUS_FETCH_TIMEOUT_MS = 5_000;
 
 export type KitMcpServerOptions = {
+  /**
+   * What this server may offer at all (see KIT_MODES). Default "trade": a kit
+   * does not say whether it has a signer, so the server cannot tell for a host
+   * that builds it in code. Pass "research" for a server with no way to spend.
+   */
+  mode?: KitMode;
   toolsets?: Toolsets;
+  /** Exactly these tools (names or action ids), instead of `toolsets`. An error when the mode does not allow one. */
+  tools?: readonly string[];
   /** The actions the kit was built with. Without them the tools are derived from kit.search(""). */
   actions?: readonly AnyAction[];
   /** The policy in force (for status). Default: the default policy. */
@@ -51,14 +68,13 @@ export type KitMcpServerOptions = {
   /** Overrides ACTIONS_STATUS_URL (tests). */
   actionsStatusUrl?: string;
 };
-export type RunStdioOptions = LoadKitOptions & { toolsets?: Toolsets };
-
-const PASSIVE: readonly OdaEffect[] = ["read", "quote", "simulate"];
+/** `mode` defaults to modeFromEnv(): "trade" when a signer is configured, "research" when none is. */
+export type RunStdioOptions = LoadKitOptions & Pick<KitMcpServerOptions, "toolsets" | "tools">;
 
 /** Stand-ins for actions known only by descriptor: prepare iff any effect is not passive. */
 function actionsFromKit(kit: Kit): AnyAction[] {
   return kit.search("").map((d: ActionDescriptor) => {
-    const passive = d.effects.length > 0 && d.effects.every((e) => PASSIVE.includes(e));
+    const passive = d.effects.length > 0 && d.effects.every((e) => PASSIVE_EFFECTS.includes(e));
     return (passive
       ? { descriptor: d, run: async () => { throw new Error("stand-in"); } }
       : { descriptor: d, build: async () => { throw new Error("stand-in"); } }) as unknown as AnyAction;
@@ -127,8 +143,13 @@ function toMcpTool(d: ToolDef): Tool {
 }
 
 export function createKitMcpServer(kit: Kit, opts: KitMcpServerOptions = {}): Server {
+  const mode = parseKitMode(opts.mode ?? "trade");
   const actions = opts.actions ?? actionsFromKit(kit);
-  const defs = toolDefinitions({ actions, toolsets: opts.toolsets ?? "default" });
+  const defs = toolDefinitions({ actions, toolsets: opts.toolsets ?? "default", mode, tools: opts.tools });
+  // The trade mode's search and describe also cover registered actions that its toolset does not list,
+  // as they always did. Research, and an explicit tool list, know only what is offered.
+  const onlyOffered = mode === "research" || opts.tools !== undefined;
+  const notOffered = (name: string, otherwise: string) => fail(mode === "research" ? notOfferedInResearch(name) : otherwise);
   const byName = new Map(defs.map((d) => [d.name, d]));
   const policy = opts.policy ?? defaultPolicy();
   const fetchImpl: KitFetch = opts.fetch ?? ((...a: Parameters<typeof fetch>) => globalThis.fetch(...a));
@@ -153,14 +174,14 @@ export function createKitMcpServer(kit: Kit, opts: KitMcpServerOptions = {}): Se
 
   const server = new Server(
     { name: SERVER_NAME, version: KIT_VERSION, title: "Sato Kit" },
-    { capabilities: { tools: { listChanged: false } }, instructions: SERVER_INSTRUCTIONS },
+    { capabilities: { tools: { listChanged: false } }, instructions: mode === "research" ? RESEARCH_INSTRUCTIONS : SERVER_INSTRUCTIONS },
   );
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: defs.map(toMcpTool) }));
 
   server.setRequestHandler(CallToolRequestSchema, async (req): Promise<CallToolResult> => {
     const d = byName.get(req.params.name);
-    if (!d) return fail(`unknown tool "${req.params.name}"`);
+    if (!d) return notOffered(req.params.name, `unknown tool "${req.params.name}"`);
     const args = req.params.arguments ?? {};
     const invalid = validateInput(d, args);
     if (invalid) return fail(`invalid arguments for ${d.name}: ${invalid}`);
@@ -195,19 +216,20 @@ export function createKitMcpServer(kit: Kit, opts: KitMcpServerOptions = {}): Se
   async function meta(name: string, args: Record<string, unknown>): Promise<CallToolResult> {
     if (name === "status") {
       const doc = await fetchActionsStatus(fetchImpl, statusUrl);
-      const s = buildStatus({ policy, tools: defs, signerKind: opts.signerKind ?? null, actionsStatus: doc });
-      return ok(`status: kit ${s.kit_version}, network ${s.network}, signer ${s.signer}, Sato Status ${s.status_source}`, s as unknown as Record<string, unknown>);
+      const s = buildStatus({ policy, tools: defs, signerKind: opts.signerKind ?? null, actionsStatus: doc, mode });
+      return ok(`status: kit ${s.kit_version}, ${s.mode ? `mode ${s.mode}, ` : ""}network ${s.network}, signer ${s.signer}, Sato Status ${s.status_source}`, s as unknown as Record<string, unknown>);
     }
     if (name === "actions_search") {
       const q = typeof args.query === "string" ? args.query : "";
-      const results = kit.search(q).map((x) => ({ id: x.id, name: x.name, title: x.title, effects: [...x.effects] }));
+      const results = kit.search(q).filter((x) => !onlyOffered || defs.some((d) => d.oda_id === x.id)).map((x) => ({ id: x.id, name: x.name, title: x.title, effects: [...x.effects] }));
       return ok(`actions_search: ${results.map((r) => r.name).join(", ") || "no match"}`, { results });
     }
     if (name === "actions_describe") {
       const want = String(args.action);
       const def = resolveTool(defs, want);
-      const id = def?.oda_id ?? kit.search("").find((x) => x.id === want || x.name === want)?.id;
-      if (!id) return fail(`no action "${want}"`);
+      const id = def?.oda_id ?? (onlyOffered ? undefined : kit.search("").find((x) => x.id === want || x.name === want)?.id);
+      // A meta tool (status) is offered, but is not an action and has no descriptor.
+      if (!id) return def ? fail(`no action "${want}"`) : notOffered(want, `no action "${want}"`);
       const descriptor = kit.describe(id);
       return ok(`actions_describe: ${descriptor.id} — ${descriptor.title}`, { descriptor, approval_hints: approvalHints(descriptor.effects) });
     }
@@ -217,11 +239,17 @@ export function createKitMcpServer(kit: Kit, opts: KitMcpServerOptions = {}): Se
   return server;
 }
 
-/** Builds the kit from cwd/env and serves it over stdio. The only signer path. */
+/**
+ * Builds the kit from cwd/env and serves it over stdio. The only signer path.
+ * Without `mode`, a process with no signer configured serves the research set
+ * and loads no signer, key, intent secret or .sato/ folder.
+ */
 export async function runStdio(opts: RunStdioOptions): Promise<void> {
-  const loaded = await loadKitFromEnv(opts);
+  const loaded = await loadKitFromEnv({ ...opts, mode: opts.mode ?? modeFromEnv(opts.env) });
   const server = createKitMcpServer(loaded.kit, {
+    mode: loaded.mode,
     toolsets: opts.toolsets,
+    tools: opts.tools,
     actions: loaded.actions,
     policy: loaded.policy,
     signerKind: loaded.signer?.kind ?? null,

@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **The MCP server has modes, and with no signer it offers research only (changes a default).**
+  `sato-kit mcp` takes `--mode research` or `--mode trade`. Research offers reads, quotes, preview,
+  search, describe and status; it has no tool that prepares, signs or sends a transaction, reads no
+  signer setting or key, and neither reads nor creates `.sato/`. Trade offers what the server offered
+  before. Without `--mode`, a server started with `SATO_SIGNER` set is in trade mode and offers exactly
+  what it did; one started without it is now in research mode and no longer lists `swap_prepare`,
+  `x402_prepare` or `execute`. Add `--mode trade` to its arguments to have them. In research mode a
+  tool that is not offered is not found by `actions_search` or `actions_describe`, and calling it by
+  tool name or action id is refused. `status` reports `mode: "research"` there.
+  - In code: `createKitMcpServer(kit, { mode, tools })`, `runStdio({ mode, tools })`,
+    `toolDefinitions({ actions, mode, tools })`, `loadKitFromEnv({ mode })`. Each defaults to trade
+    except `runStdio`, which follows the rule above. An explicit `tools` list that names a tool the
+    mode does not allow is an error. The host adapters and the other CLI commands are unchanged.
+
 - **A testnet policy refuses mainnet chains at prepare (stricter).** `network_mainnet_not_enabled`
   never fired for swap, bridge, ERC-8004 registration, approval revokes, x402, AgentKit, GOAT and
   Safe intents, because the network it checked was copied from the policy. It is now the network of
@@ -189,7 +203,7 @@
   `NOTICE`; the package ships `LICENSE-ODA` and a `NOTICE` saying `dist/spec` is Apache-2.0 while the
   rest of the kit stays MIT. No code changed.
 - **Price preview without a wallet.** `swapPreview()` and the read action `swap.preview` (tool
-  `swap_preview`, toolset `all`) ask Sato Hub what a swap on Base would give. No wallet, signer, policy
+  `swap_preview`; toolset `all`, or the MCP server's research mode) ask Sato Hub what a swap on Base would give. No wallet, signer, policy
   or key is needed, and the result holds no transaction. The kit checks Sato Hub's signature and that
   the answer matches the request before it shows a price. The Sato Hub endpoint is not live yet; until
   it is, the reason is `not_offered`. Sato Hub writes no quote receipt or referral for a preview, but
