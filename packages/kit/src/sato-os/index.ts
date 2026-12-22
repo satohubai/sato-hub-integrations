@@ -15,7 +15,9 @@
 
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { payloadNetwork } from "../policy/payload-network.js";
 import type { PreparedIntent } from "../spec/index.js";
+import type { KitPreparedIntent } from "../types.js";
 import { KIT_USER_AGENT } from "../version.js";
 
 export const SATO_OS_CONFIG_FILE = "sato-os.json";
@@ -237,13 +239,24 @@ export function proposalArguments(prepared: PreparedIntent, opts: { agentId?: st
 
 /**
  * Files a prepared intent as a Sato OS proposal. A refused intent
- * (policy.ok false) or an expired one is never sent. Nothing is signed here:
- * approval and signing happen inside Sato OS.
+ * (policy.ok false) or an expired one is never sent, and neither is a payload
+ * for a mainnet unless the intent records that it was prepared under a
+ * `mainnet` policy: a `fork` intent carries a real mainnet chain name, which
+ * Sato OS would act on. An intent that records no network counts as not
+ * mainnet. This reads the object it is given and cannot check its HMAC.
+ * Nothing is signed here: approval and signing happen inside Sato OS.
  */
-export async function proposeIntent(prepared: PreparedIntent, opts: ProposeOptions): Promise<ProposeResult> {
+export async function proposeIntent(prepared: KitPreparedIntent, opts: ProposeOptions): Promise<ProposeResult> {
   if (!prepared.policy.ok) {
     const rules = prepared.policy.refusals.map((r) => r.rule).join(", ") || "unnamed";
     throw new SatoOsError("refused_intent", `The kit policy refused this intent (${rules}); refused intents are never proposed.`);
+  }
+  if (prepared.policy_network !== "mainnet" && payloadNetwork(prepared.unsigned) === "mainnet") {
+    throw new SatoOsError(
+      "refused_intent",
+      `Not proposed (network_mainnet_not_enabled): the payload is for a mainnet, and the intent ${prepared.policy_network ? `was prepared under a "${prepared.policy_network}" policy` : "does not record the policy network it was prepared under"}. ` +
+        'Set "network": "mainnet" in the policy and prepare it again.',
+    );
   }
   const now = (opts.clock ?? Date.now)();
   if (Date.parse(prepared.expires_at) <= now) throw new SatoOsError("expired_intent", `Intent ${prepared.intent_id} expired at ${prepared.expires_at}.`);

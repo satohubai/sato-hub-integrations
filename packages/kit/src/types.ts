@@ -127,9 +127,17 @@ export type PreflightResult = { ok: boolean; refusals: Refusal[] };
 /** Pure: same policy + facts -> same result. Implemented in src/policy/preflight.ts. */
 export type EvaluatePreflight = (policy: SatoPolicy, facts: PreflightFacts) => PreflightResult;
 
+/**
+ * What prepare returns: the spec's PreparedIntent plus the network of the
+ * policy it was prepared under. The network is also inside params_digest, so
+ * the intent id's HMAC covers it. Absent on an intent saved before the kit
+ * recorded it; a reader treats absent as "not mainnet".
+ */
+export type KitPreparedIntent = PreparedIntent & { policy_network?: PolicyNetwork };
+
 /** What the intent store keeps per prepared intent. `intent_id` is the secret-bound HMAC id. */
 export type IntentRecord = {
-  intent: PreparedIntent;
+  intent: KitPreparedIntent;
   /** The action's params, exactly as digested into params_digest. */
   params: unknown;
   params_digest: string;
@@ -250,7 +258,7 @@ export type CreateKitOptions = {
 
 export type Kit = {
   read<O = unknown>(id: string, input: unknown): Promise<O>;
-  prepare(id: string, input: unknown): Promise<PreparedIntent>;
+  prepare(id: string, input: unknown): Promise<KitPreparedIntent>;
   execute(req: ExecuteRequest): Promise<Receipt>;
   describe(id: string): ActionDescriptor;
   search(q: string): ActionDescriptor[];

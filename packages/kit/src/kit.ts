@@ -22,7 +22,7 @@ import type {
   ActionDescriptor,
   FeeDisclosure,
   OdaEffect,
-  PreparedIntent,
+  PolicyNetwork,
   Receipt,
   ReceiptStatus,
   Refusal,
@@ -40,6 +40,7 @@ import type {
   IntentRecord,
   IntentStore,
   Kit,
+  KitPreparedIntent,
   PrepareAction,
   PrepareBuild,
   PreflightFacts,
@@ -372,7 +373,7 @@ export function createKit(opts: KitOptions): Kit {
       return (await a.run(input, ctx)) as O;
     },
 
-    async prepare(id: string, input: unknown): Promise<PreparedIntent> {
+    async prepare(id: string, input: unknown): Promise<KitPreparedIntent> {
       const a = lookup(id);
       if (!isPrepareAction(a)) throw new Error(`action "${id}" has no prepare step; use read`);
       let built;
@@ -433,6 +434,7 @@ export function createKit(opts: KitOptions): Kit {
         summary,
         verdict,
         fee_disclosure: built.fee_disclosure,
+        policy_network: policy.network,
       };
       const params_digest = paramsDigest(bound);
       const expires_at_ms = clock() + ttl_s * 1000;
@@ -440,7 +442,7 @@ export function createKit(opts: KitOptions): Kit {
       const nonce = newNonce();
       const intent_id = computeIntentId(secret, { action: id, params_digest, expires_at, nonce });
 
-      const intent: PreparedIntent = {
+      const intent: KitPreparedIntent = {
         intent_id,
         action: id,
         expires_at,
@@ -449,6 +451,7 @@ export function createKit(opts: KitOptions): Kit {
         simulation,
         fee_disclosure: built.fee_disclosure,
         unsigned: built.unsigned,
+        policy_network: policy.network,
       };
       // expires_at_ms stays in the record for stores and readers built on 0.1.x; execute does not read it.
       const record: IntentRecord = { intent, params: bound, params_digest, unsigned: built.unsigned, nonce, expires_at_ms };
@@ -731,6 +734,8 @@ type BoundIntent = {
   /** prepare's verdict. Advisory at execute: a refusal stands, an ok is judged again. */
   verdict: { ok: boolean; refusals: Refusal[] };
   fee_disclosure: FeeDisclosure | null;
+  /** The policy network at prepare. Absent on an intent saved before it was recorded; execute never decides on it. */
+  policy_network?: PolicyNetwork;
 };
 
 /**
@@ -766,6 +771,7 @@ function matchesBinding(record: IntentRecord, b: BoundIntent): boolean {
     && i.summary === b.summary
     && same(i.policy, b.verdict)
     && same(i.simulation, b.simulation)
-    && same(i.fee_disclosure, b.fee_disclosure);
+    && same(i.fee_disclosure, b.fee_disclosure)
+    && same(i.policy_network, b.policy_network);
 }
 
