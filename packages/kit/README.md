@@ -69,14 +69,20 @@ if you use its subpath.
     nothing. If it was asking again for a payment made earlier, that payment may already be out: the error
     says where it stands.
   - The kit keeps a refusal's `rule`, `limit`, `observed` and `message`, takes URLs and keys out of the last
-    three, and drops every other field, because the model reads them.
+    three, and drops every other field, because the model reads them. It does the same with the result of a
+    `simulate` or `simulateSolana` of your own: it keeps `ok`, `method`, `block`, `gas_estimate`, `error` and
+    `as_of`, with the texts cleaned, and only `ok: true` counts as a success.
 - **The policy is the live object you gave `createKit`, not a copy.** Every check reads it anew, so a change
   made to it counts from the next check on. Your `evaluate` gets that same object and must not change it:
   the change would stay, and every later check would go by it. The `policy_digest` on receipts stays that of
   the policy as it was at `createKit`.
 - **A policy you build yourself needs every field.** `null` is how a cap says "none". The kit's own check
   refuses a cap, list or lifetime it reads that is missing or malformed, and names the field.
-  `parsePolicyFile` fills in the defaults.
+  - `max_per_trade` must be a plain object that lists all its caps, and each `allow_*` list a plain array of
+    texts. A `Map`, a class, inherited or hidden caps and an array with extra properties are refused. To
+    build on defaults, copy them: `{ ...defaults, "base:USDC": "5" }`.
+  - `parsePolicyFile` fills in the defaults. It is for the JSON of a policy file. Given an object built in
+    code, it leaves out inherited caps, hidden caps and those in a `Map`, without an error.
 - **What the mainnet refusal at `execute` reads.** Unless the policy's `network` is `mainnet`,
   `execute` refuses a payload for a mainnet (`network_mainnet_not_enabled`), signs nothing and leaves
   the intent unused. It reads the payload: the chain name and chain id of a transaction, and for typed

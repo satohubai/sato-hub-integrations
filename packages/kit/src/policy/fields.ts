@@ -11,7 +11,7 @@
  * it stands, by the rest only when it has the right form.
  */
 import { BASE_UNITS_RE, CHAIN_QUALIFIED_RE, POLICY_NETWORKS } from "../spec/index.js";
-import type { Refusal, SatoPolicy } from "../spec/index.js";
+import type { PolicyNetwork, Refusal, SatoPolicy } from "../spec/index.js";
 
 /** What a field needs, worded to finish the sentence "the field must be ...". */
 export const NEEDS = {
@@ -42,15 +42,60 @@ export function malformed(field: string, needs: string, observed: string): Refus
   };
 }
 
-/** What is wrong with max_per_trade as a whole, or null. Only its own keys are looked up, so an object that keeps its entries elsewhere (a Map) names no cap. */
-export function tokenCapsFault(caps: unknown): { observed: string; key?: string } | null {
+/** The network when it is one a policy can name, else null. */
+export function knownNetwork(v: unknown): PolicyNetwork | null {
+  return (POLICY_NETWORKS as readonly unknown[]).includes(v) ? (v as PolicyNetwork) : null;
+}
+
+/** The network in words. A text that names none is not repeated. */
+export function networkName(v: unknown): string {
+  return knownNetwork(v) ?? (v === undefined ? "missing" : `not one of ${POLICY_NETWORKS.join(", ")} (${whatIs(v)})`);
+}
+
+/**
+ * The keys of max_per_trade, or what is wrong with it as a whole. Only a plain
+ * object that lists every key it has will do. Caps can also stand in a
+ * prototype, a Map or a key that is not enumerable, where a walk over the keys
+ * does not find them, and a cap nobody finds does not apply. An object of
+ * another realm (`node:vm`) is refused with them.
+ */
+export function tokenCapKeys(caps: unknown): { keys: readonly string[] } | { observed: string; key?: string } {
   if (typeof caps !== "object" || caps === null || Array.isArray(caps)) return { observed: whatIs(caps) };
-  const keys = Object.keys(caps);
-  const proto = Object.getPrototypeOf(caps) as object | null;
-  if (keys.length === 0 && proto !== null && Object.getPrototypeOf(proto) !== null) return { observed: whatIs(caps) };
+  const proto: unknown = Object.getPrototypeOf(caps);
+  if (proto !== null && proto !== Object.prototype) return { observed: "not a plain object" };
+  const keys: string[] = [];
+  for (const key of Reflect.ownKeys(caps)) {
+    if (typeof key === "symbol") return { observed: "an object with a symbol as a key" };
+    if (!Object.prototype.propertyIsEnumerable.call(caps, key)) return { observed: "an object with a hidden key" };
+    keys.push(key);
+  }
   // A key in another form never matches a trade, so its cap would never apply. Keys are compared without case.
   const key = keys.find((k) => !CHAIN_QUALIFIED_RE.test(k.toLowerCase()));
-  return key === undefined ? null : { observed: "an object with a key in another form", key };
+  return key === undefined ? { keys } : { observed: "an object with a key in another form", key };
+}
+
+/** Adds a fault for the field being read, or for a part of it named by `part`. */
+export type Fault = (wants: string, observed: string, part?: string) => void;
+
+/**
+ * An allow_* list as a copy with each entry read once, or null when it is no
+ * plain list. Every fault is given to `fault`, one for each entry that is no
+ * text. An empty list means "any", so a list that holds something beside its
+ * entries, or inherits it, is not read as an empty one.
+ */
+export function readList(v: unknown, field: string, fault: Fault): string[] | null {
+  const no = (observed: string) => { fault(NEEDS.list, observed); return null; };
+  if (!Array.isArray(v)) return no(whatIs(v));
+  if (Object.getPrototypeOf(v) !== Array.prototype) return no("not a plain list");
+  let own = 1; // its length
+  const entries = Array.from({ length: v.length }, (_, i): unknown => {
+    if (!Object.hasOwn(v, i)) return undefined; // a gap becomes an entry too
+    own++;
+    return v[i];
+  });
+  if (Reflect.ownKeys(v).length !== own) return no("a list with something beside its entries");
+  entries.forEach((e, i) => { if (typeof e !== "string") fault("a text", whatIs(e), `entry ${i + 1} of ${field}`); });
+  return entries as string[];
 }
 
 // ── all fields at once, for the compilers and status ─────────────────────────
@@ -69,8 +114,6 @@ export class PolicyFieldError extends Error {
   }
 }
 
-/** Adds a fault for the field being read, or for a part of it named by `part`. */
-type Fault = (wants: string, observed: string, part?: string) => void;
 type Reader = (v: unknown, field: string, fault: Fault) => unknown;
 
 const oneOf = (allowed: readonly string[]): Reader => (v, _field, fault) => {
@@ -85,16 +128,11 @@ const yesNo: Reader = (v, _field, fault) => {
   if (typeof v !== "boolean") fault("true or false", whatIs(v));
   return v;
 };
-const list: Reader = (v, field, fault) => {
-  if (!Array.isArray(v)) return fault(NEEDS.list, whatIs(v));
-  const entries: unknown[] = Array.from(v); // a gap becomes an entry too
-  entries.forEach((e, i) => { if (typeof e !== "string") fault("a text", whatIs(e), `entry ${i + 1} of ${field}`); });
-  return entries;
-};
 const tokenCaps: Reader = (v, field, fault) => {
-  const wrong = tokenCapsFault(v);
-  if (wrong) return fault(NEEDS.tokenCaps, wrong.observed);
-  return Object.fromEntries(Object.entries(v as object).map(([key, written]: [string, unknown]) => {
+  const found = tokenCapKeys(v);
+  if (!("keys" in found)) return fault(NEEDS.tokenCaps, found.observed);
+  return Object.fromEntries(found.keys.map((key) => {
+    const written = (v as Record<string, unknown>)[key]; // once: it can be a getter
     // A whole number is read as the pre-flight reads it.
     const most = typeof written === "string" || typeof written === "number" ? String(written) : "";
     if (!BASE_UNITS_RE.test(most)) fault(NEEDS.baseUnits, whatIs(written), `${field} for ${key}`);
@@ -104,11 +142,11 @@ const tokenCaps: Reader = (v, field, fault) => {
 
 const READERS: Record<PolicyField, Reader> = {
   network: oneOf(POLICY_NETWORKS),
-  allow_chains: list,
-  allow_tokens: list,
-  allow_contracts: list,
-  allow_recipients: list,
-  allow_venues: list,
+  allow_chains: readList,
+  allow_tokens: readList,
+  allow_contracts: readList,
+  allow_recipients: readList,
+  allow_venues: readList,
   max_usd_per_trade: cap,
   max_usd_per_day: cap,
   max_slippage_bps: cap,

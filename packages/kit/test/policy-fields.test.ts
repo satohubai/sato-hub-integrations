@@ -13,6 +13,7 @@ import { compileCdpPolicy, compilePrivyPolicy, compileTurnkeyPolicy } from "../s
 import { parsePolicyFile, type SatoPolicy } from "../src/spec/index.js";
 import { buildStatus } from "../src/surface/index.js";
 import { ctxWith, DEFAULT_POLICY, fakeFetch, fixture } from "./fixtures/actions-harness.js";
+import { HIDDEN_CAPS, HIDDEN_LISTS } from "./policy-fixtures.js";
 
 const A = "0x1111111111111111111111111111111111111111";
 const B = "0x2222222222222222222222222222222222222222";
@@ -45,14 +46,14 @@ const MISSING: Row = [undefined, "missing"];
 const ROWS: Array<[Field, string, Row[]]> = [
   ["network", "one of fork, testnet, mainnet", [MISSING, [null, "null"], ["Mainnet", "another text"], ["", "another text"], [["mainnet"], "a list"]]],
   ...(["allow_chains", "allow_tokens", "allow_contracts", "allow_recipients", "allow_venues"] as const).map((f): (typeof ROWS)[number] => [f, "a list", [
-    MISSING, [null, "null"], ["", "a text"], [new Set(["base"]), "an object"], [{ length: 0 }, "an object"], [0, "0"],
+    MISSING, [null, "null"], ["", "a text"], [new Set(["base"]), "an object"], [{ length: 0 }, "an object"], [0, "0"], ...HIDDEN_LISTS.map(([, make, observed]): Row => [make(), observed]),
     [["base-sepolia:X", undefined], "missing", `entry 2 of ${f}`, "a text"], [[{}], "an object", `entry 1 of ${f}`, "a text"], [new Array(1), "missing", `entry 1 of ${f}`, "a text"],
   ]]),
   ...(["max_usd_per_trade", "max_usd_per_day", "max_slippage_bps"] as const).map((f): (typeof ROWS)[number] => [f, CAP, [
     MISSING, [NaN, "NaN"], [Infinity, "Infinity"], [-1, "-1"], ["1000", "a text"], [true, "a boolean"], [{}, "an object"], [[], "a list"],
   ]]),
   ["max_per_trade", TOKEN_CAPS, [
-    MISSING, [null, "null"], [new Map([["base-sepolia:ETH", "1"]]), "an object"], [["1"], "a list"], [[], "a list"], [5, "5"], ["1", "a text"], [true, "a boolean"],
+    MISSING, [null, "null"], ...HIDDEN_CAPS.map(([, make, observed]): Row => [make(), observed]), [["1"], "a list"], [[], "a list"], [5, "5"], ["1", "a text"], [true, "a boolean"],
     [{ ETH: "1" }, "an object with a key in another form"], [{ "base-sepolia/ETH": "1" }, "an object with a key in another form"], [{ "eip155:84532:ETH": "1" }, "an object with a key in another form"],
     amountRow(undefined, "missing"), amountRow(null, "null"), amountRow("", "a text"), amountRow("0xff", "a text"), amountRow(" 5 ", "a text"), amountRow("none", "a text"),
     amountRow(1.5, "1.5"), amountRow(-5, "-5"), amountRow({}, "an object"), amountRow(Object.create(null), "an object"),
@@ -133,9 +134,9 @@ for (const [door, compile] of Object.entries(COMPILERS)) {
 
 const SHOWN: readonly Field[] = ["network", "allow_chains", "allow_venues", "max_usd_per_trade", "max_usd_per_day", "max_slippage_bps", "intent_ttl_s", "unknown_verdict", "human_approval"];
 
-test("status: a missing or malformed field it would show makes it throw, and is never shown as no limit", () => {
+test("status: a missing or malformed field it would show makes it throw, and is never shown as no limit; so does max_per_trade, which it does not show", () => {
   const status = (policy: SatoPolicy) => buildStatus({ policy, tools: [], signerKind: null, actionsStatus: null });
-  for (const [field, wants, rows] of ROWS.filter(([f]) => SHOWN.includes(f))) {
+  for (const [field, wants, rows] of ROWS.filter(([f]) => SHOWN.includes(f) || f === "max_per_trade")) {
     for (const [value, observed, at = field, need = wants] of rows) {
       assert.deepEqual(faultsOf(() => status(loose({ [field]: value })), field).faults, [{ field: at, wants: need, observed }]);
     }
@@ -188,7 +189,25 @@ test("x402.prepare: a list of the policy that is not a list is a named refusal, 
   };
   for (const field of lists) {
     for (const [value, observed] of [[undefined, "missing"], [null, "null"], ["", "a text"], [new Set(), "an object"]] as const) await refused({ [field]: value }, [field], observed);
+    for (const [, make, observed] of HIDDEN_LISTS) await refused({ [field]: make() }, [field], observed);
   }
   await refused(Object.fromEntries(lists.map((l) => [l, undefined])), lists, "missing");
   assert.equal((await buildX402Prepare(input, ctxWith({ fetch: seller().fetch }))).facts.chain, "base");
+});
+
+test("x402.prepare: each list of the policy is read once, so one that opens up later changes nothing", async () => {
+  const input = { url: "https://api.example.com/v1-data", max_amount_base_units: "50000" };
+  const own = { allow_chains: ["ethereum"], allow_tokens: ["base:0x1"], allow_recipients: ["base:0x2"] };
+  const rule = { allow_chains: "chain_allowlist", allow_tokens: "token_allowlist", allow_recipients: "recipient_allowlist" };
+  for (const field of Object.keys(own) as Array<keyof typeof own>) {
+    let reads = 0;
+    const policy = Object.defineProperty({ ...DEFAULT_POLICY }, field, { get: () => (reads++ === 0 ? own[field] : []), enumerable: true }) as SatoPolicy;
+    const f = fakeFetch([{ match: () => true, status: 402, body: fixture("x402-v1-body.json") }]);
+    await assert.rejects(buildX402Prepare(input, ctxWith({ fetch: f.fetch, policy })), (e: unknown) => {
+      assert.ok(e instanceof ActionRefusedError, String(e));
+      assert.deepEqual([...new Set(e.refusals.map((x) => `${x.rule} ${x.limit}`))], [`${rule[field]} ${own[field].join()}`]);
+      return true;
+    });
+    assert.equal(reads, 1, field);
+  }
 });

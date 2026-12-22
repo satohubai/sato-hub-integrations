@@ -234,7 +234,8 @@ export type EvaluatePreflight = (policy: SatoPolicy, facts: PreflightFacts) => P
  * What prepare returns: the spec's PreparedIntent plus the network of the
  * policy it was prepared under. The network is also inside params_digest, so
  * the intent id's HMAC covers it. Absent on an intent saved before the kit
- * recorded it; a reader treats absent as "not mainnet".
+ * recorded it, and when the policy's network was missing or malformed; a reader
+ * treats absent as "not mainnet".
  */
 export type KitPreparedIntent = PreparedIntent & { policy_network?: PolicyNetwork };
 

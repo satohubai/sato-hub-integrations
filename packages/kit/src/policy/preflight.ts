@@ -25,7 +25,7 @@ import { allowlistPermits, BASE_UNITS_RE } from "../spec/index.js";
 import type { PolicyRuleId, Refusal } from "../spec/index.js";
 import type { EvaluatePreflight, PreflightFacts, PreflightResult } from "../types.js";
 import { OPT_IN_CHAINS, OPT_IN_LIMIT, optInMessage } from "./chain-network.js";
-import { isUsd, malformed, NEEDS, tokenCapsFault, whatIs } from "./fields.js";
+import { isUsd, malformed, NEEDS, networkName, readList, tokenCapKeys, whatIs } from "./fields.js";
 
 const UNKNOWN = "unknown";
 
@@ -58,48 +58,55 @@ export const evaluatePreflight: EvaluatePreflight = (policy, facts: PreflightFac
     out.push(malformed(field, NEEDS.cap, whatIs(v)));
     return null;
   };
-  const isList = (field: string, v: unknown): v is readonly string[] => {
-    if (Array.isArray(v)) return true;
-    out.push(malformed(field, NEEDS.list, whatIs(v)));
-    return false;
+  /** A copy of the list, or null for one that is refused here. */
+  const list = (field: string, v: unknown): readonly string[] | null => {
+    const before = out.length;
+    const entries = readList(v, field, (wants, observed, part = field) => { out.push(malformed(part, wants, observed)); });
+    return out.length === before ? entries : null;
   };
 
   // network
   if (facts.network === "mainnet" && network !== "mainnet") {
-    out.push(refusal("network_mainnet_not_enabled", network, facts.network,
-      `The intent targets mainnet and the policy's network is ${network}.`));
+    const named = networkName(network);
+    out.push(refusal("network_mainnet_not_enabled", named, facts.network,
+      `The intent targets mainnet and the policy's network is ${named}.`));
   }
 
   // allowlists
   const chain = String(facts.chain).toLowerCase();
-  if (isList("allow_chains", allow_chains)) {
-    if (allow_chains.length === 0 && OPT_IN_CHAINS.has(chain)) {
+  const chains = list("allow_chains", allow_chains);
+  if (chains) {
+    if (chains.length === 0 && OPT_IN_CHAINS.has(chain)) {
       out.push(refusal("chain_allowlist", OPT_IN_LIMIT, facts.chain, optInMessage(chain)));
-    } else if (!allowlistPermits(allow_chains, facts.chain)) {
-      out.push(refusal("chain_allowlist", listLimit(allow_chains), facts.chain,
+    } else if (!allowlistPermits(chains, facts.chain)) {
+      out.push(refusal("chain_allowlist", listLimit(chains), facts.chain,
         `Chain ${facts.chain} is not in allow_chains.`));
     }
   }
-  if (isList("allow_tokens", allow_tokens) && facts.token !== undefined) {
+  const tokens = list("allow_tokens", allow_tokens);
+  if (tokens && facts.token !== undefined) {
     const v = `${facts.chain}:${facts.token}`;
-    if (!allowlistPermits(allow_tokens, v)) {
-      out.push(refusal("token_allowlist", listLimit(allow_tokens), v, `Token ${v} is not in allow_tokens.`));
+    if (!allowlistPermits(tokens, v)) {
+      out.push(refusal("token_allowlist", listLimit(tokens), v, `Token ${v} is not in allow_tokens.`));
     }
   }
-  if (facts.contract !== undefined && isList("allow_contracts", allow_contracts)) {
+  const contracts = facts.contract !== undefined ? list("allow_contracts", allow_contracts) : null;
+  if (contracts) {
     const v = `${facts.chain}:${facts.contract}`;
-    if (!allowlistPermits(allow_contracts, v)) {
-      out.push(refusal("contract_allowlist", listLimit(allow_contracts), v, `Contract ${v} is not in allow_contracts.`));
+    if (!allowlistPermits(contracts, v)) {
+      out.push(refusal("contract_allowlist", listLimit(contracts), v, `Contract ${v} is not in allow_contracts.`));
     }
   }
-  if (facts.recipient !== undefined && isList("allow_recipients", allow_recipients)) {
+  const recipients = facts.recipient !== undefined ? list("allow_recipients", allow_recipients) : null;
+  if (recipients) {
     const v = `${facts.chain}:${facts.recipient}`;
-    if (!allowlistPermits(allow_recipients, v)) {
-      out.push(refusal("recipient_allowlist", listLimit(allow_recipients), v, `Recipient ${v} is not in allow_recipients.`));
+    if (!allowlistPermits(recipients, v)) {
+      out.push(refusal("recipient_allowlist", listLimit(recipients), v, `Recipient ${v} is not in allow_recipients.`));
     }
   }
-  if (facts.venue !== undefined && isList("allow_venues", allow_venues) && !allowlistPermits(allow_venues, facts.venue)) {
-    out.push(refusal("venue_allowlist", listLimit(allow_venues), facts.venue, `Venue ${facts.venue} is not in allow_venues.`));
+  const venues = facts.venue !== undefined ? list("allow_venues", allow_venues) : null;
+  if (venues && !allowlistPermits(venues, facts.venue!)) {
+    out.push(refusal("venue_allowlist", listLimit(venues), facts.venue, `Venue ${facts.venue} is not in allow_venues.`));
   }
 
   // USD caps
@@ -135,11 +142,11 @@ export const evaluatePreflight: EvaluatePreflight = (policy, facts: PreflightFac
   // base-unit cap
   if (facts.token !== undefined) {
     const key = `${facts.chain}:${facts.token}`;
-    const fault = tokenCapsFault(max_per_trade);
-    if (fault !== null) out.push(malformed("max_per_trade", NEEDS.tokenCaps, fault.key?.slice(0, 80) ?? fault.observed));
-    const name = fault === null ? Object.keys(max_per_trade).sort().find((k) => k.toLowerCase() === key.toLowerCase()) : undefined;
+    const found = tokenCapKeys(max_per_trade);
+    if (!("keys" in found)) out.push(malformed("max_per_trade", NEEDS.tokenCaps, found.key?.slice(0, 80) ?? found.observed));
+    const name = "keys" in found ? [...found.keys].sort().find((k) => k.toLowerCase() === key.toLowerCase()) : undefined;
     if (name !== undefined) {
-      const written: unknown = max_per_trade[name];
+      const written: unknown = max_per_trade[name]; // once: it can be a getter
       const most = String(written);
       const amt = facts.token_amount_base_units;
       if (!BASE_UNITS_RE.test(most)) {

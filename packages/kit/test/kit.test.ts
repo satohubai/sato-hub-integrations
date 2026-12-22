@@ -180,6 +180,10 @@ const REJECTS: Array<[string, () => unknown]> = [
   ["gives its list as a promise that rejects", () => ({ ok: true, refusals: later() })],
   ["lists a promise that rejects", () => ({ ok: true, refusals: [later()] })],
   ["gives ok as a promise that rejects", () => ({ ok: later(), refusals: [] })],
+  ...(["rule", "limit", "observed", "message"] as const).map((part): (typeof REJECTS)[number] =>
+    [`gives a refusal whose ${part} is a promise that rejects`, () => ({ ok: false, refusals: [{ rule: "x", limit: "0", observed: "1", message: "m", [part]: later() }] })]),
+  ["gives such a refusal after one whose limit cannot be written as a text", () => ({ ok: false, refusals: [{ rule: "x", limit: Object.create(null) }, { rule: "x", limit: later() }] })],
+  ["gives such a refusal after one whose limit throws", () => ({ ok: false, refusals: [{ rule: "x", get limit() { throw OUTAGE; } }, { rule: "x", limit: later() }] })],
 ];
 for (const [what, answer] of REJECTS) {
   test(`an evaluator that ${what} allows nothing and leaves no unhandled rejection, at prepare and at execute`, async () => {
@@ -247,6 +251,90 @@ test("the kit's own simulation refusal is cleaned too, for a simulator that quot
     [{ rule: "simulation_failed", limit: "ok", observed: "no answer from [url removed]", message: "Simulation failed: no answer from [url removed]." }]);
 });
 
+for (const kind of ["evm_tx", "solana_tx"] as const) {
+  test(`what a host's simulator says is cleaned everywhere it goes: the intent, the stored record and the receipt (${kind})`, async () => {
+    const KEY = `0x${"ab".repeat(32)}`;
+    const URL_TEXT = "https://rpc.example/v2/madeUpKey";
+    const RAW = `asked ${URL_TEXT} with ${KEY}`;
+    const AMOUNT = (2n ** 256n - 1n).toString(); // 78 digits: a plain number is not taken for hex
+    const dirty = { ok: false, method: RAW, block: RAW, gas_estimate: AMOUNT, error: RAW, as_of: RAW, logs: [RAW], cause: { url: URL_TEXT } };
+    const clean = "asked [url removed] with [hex removed]";
+    const simulation = { ok: false, method: clean, block: clean, gas_estimate: AMOUNT, error: clean, as_of: clean };
+    const unsigned: UnsignedPayload | undefined = kind === "evm_tx" ? undefined
+      : { kind, chain: "solana-devnet", fee_payer: "11111111111111111111111111111111", transaction_base64: "AA==", recent_blockhash: "4sGjMW1sUnHzSxGspuhpqLDx6wiyjNtZAMdL4VZHirAn", last_valid_block_height: 100 };
+    for (const [said, ok, wants] of [
+      [dirty, false, simulation],
+      [{ ...dirty, ok: true }, true, { ...simulation, ok: true }],
+      [{ ...dirty, error: new Error(RAW) }, false, simulation],
+    ] as const) {
+      const [store, receipts] = [memoryIntentStore(), memoryReceiptLog()];
+      const simulate = async () => said as never;
+      const kit = createKit({ policy, rpc, secret: SECRET, clock: () => T0, actions: [sending({ unsigned, chain: unsigned && "solana-devnet" })], evaluate: () => ({ ok: true, refusals: [] }), intents: store, receipts, simulate, simulateSolana: simulate });
+      const p = await kit.prepare("test.send", { amount: "5" });
+      assert.deepEqual([p.policy.ok, p.simulation], [ok, wants]);
+      const [written] = await receipts.read();
+      assert.deepEqual(written!.simulation, wants);
+      for (const [where, what] of [["intent", p], ["record", await store.get(p.intent_id)], ["receipt", written]] as const) {
+        const text = JSON.stringify(what);
+        assert.ok(!text.includes("rpc.example") && !text.includes(KEY.slice(2, 40)), `${where}: ${text}`);
+      }
+    }
+  });
+}
+
+test("a simulator's result is read once, and anything but ok: true is no success", async () => {
+  for (const ok of ["true", 1, undefined]) {
+    const kit = createKit({ policy, rpc, secret: SECRET, clock: () => T0, actions: [sendAction], simulate: async () => ({ ...okSim, ok }) as never });
+    const p = await kit.prepare("test.send", { amount: "5" });
+    assert.deepEqual([p.policy.refusals.map((r) => r.rule), p.simulation!.ok], [["simulation_failed"], false]);
+  }
+  for (const nothing of [undefined, null, "ok", true]) {
+    const kit = createKit({ policy, rpc, secret: SECRET, clock: () => T0, actions: [sendAction], simulate: async () => nothing as never });
+    const p = await kit.prepare("test.send", { amount: "5" });
+    assert.deepEqual([p.policy.refusals.map((r) => r.rule), p.simulation], [["simulation_required"], null]);
+  }
+  let reads = 0;
+  const kit = createKit({ policy, rpc, secret: SECRET, clock: () => T0, actions: [sendAction], simulate: async () => ({ ...okSim, get ok() { return reads++ > 0; } }) });
+  assert.equal((await kit.prepare("test.send", { amount: "5" })).policy.ok, false);
+  assert.equal(reads, 1);
+});
+
+test("a malformed policy network appears nowhere in what prepare and execute give, and a mainnet stays refused", async () => {
+  const SAID = "https://rpc.example/v2/madeUpKey";
+  const unsigned: UnsignedPayload = { kind: "evm_tx", chain: "base", chain_id: 8453, from: null, to: "0x000000000000000000000000000000000000dEaD", data: "0x", value: "1" };
+  for (const [network, says] of [[SAID, "not one of fork, testnet, mainnet (a text)"], [{ url: SAID }, "not one of fork, testnet, mainnet (an object)"], ["Mainnet", "not one of fork, testnet, mainnet (a text)"], [undefined, "missing"]] as const) {
+    const sent: UnsignedEvmTx[] = [];
+    const [store, receipts] = [{ ...memoryIntentStore(), durable: true }, { ...memoryReceiptLog(), durable: true }];
+    const kit = createKit({ policy: { ...policy, network } as unknown as SatoPolicy, rpc, secret: SECRET, clock: () => T0, actions: [sending({ unsigned, chain: "base" })], signer: { ...fakeSigner(sent), testOnly: false },
+      evaluate: () => ({ ok: true, refusals: [] }), simulate: async () => okSim, intents: store, receipts });
+    const p = await kit.prepare("test.send", { amount: "5" });
+    assert.equal("policy_network" in p, false);
+    const asked = await kit.prepare("test.send", { amount: "5" }, { request_id: "r1" });
+    const message = `The payload is for a mainnet, or does not name a test chain, and the policy network is ${says}. Nothing was signed.`;
+    await assert.rejects(kit.execute({ intent_id: p.intent_id }), (e: Error & { refusals?: unknown }) => {
+      assert.deepEqual(e.refusals, [{ rule: "network_mainnet_not_enabled", limit: says, observed: "mainnet", message }]);
+      assert.equal(e.message, `intent ${p.intent_id} was refused by the current policy at execute: network_mainnet_not_enabled (limit ${says}, observed mainnet)`);
+      return true;
+    });
+    const all = JSON.stringify([p, asked, await store.get(p.intent_id), await store.get(asked.intent_id), await receipts.read(), await kit.outcome(p.intent_id)]);
+    assert.ok(!all.includes("rpc.example") && !all.includes("Mainnet"), all);
+    assert.equal(sent.length, 0);
+  }
+});
+
+test("a request_id made under a malformed policy network belongs to that, and the error repeats no text of it", async () => {
+  const live = { ...policy, network: "https://rpc.example/v2/madeUpKey" } as unknown as SatoPolicy;
+  const kit = createKit({ policy: live, rpc, secret: SECRET, clock: () => T0, actions: [sendAction], signer: fakeSigner([]), evaluate: () => ({ ok: true, refusals: [] }), simulate: async () => okSim });
+  const p = await kit.prepare("test.send", { amount: "5" }, { request_id: "r1" });
+  assert.equal((await kit.prepare("test.send", { amount: "5" }, { request_id: "r1" })).intent_id, p.intent_id);
+  live.network = "testnet";
+  await assert.rejects(kit.prepare("test.send", { amount: "5" }, { request_id: "r1" }), (e: Error) => {
+    assert.equal(e.name, "IdempotencyConflictError");
+    assert.match(e.message, /was made under the policy network unknown; it is testnet now/);
+    return !e.message.includes("rpc.example");
+  });
+});
+
 test("a policy with a field missing is refused at prepare by its name, and at execute when it goes missing later", async () => {
   for (const field of ["max_usd_per_trade", "max_usd_per_day", "max_slippage_bps", "intent_ttl_s", "allow_chains", "allow_tokens"] as const) {
     const live = { ...policy } as Record<string, unknown>;
@@ -304,11 +392,11 @@ for (const [what, answer, refusals] of LISTED) {
 }
 
 /** The send action with another USD value or payload. */
-const sending = (over: { usd_value?: number; unsigned?: UnsignedPayload }): PrepareAction<{ amount: string }> => ({
+const sending = (over: { usd_value?: number; unsigned?: UnsignedPayload; chain?: "base" | "solana-devnet" }): PrepareAction<{ amount: string }> => ({
   ...sendAction,
   async build(input, ctx) {
     const built = await sendAction.build(input, ctx);
-    return { ...built, unsigned: over.unsigned ?? built.unsigned, facts: { ...built.facts, usd_value: over.usd_value ?? 1 } };
+    return { ...built, unsigned: over.unsigned ?? built.unsigned, facts: { ...built.facts, usd_value: over.usd_value ?? 1, chain: over.chain ?? built.facts.chain } };
   },
 });
 

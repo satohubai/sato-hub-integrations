@@ -9,12 +9,17 @@
   neither `null` (no cap) nor a number of 0 or more is refused under `unknown_verdict`, whatever the policy's
   `unknown_verdict` setting is, and the refusal names the field. The same goes for:
   - `allow_*` lists that are not arrays. An empty text was read as "any", and a `Set` in `allow_tokens` was skipped.
+    So is an array that holds something beside its entries, has a gap, or has an entry that is not a text.
   - `max_per_trade`: something other than a plain object, a key that is not `<chain>:<token>` and so never matched
     a trade, or an amount that is not base units as a decimal text.
+  - `max_per_trade` that holds caps it does not list: inherited from another object (`Object.create(defaults)`,
+    `{ __proto__: defaults }`), held by a `Map` or a class, hidden (not enumerable) or under a symbol. Those caps
+    were ignored. To build on defaults, copy them: `{ ...defaults, "base:USDC": "5" }`.
   - `intent_ttl_s` that is not a number: an intent prepared earlier never ran out. With it missing, `prepare` now
     throws the refusal, where it used to throw "Invalid time value".
-  - **Now refused, and worked before:** a cap written as a text (`"50"`), and an amount in `max_per_trade` in hex
-    or with spaces.
+  - **Now refused, and worked before:** a cap written as a text (`"50"`), an amount in `max_per_trade` in hex
+    or with spaces, a list of a class of your own that extends `Array`, and a list or `max_per_trade` object made
+    in another realm (`node:vm`, a browser frame).
   - **0.1.1 has this fault too.** There, give every field, or read the policy with `parsePolicyFile`.
 - **The policy compilers stop at a field that is missing or malformed (fix).** This too concerns only a policy
   object you build yourself. `compileCdpPolicy`, `compilePrivyPolicy` and `compileTurnkeyPolicy` could turn such a
@@ -24,19 +29,29 @@
   cannot express, and every amount in `max_per_trade`. **Compile again** if you made a document from a policy you
   built yourself.
 - **`status` no longer shows a missing cap as no cap (fix).** With a field that it shows missing or malformed, it
-  now gives the same error instead of an answer.
+  now gives the same error instead of an answer. So it does with a malformed `max_per_trade`, which it does not show.
 - **`x402_prepare` refuses by name a policy list that is not a list.** It used to throw a `TypeError`, or read an
-  empty text as "any" until the kit's own check refused it. It now refuses before it asks the seller.
+  empty text as "any" until the kit's own check refused it. It now refuses before it asks the seller. The same
+  rules for a list apply as in the kit's own check.
+- **A malformed `network` in the policy is no longer repeated (fix).** Refusals, errors and prepared intents gave
+  its text as it was, so a URL put there by mistake reached the model. They now say only that it is not one of
+  `fork`, `testnet` and `mainnet`, and the intent has no `policy_network`. Mainnet was refused under such a policy
+  before, and still is.
 - **What a seller wrote is cleaned in the refusals of `x402_prepare` (fix).** When no offer fits, the refusals quote
   the seller's terms, and the model reads them. URLs and long hex values are now taken out, as in every other
   refusal.
 - **An `evaluate` that returns a promise no longer ends the process (fix).** The kit refuses a promise, but left it
   unhandled: when it rejected later, Node ended the process and printed the raw error. The call still throws, and
-  signs nothing.
+  signs nothing. A promise in the `rule`, `limit`, `observed` or `message` of a refusal ended the process the same
+  way, and no longer does. The refusal stands.
 - **The texts of your `evaluate`'s refusals are cleaned (fix).** The adapters and the MCP server give refusals to
-  the model as they are. URLs and long hex values are now taken out of `limit`, `observed` and `message`, and out
-  of a failed simulation's reason. `rule`, addresses and plain amounts stay as given. Fields other than these four
-  are dropped.
+  the model as they are. URLs and long hex values are now taken out of `limit`, `observed` and `message`.
+  `rule`, addresses and plain amounts stay as given. Fields other than these four are dropped.
+- **What your own `simulate` or `simulateSolana` returns is cleaned (fix).** The refusal for a failed simulation, the
+  prepared intent's `simulation` and the receipt all carried its error as it was. URLs and long hex values are now
+  taken out of its texts once, when the kit receives it. The kit keeps `ok`, `method`, `block`, `gas_estimate`,
+  `error` and `as_of`, and drops every other field. Only `ok: true` counts as a success. Intents and receipts
+  stored by an earlier version stay as they are.
 - **`viem` 2.40.0 is now the minimum (peer range).** It was `^2`. The kit takes your RPC address out of an error by
   the `url` that viem puts on its request errors, and viem added that in 2.40.0.
 - **A policy check of your own that says no with an empty list is now a refusal (fix).** This concerns only a kit

@@ -21,7 +21,7 @@ import { ACTION_SCHEMA_ID, allowlistPermits, odaIdToToolName } from "../spec/ind
 import type { ActionDescriptor, OdaChain, Refusal, SatoPolicy, UnsignedX402Payment } from "../spec/index.js";
 import type { ActionContext, PrepareAction, PrepareBuild } from "../types.js";
 import { chainLabel, chainNetwork } from "../policy/chain-network.js";
-import { malformed, NEEDS, whatIs } from "../policy/fields.js";
+import { malformed, readList } from "../policy/fields.js";
 import { withReadable } from "../send-errors.js";
 import { clean } from "../hub/bounded.js";
 import { ActionInputError, ActionRefusedError, baseUnits, http, obj } from "./_util.js";
@@ -209,11 +209,12 @@ export function x402Offers(headers: Headers, body: unknown, url: string): X402Of
 
 type Allowed = Pick<SatoPolicy, "allow_chains" | "allow_tokens" | "allow_recipients">;
 
-/** The policy's lists that a requirement is held against, each read once. One that is not a list is refused by name. */
+/** A copy of the policy's lists that a requirement is held against, each list and entry read once. A malformed one is refused by name. */
 function allowedBy({ allow_chains, allow_tokens, allow_recipients }: SatoPolicy): Allowed {
-  const lists = { allow_chains, allow_tokens, allow_recipients };
-  const wrong = Object.entries(lists).filter(([, v]) => !Array.isArray(v));
-  if (wrong.length > 0) throw new ActionRefusedError(`${ID}: the policy has a list that is missing or malformed`, wrong.map(([field, v]) => malformed(field, NEEDS.list, whatIs(v))));
+  const wrong: Refusal[] = [];
+  const list = (field: string, v: unknown) => readList(v, field, (wants, observed, part = field) => { wrong.push(malformed(part, wants, observed)); }) ?? [];
+  const lists = { allow_chains: list("allow_chains", allow_chains), allow_tokens: list("allow_tokens", allow_tokens), allow_recipients: list("allow_recipients", allow_recipients) };
+  if (wrong.length > 0) throw new ActionRefusedError(`${ID}: the policy has a list that is missing or malformed`, wrong);
   return lists;
 }
 

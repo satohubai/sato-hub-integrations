@@ -4,6 +4,7 @@ import fc from "fast-check";
 import { evaluatePreflight } from "../src/policy/index.js";
 import { POLICY_DEFAULTS, POLICY_RULE_IDS, parsePolicyFile, type SatoPolicy } from "../src/spec/index.js";
 import type { PreflightFacts } from "../src/types.js";
+import { HIDDEN_CAPS, HIDDEN_LISTS } from "./policy-fixtures.js";
 
 const RUNS = { numRuns: 300, seed: 42 };
 const SIM = { ok: true, method: "eth_call", block: "1", gas_estimate: "21000", error: null, as_of: "2026-09-26T00:00:00Z" };
@@ -73,7 +74,7 @@ const MALFORMED: Array<[keyof SatoPolicy, string, Array<[unknown, string]>]> = [
     [f, CAP, [[undefined, "missing"], [NaN, "NaN"], [Infinity, "Infinity"], [-1, "-1"], ["1000", "a text"], ["none", "a text"], [true, "a boolean"], [{}, "an object"], [[], "a list"]]]),
   ...(["allow_chains", "allow_tokens", "allow_contracts", "allow_recipients", "allow_venues"] as const).map((f): (typeof MALFORMED)[number] =>
     [f, LIST, [[undefined, "missing"], [null, "null"], ["", "a text"], [new Set(["base"]), "an object"], [{ length: 0 }, "an object"], [0, "0"]]]),
-  ["max_per_trade", TOKEN_CAPS, [[undefined, "missing"], [null, "null"], [new Map([["base-sepolia:USDC", "1"]]), "an object"], [["1"], "a list"], [[], "a list"], [5, "5"], ["1", "a text"], [true, "a boolean"]]],
+  ["max_per_trade", TOKEN_CAPS, [[undefined, "missing"], [null, "null"], [["1"], "a list"], [[], "a list"], [5, "5"], ["1", "a text"], [true, "a boolean"]]],
   ["intent_ttl_s", "must be a number of seconds", [[undefined, "missing"], [null, "null"], [NaN, "NaN"], [Infinity, "Infinity"], ["60", "a text"]]],
 ];
 for (const [field, wants, values] of MALFORMED) {
@@ -120,6 +121,44 @@ test("a token cap that cannot be read, or whose name can never match, refuses", 
   assert.equal(evaluatePreflight(loose({ max_per_trade: { "Base-Sepolia:usdc": 60000000 } }), t).ok, true);
   assert.deepEqual(rules(evaluatePreflight(loose({ max_per_trade: { "Base-Sepolia:usdc": 59999999 } }), t)), ["max_per_trade"]);
   assert.equal(evaluatePreflight(loose({ max_per_trade: Object.create(null) }), t).ok, true);
+});
+
+test("a max_per_trade that holds more than it lists refuses by name, for the token it lists and for any other", () => {
+  for (const [what, make, observed] of HIDDEN_CAPS) {
+    for (const token of ["ETH", "USDC"]) {
+      const r = evaluatePreflight(loose({ max_per_trade: make() }), facts({ token, token_amount_base_units: "5000" }));
+      assert.deepEqual(r.refusals.map((x) => [x.rule, x.limit, x.observed]), [["unknown_verdict", `max_per_trade ${TOKEN_CAPS}`, observed]], `${what}, ${token}`);
+      assert.equal(r.refusals[0]!.message, `The policy's max_per_trade is ${observed}. It ${TOKEN_CAPS}. The policy's unknown_verdict setting does not change that.`);
+    }
+  }
+});
+
+test("a list that holds more than its entries refuses by name, and so does an entry that is no text", () => {
+  for (const field of ["allow_chains", "allow_tokens", "allow_contracts", "allow_recipients", "allow_venues"] as const) {
+    const said = (value: unknown) => evaluatePreflight(loose({ [field]: value }), full).refusals.map((x) => [x.rule, x.limit, x.observed]);
+    for (const [what, make, observed] of HIDDEN_LISTS) assert.deepEqual(said(make()), [["unknown_verdict", `${field} ${LIST}`, observed]], `${field}: ${what}`);
+    assert.deepEqual(said(new Array(1)), [["unknown_verdict", `entry 1 of ${field} must be a text`, "missing"]]);
+    assert.deepEqual(said(["base:X", 5]), [["unknown_verdict", `entry 2 of ${field} must be a text`, "5"]]);
+  }
+});
+
+test("a cap and a list entry are read once: a getter cannot show the check one value and the decision another", () => {
+  const t = facts({ token: "USDC", token_amount_base_units: "60000000" });
+  let n = 0;
+  const caps = { get "base-sepolia:USDC"() { return n++ === 0 ? "1" : "99999999"; } };
+  const r = evaluatePreflight(loose({ max_per_trade: caps }), t);
+  assert.deepEqual([r.refusals.map((x) => [x.rule, x.limit]), n], [[["max_per_trade", "1"]], 1]);
+  let m = 0;
+  const list = Object.defineProperty(["base-sepolia"], 0, { get: () => (m++ === 0 ? "ethereum" : "base-sepolia"), enumerable: true });
+  const l = evaluatePreflight(loose({ allow_chains: list }), t);
+  assert.deepEqual([l.refusals.map((x) => [x.rule, x.limit]), m], [[["chain_allowlist", "ethereum"]], 1]);
+});
+
+test("a malformed network is named, and its text is not repeated", () => {
+  for (const [value, says] of [[undefined, "missing"], ["https://rpc.example/v1/SECRET", "not one of fork, testnet, mainnet (a text)"], [{}, "not one of fork, testnet, mainnet (an object)"], [Symbol("x"), "not one of fork, testnet, mainnet (a symbol)"]] as const) {
+    assert.deepEqual(evaluatePreflight(loose({ network: value }), facts({ network: "mainnet", chain: "base" })).refusals,
+      [{ rule: "network_mainnet_not_enabled", limit: says, observed: "mainnet", message: `The intent targets mainnet and the policy's network is ${says}.` }]);
+  }
 });
 
 test("network and unknown_verdict open nothing when they are missing or malformed", () => {

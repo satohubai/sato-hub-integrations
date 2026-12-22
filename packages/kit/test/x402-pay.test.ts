@@ -1065,6 +1065,18 @@ test("x402: a payment on Base is not asked for again once the policy network is 
   assert.deepEqual(facts(await kit.payment(id)), SETTLED);
 });
 
+test("x402: a payment on Base is not asked for again under a malformed policy network, and its text is not repeated", async (t) => {
+  const w = await world(t);
+  const id = await settledOnBase(w);
+  for (const [network, says] of [["https://rpc.example/v2/madeUpKey", "not one of fork, testnet, mainnet (a text)"], [undefined, "missing"], [["mainnet"], "not one of fork, testnet, mainnet (a list)"]] as const) {
+    const kit = kitOn(w, { policy: { ...MAINNET, network } as never });
+    const e = await thrown<Told>(kit.payment(id, { ask_again: true })) as Told;
+    assert.deepEqual(e.refusals, [{ ...OFF_REFUSAL, limit: says, message: `The payload is for a mainnet, or does not name a test chain, and the policy network is ${says}.` }]);
+    assert.equal(e.message, offText(id).replace("limit fork", () => `limit ${says}`));
+  }
+  assert.equal(w.seller.paid.length, 1);
+});
+
 for (const door of ["adapter", "MCP"]) {
   test(`x402: the payment tool (${door}) says the same once the policy network is not mainnet`, async (t) => {
     const w = await world(t);

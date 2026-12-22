@@ -63,7 +63,7 @@ const SHOWN = ["network", "allow_chains", "allow_venues", "max_usd_per_trade", "
 /**
  * `actionsStatus` is the parsed actions-status.json, or null when it could not
  * be read. Unreachable → every tool "unknown", never a guessed result.
- * Throws a PolicyFieldError when a policy field it shows is missing or malformed.
+ * Throws a PolicyFieldError when a policy field it shows, or max_per_trade, is missing or malformed.
  */
 export function buildStatus(input: {
   policy: SatoPolicy;
@@ -76,7 +76,8 @@ export function buildStatus(input: {
   stop?: StopState;
 }): StatusOutput {
   // A cap left out of the answer reads as "none", and an empty list as "any". A field that says neither has no place here.
-  const p = readPolicyFields(input.policy, SHOWN, "the policy cannot be shown");
+  // max_per_trade is read with them: the answer has no place for it, so nobody would learn there that its caps do not count.
+  const p = readPolicyFields(input.policy, [...SHOWN, "max_per_trade"], "the policy cannot be shown");
   const policy: StatusOutput["policy"] = {
     allow_chains: p.allow_chains,
     allow_venues: p.allow_venues,

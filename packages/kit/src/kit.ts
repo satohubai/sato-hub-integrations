@@ -66,6 +66,7 @@ import type {
 import { sendSignedSolanaTx, simulateSolanaTx } from "./solana/index.js";
 import { proposeToSafeTxService } from "./safe/index.js";
 import { resolveSafeTxService, safeApiKeyFor } from "./safe/service.js";
+import { knownNetwork, networkName } from "./policy/fields.js";
 import { evaluatePreflight } from "./policy/preflight.js";
 import { bnbPayloadRefusal, chainMismatchRefusal, payloadNetwork, unknownKindReason } from "./policy/payload-network.js";
 import { simulateTx } from "./actions/tx_simulate.js";
@@ -135,6 +136,9 @@ function isPrepareAction(a: AnyAction): a is PrepareAction {
 /** The rules that only make sense for an EVM transaction (an x402 payment has nothing to simulate). */
 const EVM_ONLY_RULES: ReadonlySet<Refusal["rule"]> = new Set(["simulation_required", "simulation_failed"]);
 
+/** Stands in a request's terms for the network of a policy that names none. */
+const NO_NETWORK = "unknown";
+
 function refusal(rule: Refusal["rule"], limit: string, observed: string, message: string): Refusal {
   return { rule, limit, observed, message };
 }
@@ -148,16 +152,64 @@ function refusal(rule: Refusal["rule"], limit: string, observed: string, message
  * would pass for hex.
  */
 function readRefusal(entry: unknown): Refusal {
-  const { rule, limit, observed, message } = (entry ?? {}) as Record<string, unknown>;
+  const [rule, limit, observed, message] = partsOf(entry, "rule", "limit", "observed", "message");
   if (typeof entry !== "object" || typeof rule !== "string") {
     return refusal("unknown_verdict", "allowed", "a refusal that names no rule",
       "The policy check listed a refusal that names no rule. The policy's unknown_verdict setting does not change that.");
   }
-  const text = (v: unknown) => (typeof v === "string" ? v : v === undefined || v === null ? "not given" : String(v));
-  const [most, seen] = [text(limit), text(observed)];
+  const [most, seen] = [textOf(limit), textOf(observed)];
   const amounts = [most, seen].filter((v) => BASE_UNITS_RE.test(v));
   const clean = (v: string) => redactText(v, amounts);
-  return refusal(rule as Refusal["rule"], clean(most), clean(seen), clean(text(message)));
+  return refusal(rule as Refusal["rule"], clean(most), clean(seen), clean(textOf(message)));
+}
+
+/** A value that can be a promise, and is not awaited. Left alone, one that rejects ends the process, and Node prints its raw error. */
+function leaveUnawaited(v: unknown): void {
+  try {
+    Promise.resolve(v).catch(() => {});
+  } catch { /* it cannot even be looked at, so it is no promise that rejects */ }
+}
+
+/** The named fields of something a host's own function gave, each read once. One that throws when it is read counts as not given. */
+function partsOf(given: unknown, ...names: string[]): unknown[] {
+  const parts = names.map((name) => {
+    try {
+      return (given as Record<string, unknown> | null | undefined)?.[name];
+    } catch {
+      return undefined;
+    }
+  });
+  parts.forEach(leaveUnawaited);
+  return parts;
+}
+
+/** Such a value as a text. */
+function textOf(v: unknown): string {
+  if (v === undefined || v === null) return "not given";
+  try {
+    return String(v);
+  } catch {
+    return "a value that cannot be written as a text";
+  }
+}
+
+/**
+ * A simulator's result, read once into a plain copy of its six fields, or null
+ * when it gave none. The intent, its receipt and the model get this copy. The
+ * simulator can be the host's own and quote its RPC, so every text in it is
+ * cleaned like an error's, and any other field is left out. A plain number (a
+ * block, a gas amount) stays as it is. Only `ok: true` is a success.
+ */
+function readSimulation(given: unknown): SimulationResult | null {
+  if (typeof given !== "object" || given === null) return null;
+  const [ok, method, block, gas_estimate, error, as_of] = partsOf(given, "ok", "method", "block", "gas_estimate", "error", "as_of");
+  const text = (v: unknown) => {
+    if (v instanceof Error) return publicMessage(v);
+    const t = textOf(v);
+    return BASE_UNITS_RE.test(t) ? t : redactText(t);
+  };
+  const orNull = (v: unknown) => (v === undefined || v === null ? null : text(v));
+  return { ok: ok === true, method: text(method), block: orNull(block), gas_estimate: orNull(gas_estimate), error: orNull(error), as_of: text(as_of) };
 }
 
 export function createKit(opts: KitOptions): Kit {
@@ -390,8 +442,7 @@ export function createKit(opts: KitOptions): Kit {
     const { ok, refusals: given } = (answer ?? {}) as Partial<ReturnType<EvaluatePreflight>>;
     // The spread makes a gap in the list an entry too; a filter would skip it.
     const entries: unknown[] | null = Array.isArray(given) ? [...given] : null;
-    // A promise among them is not awaited. Left alone, one that rejects ends the process, and Node prints its raw error.
-    for (const part of [answer, ok, given, ...(entries ?? [])]) Promise.resolve(part).catch(() => {});
+    for (const part of [answer, ok, given, ...(entries ?? [])]) leaveUnawaited(part);
     // Not a list of refusals (a promise, a Set): no verdict to act on, and a copy of it could come out empty.
     if (!entries) throw new TypeError("the policy check (`evaluate`) did not return { ok, refusals } with an array of refusals, and it cannot be async. Without that, nothing is allowed");
     const listed = entries.map(readRefusal);
@@ -413,17 +464,17 @@ export function createKit(opts: KitOptions): Kit {
       if (!simulation && !refusals.some((r) => r.rule === "simulation_required")) {
         refusals.push(refusal("simulation_required", "simulated", "not simulated", `The transaction was not simulated${simError ? `: ${simError}` : ""}.`));
       } else if (simulation && !simulation.ok && !refusals.some((r) => r.rule === "simulation_failed")) {
-        const why = redactText(simulation.error ?? "unknown"); // a simulator of the host's own can quote its RPC
+        const why = redactText(simulation.error ?? "unknown"); // clean since readSimulation, but an older kit stored it as it came
         refusals.push(refusal("simulation_failed", "ok", why, `Simulation failed: ${why}.`));
       }
     }
     // BNB Chain is constant too, and read from the payload: the evaluator only sees the chain the action
     // reports. Not listed twice when the evaluator refused bnb itself.
     const bnb = bnbPayloadRefusal(policy, facts.chain, unsigned);
-    if (bnb && !refusals.some((r) => r.rule === "chain_allowlist" && r.observed.toLowerCase() === "bnb")) refusals.push(bnb);
+    if (bnb && !refusals.some((r) => r.rule === "chain_allowlist" && r.observed.toLowerCase() === "bnb")) refusals.push(readRefusal(bnb));
     // Constant for every other chain as well: the limits above were read under the chain the action reports.
     const mismatch = bnb ? null : chainMismatchRefusal(facts.chain, unsigned);
-    if (mismatch) refusals.push(mismatch);
+    if (mismatch) refusals.push(readRefusal(mismatch));
     return { ok: refusals.length === 0, refusals };
   }
 
@@ -510,11 +561,12 @@ export function createKit(opts: KitOptions): Kit {
       let digestUnder: (policy_network: string) => string = () => "";
       if (request_id !== null) {
         assertKeepsRequests();
-        const terms_digest = termsDigest({ action: id, policy_network: policy.network, input }); // refuses what is not plain JSON
+        const policy_network = knownNetwork(policy.network) ?? NO_NETWORK;
+        const terms_digest = termsDigest({ action: id, policy_network, input }); // refuses what is not plain JSON
         const asked = structuredClone(input); // then build a copy, whatever the caller does to theirs meanwhile
         input = asked;
         digestUnder = (policy_network) => termsDigest({ action: id, policy_network, input: asked });
-        request = { id: request_id, policy_network: policy.network, terms_digest };
+        request = { id: request_id, policy_network, terms_digest };
         // Before the build: a replay needs no quote and no RPC.
         const earlier = await requestRecord(request_id);
         if (earlier) return await replay(earlier, request, digestUnder);
@@ -550,7 +602,7 @@ export function createKit(opts: KitOptions): Kit {
       const kind = unsigned.kind;
       if (unsigned.kind === "solana_tx") {
         try {
-          simulation = await (opts.simulateSolana ?? simulateSolanaTx)(structuredClone(unsigned), ctx);
+          simulation = readSimulation(await (opts.simulateSolana ?? simulateSolanaTx)(structuredClone(unsigned), ctx));
         } catch (e) {
           simError = publicMessage(e); // it goes into the refusal and the receipt, and can quote an RPC URL
         }
@@ -558,7 +610,7 @@ export function createKit(opts: KitOptions): Kit {
         const simulate: SimulateTx | undefined = opts.simulate ?? simulateTx;
         if (simulate) {
           try {
-            simulation = await simulate(structuredClone(unsigned), ctx);
+            simulation = readSimulation(await simulate(structuredClone(unsigned), ctx));
           } catch (e) {
             simError = publicMessage(e);
           }
@@ -584,6 +636,7 @@ export function createKit(opts: KitOptions): Kit {
       // what prepare showed (summary, verdict, fee disclosure). usd_value is the
       // receipt sidecar read by usdSpentToday(). Expiry comes from `expires_at`,
       // which the HMAC covers directly.
+      const network = knownNetwork(policy.network); // left out when the policy names none: a door gives it to the model
       const bound: BoundIntent = {
         binding: INTENT_BINDING_VERSION,
         params: built.params,
@@ -595,7 +648,7 @@ export function createKit(opts: KitOptions): Kit {
         summary,
         verdict,
         fee_disclosure: built.fee_disclosure,
-        policy_network: policy.network,
+        ...(network ? { policy_network: network } : {}),
         ...(request ? { request } : {}),
       };
       const params_digest = paramsDigest(bound);
@@ -613,7 +666,7 @@ export function createKit(opts: KitOptions): Kit {
         simulation,
         fee_disclosure: built.fee_disclosure,
         unsigned,
-        policy_network: policy.network,
+        ...(network ? { policy_network: network } : {}),
       };
       // expires_at_ms stays in the record for stores and readers built on 0.1.x; execute does not read it.
       const record: IntentRecord = { intent, params: bound, params_digest, unsigned, nonce, expires_at_ms };
@@ -783,8 +836,9 @@ export function createKit(opts: KitOptions): Kit {
   function policyNetworkRefusal(b: BoundIntent): Refusal | null {
     const { network } = policy; // read once: it can be a getter
     if (network === "mainnet" || payloadNetwork(b.unsigned) !== "mainnet") return null;
-    return refusal("network_mainnet_not_enabled", network, "mainnet",
-      `The payload is for a mainnet, or does not name a test chain, and the policy network is ${network}.`);
+    const named = networkName(network);
+    return readRefusal(refusal("network_mainnet_not_enabled", named, "mainnet",
+      `The payload is for a mainnet, or does not name a test chain, and the policy network is ${named}.`));
   }
 
   /** Refuses such a payload at execute, before anything is signed. */
@@ -1119,7 +1173,7 @@ export function createKit(opts: KitOptions): Kit {
           if (now.state === "prepared") now = { state: "uncertain", receipt: null }; // it would not be taken, and nothing says why
         }
         if (now.state === "refused" || now.state === "expired" || now.state === "not_sent") {
-          throw new IdempotencyConflictError(asked.id, id, now.state, { was: made.policy_network, is: asked.policy_network });
+          throw new IdempotencyConflictError(asked.id, id, now.state, { was: knownNetwork(made.policy_network) ?? NO_NETWORK, is: asked.policy_network });
         }
       }
       return { ...intact.intent, request: { request_id: asked.id, replayed: true, ...now, durable: store.durable !== false } };
@@ -1584,7 +1638,7 @@ function intentOf(record: IntentRecord): OutcomeIntent {
   const old = { action: record.intent.action, expires_at: record.intent.expires_at, unsigned: b.unsigned!, params: b.params, usd_value: boundUsd(record) };
   if (b.binding !== INTENT_BINDING_VERSION) return { ...old, request_id: null, venue: null, network: null };
   return {
-    ...old, request_id: b.request?.id ?? null, venue: typeof venue === "string" ? venue : null, network: b.policy_network ?? null,
+    ...old, request_id: b.request?.id ?? null, venue: typeof venue === "string" ? venue : null, network: knownNetwork(b.policy_network),
     summary: b.summary, verdict: b.verdict, simulation: b.simulation ?? null, fee_disclosure: b.fee_disclosure ?? null,
   };
 }
@@ -1655,7 +1709,7 @@ type BoundIntent = {
   /** prepare's verdict. Advisory at execute: a refusal stands, an ok is judged again. */
   verdict: { ok: boolean; refusals: Refusal[] };
   fee_disclosure: FeeDisclosure | null;
-  /** The policy network at prepare. Absent on an intent saved before it was recorded; execute never decides on it. */
+  /** The policy network at prepare. Absent when the policy named none, and on an intent saved before it was recorded; execute never decides on it. */
   policy_network?: PolicyNetwork;
   /** Only when prepare was given a request_id: the id, the policy network then, and the digest of the terms asked for. */
   request?: { id: string; policy_network: string; terms_digest: string };
