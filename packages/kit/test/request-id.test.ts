@@ -310,6 +310,40 @@ for (const [name, c] of Object.entries(CHANGES)) {
   });
 }
 
+const MAINNET = { ...capped, network: "mainnet" } as SatoPolicy;
+
+each("the policy moved from fork to mainnet: a request never sent is a conflict that asks for a new request_id", async (stores) => {
+  let now = T0;
+  const clock = () => now;
+  const a = await prep(payKit(stores, { clock }), PAY);
+  const moved = payKit(stores, { policy: MAINNET, clock });
+  for (const when of ["unused", "expired"]) {
+    const e = await thrown<{ code: string; intent_id: string }>(prep(moved, PAY));
+    assert.deepEqual([e.code, e.intent_id], ["idempotency_conflict", a.intent_id], when);
+    assert.match(e.message, /fork.*mainnet.*new request_id/, when);
+    assert.doesNotMatch(e.message, /prepare (it )?again|prepare a new intent/, when);
+    now = T0 + TTL_MS;
+  }
+  const b = await prep(moved, PAY, { request_id: "after-the-move" });
+  assert.deepEqual([b.request?.state, b.request?.replayed], ["prepared", false]);
+});
+
+each("the policy moved after the send: executed and uncertain come back as they stand, and nothing is sent again", async (stores) => {
+  for (const [rid, fail, state] of [["one", false, "executed"], ["two", true, "uncertain"]] as const) {
+    const sent: string[] = [];
+    const signer = stubSigner(sent, { async sendTransaction() { sent.push("evm_tx"); if (fail) throw new Error("timeout"); return { tx_hash: TX_HASH }; } });
+    const small = { ...PAY, amount: "10" };
+    const a = await prep(payKit(stores, { signer }), small, { request_id: rid });
+    await payKit(stores, { signer }).execute({ intent_id: a.intent_id }).catch(() => undefined);
+    const moved = payKit(stores, { signer, policy: MAINNET });
+    const b = await prep(moved, small, { request_id: rid });
+    assert.deepEqual([b.intent_id, b.request?.state, b.request?.replayed], [a.intent_id, state, true]);
+    await assert.rejects(moved.execute({ intent_id: b.intent_id }), /already used/);
+    assert.equal((await thrown<{ code: string }>(prep(moved, PAY, { request_id: rid }))).code, "idempotency_conflict"); // another amount as well
+    assert.equal(sent.length, 1);
+  }
+});
+
 each("changed terms are a conflict after the send too", async (stores) => {
   const kit = payKit(stores);
   await kit.execute({ intent_id: (await prep(kit, PAY)).intent_id });
@@ -438,7 +472,7 @@ test("an option that would silently lose the request id is refused", async () =>
 
 test("terms JSON cannot carry are refused, not digested as something else", async () => {
   const kit = payKit(STORE_KINDS["memory store"]!(""));
-  for (const v of [new Date(T0), new Map([["a", 1]]), 1n, Number.NaN]) await assert.rejects(prep(kit, { ...PAY, extra: v }), /request_id/);
+  for (const v of [new Date(T0), new Map([["a", 1]]), new (class Terms { a = 1; })(), 1n, Number.NaN]) await assert.rejects(prep(kit, { ...PAY, extra: v }), /request_id/);
 });
 
 each("without a request_id every prepare is a new intent and no request is kept, as before", async (stores, dir) => {

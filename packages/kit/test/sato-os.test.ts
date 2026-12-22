@@ -139,6 +139,17 @@ test("propose: long calldata keeps agentReason within Sato OS's 2000 chars; full
   assert.deepEqual(a.satoKitIntent, big);
 });
 
+test("an intent given back for a repeated request_id is proposed only while it is still prepared", async () => {
+  const at = (state: string) => ({ ...intent(), request: { request_id: "order-1", replayed: true, state, receipt: null, durable: true } }) as PreparedIntent;
+  const count = seen.length;
+  for (const state of ["refused", "expired", "in_flight", "uncertain", "executed", "not_sent"]) {
+    await assert.rejects(proposeIntent(at(state), { baseUrl: base, token: TOKEN, clock: () => NOW }), (e: unknown) => e instanceof SatoOsError && e.code === "refused_intent", state);
+  }
+  assert.equal(seen.length, count);
+  await proposeIntent(at("prepared"), { baseUrl: base, token: TOKEN, clock: () => NOW });
+  assert.equal("request" in seen.at(-1)!.body.params.arguments.satoKitIntent, false);
+});
+
 test("a refused intent is never proposed (no request leaves)", async () => {
   const n = seen.length;
   const refused = intent({ policy: { ok: false, refusals: [{ rule: "max_usd_per_tx" as any, limit: "10", observed: "50", message: "over cap" }] } });

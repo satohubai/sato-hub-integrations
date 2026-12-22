@@ -16,6 +16,7 @@
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { PreparedIntent } from "../spec/index.js";
+import type { PreparedRequest } from "../types.js";
 import { KIT_USER_AGENT } from "../version.js";
 
 export const SATO_OS_CONFIG_FILE = "sato-os.json";
@@ -241,6 +242,12 @@ export function proposalArguments(prepared: PreparedIntent, opts: { agentId?: st
  * approval and signing happen inside Sato OS.
  */
 export async function proposeIntent(prepared: PreparedIntent, opts: ProposeOptions): Promise<ProposeResult> {
+  // An intent given back for a repeated request_id may have been sent already: proposing it would send it again.
+  const { request, ...rest } = prepared as PreparedRequest;
+  if (request && request.state !== "prepared") {
+    throw new SatoOsError("refused_intent", `Not proposed: request_id ${request.request_id} already stands at "${request.state}" (intent ${prepared.intent_id}).`);
+  }
+  prepared = rest;
   if (!prepared.policy.ok) {
     const rules = prepared.policy.refusals.map((r) => r.rule).join(", ") || "unnamed";
     throw new SatoOsError("refused_intent", `The kit policy refused this intent (${rules}); refused intents are never proposed.`);

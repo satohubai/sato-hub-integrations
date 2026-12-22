@@ -113,7 +113,9 @@
     stored or signed. This holds after a restart and for two calls at the same moment. A request that
     expired, was refused or was declined needs a new `request_id` to be tried again.
   - The same id with other terms throws `IdempotencyConflictError` (`code: "idempotency_conflict"`,
-    `request_id`, `intent_id`). Terms are compared as given: a default written out is a different
+    `request_id`, `intent_id`). So does one whose policy `network` changed since, for example from
+    `fork` to `mainnet`, unless the intent was sent or may have been: that one still comes back.
+    Terms are compared as given: a default written out is a different
     request. Only object key order and the letter case of a 0x address are ignored.
   - A record that cannot be read, is damaged or does not match its intent is an error, never "no
     earlier request". `execute` checks it too, and refuses an intent its request record does not name.
@@ -122,6 +124,7 @@
     optional `getRequest` and `claimRequest`, plus `consumed`; without them a `request_id` is refused.
   - `fileIntentStore` keeps the records in `<dir>/requests/`. It uses hard links to write them, so a
     filesystem without those refuses a `request_id`.
+  - `proposeIntent` refuses an intent whose `request.state` is not `prepared` (`refused_intent`).
   - Library only for now: the CLI, the MCP server and the host adapters do not take a `request_id`.
   - New exports: `IdempotencyConflictError` and the types `PrepareOptions`, `PreparedRequest`,
     `RequestState`, `RequestStatus`, `RequestRecord`.

@@ -218,9 +218,12 @@ if (p.request?.state === "prepared") await kit.execute({ intent_id: p.intent_id 
   check the chain. `in_flight` is at the signer now. `refused`, `expired` and `not_sent` sent nothing,
   and trying again takes a new id.
 - **Other terms under the same id throw** `IdempotencyConflictError` (`code: "idempotency_conflict"`).
-  The terms are the action, the policy's `network` and `input`, compared as given.
+  The terms are the action, the policy's `network` and `input`, compared as given. If only the
+  policy's `network` changed since, an intent that was sent or may have been still comes back.
 - **The signer is not part of the terms.** After a wallet change, an old id still returns the old
   wallet's intent. Neither are the policy's limits: `execute` judges those again.
+- **It follows `execute` only.** An intent you submit another way (another wallet, `proposeIntent`)
+  still reads `prepared` here.
 - **It needs a store that lasts.** `fileIntentStore` keeps ids; the in-memory store accepts them only
   with a fork/testnet signer.
 - **Never delete `.sato/intents/requests`.** A deleted record makes its id look new, and nothing can

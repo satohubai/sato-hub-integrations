@@ -27,10 +27,10 @@ export class IdempotencyConflictError extends Error {
   readonly code = "idempotency_conflict" as const;
   readonly request_id: string;
   readonly intent_id: string;
-  constructor(request_id: string, intent_id: string) {
+  constructor(request_id: string, intent_id: string, why = "has different terms") {
     super(
-      `idempotency_conflict: request_id ${request_id} already belongs to intent ${intent_id}, which has different terms. ` +
-        "Nothing was signed. Give a new request its own request_id",
+      `idempotency_conflict: request_id ${request_id} already belongs to intent ${intent_id}, which ${why}. ` +
+        "This call signed nothing. Use a new request_id for a new request",
     );
     this.name = "IdempotencyConflictError";
     this.request_id = request_id;

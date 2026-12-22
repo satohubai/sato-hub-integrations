@@ -384,13 +384,17 @@ export function createKit(opts: KitOptions): Kit {
       if (!isPrepareAction(a)) throw new Error(`action "${id}" has no prepare step; use read`);
       const request_id = requestIdOf(prepareOpts);
       let request: BoundIntent["request"];
+      let digestUnder: (network: string) => string = () => "";
       if (request_id !== null) {
         assertKeepsRequests();
-        request = { id: request_id, terms_digest: termsDigest({ action: id, network: policy.network, input }) };
-        input = structuredClone(input); // build what was digested, whatever the caller does to it meanwhile
+        const terms_digest = termsDigest({ action: id, network: policy.network, input }); // refuses what is not plain JSON
+        const asked = structuredClone(input); // then build a copy, whatever the caller does to theirs meanwhile
+        input = asked;
+        digestUnder = (network) => termsDigest({ action: id, network, input: asked });
+        request = { id: request_id, network: policy.network, terms_digest };
         // Before the build: a replay needs no quote and no RPC.
         const earlier = await requestRecord(request_id);
-        if (earlier) return await replay(earlier, request);
+        if (earlier) return await replay(earlier, request, digestUnder);
       }
       let built;
       try {
@@ -488,7 +492,7 @@ export function createKit(opts: KitOptions): Kit {
         const receipt = await writeReceipt(record, status, null, "none");
         return { held: checkedRequest(claim.request_id, await store.claimRequest!(claim)), receipt };
       });
-      if (held?.intent_id !== intent_id) return await replay(held, request);
+      if (held?.intent_id !== intent_id) return await replay(held, request, digestUnder);
       return { ...intent, request: { request_id: claim.request_id, replayed: false, state: status, receipt, durable: store.durable !== false } };
     },
 
@@ -670,8 +674,16 @@ export function createKit(opts: KitOptions): Kit {
    * where it stands, or IdempotencyConflictError when the terms differ. Builds,
    * writes and sends nothing. The stored intent is verified first, and the
    * terms compared are the ones under its HMAC, not the request record's copy.
+   *
+   * The policy's network is one of the terms, and the owner can move it between
+   * two calls. When only that moved, an intent that was sent, or may have been,
+   * still comes back: "use a new request_id" there would invite a second send.
    */
-  async function replay(rec: RequestRecord | null, asked: NonNullable<BoundIntent["request"]>): Promise<PreparedRequest> {
+  async function replay(
+    rec: RequestRecord | null,
+    asked: NonNullable<BoundIntent["request"]>,
+    digestUnder: (network: string) => string,
+  ): Promise<PreparedRequest> {
     const why = `request_id ${asked.id} was used before, and `;
     const unusable = async (what: string) => {
       const e = await unusableError(rec!.intent_id, `${why}${what}`);
@@ -689,8 +701,13 @@ export function createKit(opts: KitOptions): Kit {
     if (bound.request?.id !== asked.id || bound.request.terms_digest !== rec.terms_digest) {
       throw await unusable(`its record does not match intent ${id}`);
     }
-    if (rec.terms_digest !== asked.terms_digest) throw new IdempotencyConflictError(asked.id, id);
-    return { ...record.intent, request: { request_id: asked.id, replayed: true, ...(await standing(record, bound)), durable: store.durable !== false } };
+    const made = bound.request;
+    if (made.terms_digest !== digestUnder(made.network)) throw new IdempotencyConflictError(asked.id, id);
+    const now = await standing(record, bound);
+    if (made.network !== asked.network && !(now.state === "executed" || now.state === "uncertain" || now.state === "in_flight")) {
+      throw new IdempotencyConflictError(asked.id, id, `was made under the policy network ${made.network}; it is ${asked.network} now`);
+    }
+    return { ...record.intent, request: { request_id: asked.id, replayed: true, ...now, durable: store.durable !== false } };
   }
 
   /**
@@ -863,8 +880,8 @@ type BoundIntent = {
   /** prepare's verdict. Advisory at execute: a refusal stands, an ok is judged again. */
   verdict: { ok: boolean; refusals: Refusal[] };
   fee_disclosure: FeeDisclosure | null;
-  /** Only when prepare was given a request_id: the id, and the digest of the terms it was asked for. */
-  request?: { id: string; terms_digest: string };
+  /** Only when prepare was given a request_id: the id, the policy network then, and the digest of the terms asked for. */
+  request?: { id: string; network: string; terms_digest: string };
 };
 
 /**
