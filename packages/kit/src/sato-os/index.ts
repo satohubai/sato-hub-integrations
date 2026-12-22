@@ -18,6 +18,8 @@ import { join } from "node:path";
 import { payloadNetwork } from "../policy/payload-network.js";
 import { CHECK_FIRST } from "../intent/request.js";
 import { storeMessage } from "../send-errors.js";
+import { assertNotStopped } from "../stop.js";
+import type { StopCheck } from "../stop.js";
 import { canonicalJson, type PreparedIntent, type Receipt } from "../spec/index.js";
 import type { IntentStore, KitPreparedIntent, PreparedRequest, ReceiptLog } from "../types.js";
 import { KIT_USER_AGENT } from "../version.js";
@@ -216,6 +218,12 @@ export type ProposeOptions = {
    * `expired`, and a new request_id could then pay twice.
    */
   receipts?: Pick<ReceiptLog, "read">;
+  /**
+   * OPTIONAL (additive). The owner's stop, the one createKit was given
+   * (`fileStop(".sato")`). While it is on nothing is filed and the intent is not
+   * marked. Left out, a stop does not hold back a proposal.
+   */
+  stop?: StopCheck;
 };
 
 export type ProposeResult = {
@@ -347,6 +355,7 @@ export async function proposeIntent(prepared: KitPreparedIntent, opts: ProposeOp
   const url = `${base}${opts.mcpEndpoint ?? "/api/os/mcp"}`;
   const init = { method: "POST", headers: headers(opts.token), body: JSON.stringify(rpc), signal: AbortSignal.timeout(opts.timeoutMs ?? DEFAULT_TIMEOUT_MS) };
   if (opts.receipts) await assertNotEnded(prepared.intent_id, opts.receipts);
+  await assertNotStopped(opts.stop, (why) => `Intent ${prepared.intent_id} was not proposed: ${why}. Nothing was filed or signed.`);
   if (opts.intents) await markHandedOff(prepared, opts.intents); // last: only the call itself can still fail
   const res = await f(url, init);
   const json = (await res.json().catch(() => null)) as

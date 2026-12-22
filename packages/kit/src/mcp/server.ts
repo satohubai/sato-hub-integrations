@@ -46,6 +46,7 @@ import { doorMessage, sendErrorDetails } from "../send-errors.js";
 import { chosenModules, loadKitFromEnv, modeFromEnv } from "../config/index.js";
 import type { LoadKitOptions } from "../config/index.js";
 import { GRANT_MODULES, builtInModule, hasGrant, moduleErrorDetails, moduleGate } from "../modules.js";
+import { stopErrorDetails } from "../stop.js";
 import { KIT_USER_AGENT, KIT_VERSION } from "../version.js";
 
 export const SERVER_NAME = "sato-kit";
@@ -125,6 +126,7 @@ function ok(header: string, structured: Record<string, unknown>): CallToolResult
  * ("uncertain_send" | "sent_not_recorded"), `send_state`, `counted`,
  * `intent_id`, `receipt` and any hash or signature. A call that needs a module
  * this server was not started with has `code` "module_not_enabled" and `module`.
+ * One refused by the owner's stop has `code` "kit_stopped". No tool here ends a stop.
  */
 export const ERROR_META_KEY = "ai.satohub/error";
 
@@ -236,15 +238,15 @@ export function createKitMcpServer(kit: Kit, opts: KitMcpServerOptions = {}): Se
       }
     } catch (e) {
       const refusals = (e as { refusals?: unknown }).refusals;
-      return fail(doorMessage(e), sendErrorDetails(e) ?? moduleErrorDetails(e) ?? (Array.isArray(refusals) ? { refusals } : {}));
+      return fail(doorMessage(e), sendErrorDetails(e) ?? moduleErrorDetails(e) ?? stopErrorDetails(e) ?? (Array.isArray(refusals) ? { refusals } : {}));
     }
   });
 
   async function meta(name: string, args: Record<string, unknown>): Promise<CallToolResult> {
     if (name === "status") {
       const doc = await fetchActionsStatus(fetchImpl, statusUrl);
-      const s = buildStatus({ policy, tools: defs, signerKind: opts.signerKind ?? null, actionsStatus: doc, mode, modules });
-      return ok(`status: kit ${s.kit_version}, ${s.mode ? `mode ${s.mode}, ` : ""}${s.modules ? `modules ${s.modules.join(" + ")}, ` : ""}network ${s.network}, signer ${s.signer}, Sato Status ${s.status_source}`, s as unknown as Record<string, unknown>);
+      const s = buildStatus({ policy, tools: defs, signerKind: opts.signerKind ?? null, actionsStatus: doc, mode, modules, stop: await kit.stopState?.() });
+      return ok(`status: ${s.stopped ? "STOPPED (prepare and execute refuse; ending the stop is the owner's decision), " : ""}kit ${s.kit_version}, ${s.mode ? `mode ${s.mode}, ` : ""}${s.modules ? `modules ${s.modules.join(" + ")}, ` : ""}network ${s.network}, signer ${s.signer}, Sato Status ${s.status_source}`, s as unknown as Record<string, unknown>);
     }
     if (name === "actions_search") {
       const q = typeof args.query === "string" ? args.query : "";

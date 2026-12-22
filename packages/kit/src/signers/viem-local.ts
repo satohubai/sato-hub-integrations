@@ -26,7 +26,7 @@ import type { OdaChain, UnsignedEvmTx } from "../spec/index.js";
 import type { RpcProvider, Signer, TypedDataInput } from "../types.js";
 import { nativeCurrency } from "../actions/_util.js";
 import { described } from "./family.js";
-import { TEST_CHAIN_IDS, assertChainNameMatchesId, assertFromMatches, assertUnsignedEvmTx, beforeSigning, boundTypedDataChainId, isMainnetChainId } from "./shared.js";
+import { TEST_CHAIN_IDS, askBeforeBroadcast, assertChainNameMatchesId, assertFromMatches, assertUnsignedEvmTx, beforeSigning, boundTypedDataChainId, isMainnetChainId, lastChecks } from "./shared.js";
 
 export type ViemLocalSignerOptions = (
   | { privateKey: `0x${string}`; generate?: false; rpc: RpcProvider }
@@ -92,7 +92,7 @@ export function viemLocalSigner(opts: ViemLocalSignerOptions): Signer {
       return account.address;
     },
     async sendTransaction(tx: UnsignedEvmTx) {
-      const { wallet, chain } = await beforeSigning(async () => {
+      const { wallet, chain, sending } = await beforeSigning(async () => {
         assertUnsignedEvmTx(tx);
         assertFromMatches(tx, account.address);
         const client = rpc(tx.chain as OdaChain);
@@ -111,22 +111,26 @@ export function viemLocalSigner(opts: ViemLocalSignerOptions): Signer {
           nativeCurrency: nativeCurrency(tx.chain),
           rpcUrls: { default: { http: [] } },
         });
+        const checks = lastChecks(tx);
+        const { request, sending } = askBeforeBroadcast((args) => client.request(args), checks);
         const wallet = createWalletClient({
           account,
           chain,
-          transport: custom({ request: (args: any) => client.request(args) }),
+          transport: custom({ request }),
         });
-        return { wallet, chain };
+        await checks?.beforeSigning(); // the last step: the RPC above can take a while
+        return { wallet, chain, sending };
       });
       // viem reads the nonce, gas and fees, signs and broadcasts in this one
-      // call, so an error from it does not prove that nothing was sent.
-      const hash = await wallet.sendTransaction({
+      // call, so an error from it does not prove that nothing was sent. The
+      // stop is asked again between the signature and the broadcast.
+      const hash = await sending(() => wallet.sendTransaction({
         account,
         chain,
         to: tx.to as `0x${string}`,
         data: tx.data as `0x${string}`,
         value: BigInt(tx.value),
-      });
+      }));
       return { tx_hash: hash };
     },
     async signTypedData(td: TypedDataInput) {

@@ -1,10 +1,15 @@
 // CLI builder owns this file.
 // runCli(argv, io) → exit code: 0 ok, 2 refused by policy, 1 error.
-// Commands: read | prepare | execute --intent <id> | mcp [--toolsets] | doctor; all take --json.
+// Commands: read | prepare | execute --intent <id> | mcp [--toolsets] | doctor | stop | resume; all take --json.
+//
+// `resume` is the only way in this package to end a stop. The CLI cannot tell
+// who types it: an agent with a shell in the project's folder can too.
 //
 // Cold start matters (npx sato-kit --help must answer in well under 10 s), so
 // this file imports nothing heavy at the top: the config loader (viem), the
 // tool surface and the MCP server are loaded only by the command that needs them.
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { KIT_VERSION } from "../version.js";
 // drift.ts imports only node:fs and node:path, so it is cheap to load eagerly for its formatter.
 import { driftLines } from "./drift.js";
@@ -15,6 +20,9 @@ import type { SendErrorDetails } from "../send-errors.js";
 // modules.ts imports nothing.
 import { AUTOMATION_NOTE, hasGrant, moduleErrorDetails, moduleGate } from "../modules.js";
 import type { KitModule } from "../modules.js";
+// stop.ts imports nothing.
+import { stopErrorDetails, stoppedField } from "../stop.js";
+import type { StoppedField } from "../stop.js";
 import type { AnyAction } from "../types.js";
 
 export type CliIo = {
@@ -42,9 +50,9 @@ Usage:
   sato-kit read <action> --input '<json>'      run a read-only action
   sato-kit prepare <action> --input '<json>'   build an intent; nothing is signed
   sato-kit execute --intent <intent_id>        hand one prepared intent to the signer
-  sato-kit mcp [--mode research|trade] [--toolsets default|all]
-                                               local MCP server over stdio
+  sato-kit mcp [--mode research|trade] [--toolsets default|all]  local MCP server over stdio
   sato-kit doctor                              check config, Sato Status and template drift
+  sato-kit stop | resume                       stop this folder's kit; only its owner should resume it
 
 <action> is an action id (swap.prepare) or a tool name (swap_prepare).
 mcp --mode: research reads and quotes only; trade also has the prepare tools and
@@ -62,8 +70,8 @@ Config: ./policy.json, ./.sato/, SATO_RPC_URL_<CHAIN>, SATO_SIGNER, SATO_MODULES
 Exit: 0 ok, 2 refused by policy, 1 error.
 `;
 
-type Command = "read" | "prepare" | "execute" | "mcp" | "doctor";
-const COMMANDS: readonly Command[] = ["read", "prepare", "execute", "mcp", "doctor"];
+type Command = "read" | "prepare" | "execute" | "mcp" | "doctor" | "stop" | "resume";
+const COMMANDS: readonly Command[] = ["read", "prepare", "execute", "mcp", "doctor", "stop", "resume"];
 
 /** Value flags each command accepts (--json is accepted everywhere). */
 const VALUE_FLAGS: Record<Command, readonly string[]> = {
@@ -74,6 +82,8 @@ const VALUE_FLAGS: Record<Command, readonly string[]> = {
   execute: ["--intent"],
   mcp: ["--mode", "--modules", "--toolsets", "--policy", "--rpc"],
   doctor: ["--policy", "--rpc", "--modules"],
+  stop: [],
+  resume: [],
 };
 
 type Refusal = { rule: string; limit: string; observed: string; message: string };
@@ -155,6 +165,8 @@ function toCliError(e: unknown): CliError {
   if (sent) return new CliError(sent.code, message, EXIT_ERROR, undefined, sent);
   const outside = moduleErrorDetails(e);
   if (outside) return new CliError(outside.code, message, EXIT_ERROR, undefined, undefined, outside.module);
+  const stopped = stopErrorDetails(e);
+  if (stopped) return new CliError(stopped.code, message);
   const refusals = refusalsOf(e);
   if (refusals) return new CliError("refused", message, EXIT_REFUSED, refusals);
   if (/refused by the policy pre-flight/.test(message)) return new CliError("refused", message, EXIT_REFUSED);
@@ -229,6 +241,51 @@ async function cmdExecute(p: Parsed, io: CliIo): Promise<Out> {
   return { receipt };
 }
 
+/**
+ * The project's .sato/, where config/index.ts has it too. Spelled out so that
+ * stop, resume and doctor's stop line need no config: a broken policy, a wrong
+ * setting or a missing package must not keep an owner from stopping the kit.
+ */
+const satoDirOf = (io: CliIo) => join(io.cwd, ".sato");
+
+async function cmdStop(p: Parsed, io: CliIo): Promise<Out> {
+  if (p.positionals.length > 0) throw new CliError("usage", `unexpected argument "${p.positionals[0]}"; stop takes none`);
+  const { STOP_FILE, readStop, setStop } = await import("../intent/stop-file.js");
+  const dir = satoDirOf(io);
+  const newHere = !existsSync(dir);
+  const was = await readStop(dir);
+  let failed: unknown = null;
+  if (!was.stopped) await setStop(dir).catch((e: unknown) => { failed = e; });
+  const now = await readStop(dir); // what the kits in this folder will read
+  if (!now.stopped) {
+    throw new CliError("stop_failed", `this folder's kit is NOT stopped: the stop could not be written${failed ? ` (${doorMessage(failed)})` : ""}. ` +
+      "Close the programs that use the kit, or take its signer away, until it can be.");
+  }
+  return {
+    result: {
+      ...stoppedResult(was.stopped, true, io),
+      reason: now.reason,
+      ...(now.since ? { since: now.since } : {}),
+      file: join(dir, STOP_FILE),
+      ...(newHere ? { note: "there was no .sato/ folder here before: check that this is the folder the kit runs in" } : {}),
+    },
+  };
+}
+
+async function cmdResume(p: Parsed, io: CliIo): Promise<Out> {
+  if (p.positionals.length > 0) throw new CliError("usage", `unexpected argument "${p.positionals[0]}"; resume takes none`);
+  const { STOP_FILE, endStop, readStop } = await import("../intent/stop-file.js");
+  const dir = satoDirOf(io);
+  let failed: unknown = null;
+  const was = await endStop(dir).catch((e: unknown) => { failed = e; return null; });
+  if (was === null || (await readStop(dir)).stopped) {
+    throw new CliError("stop_not_ended", `this folder's kit is still stopped: ${failed ? `the stop could not be removed (${doorMessage(failed)})` : "it was stopped again at the same moment"}. See ${join(dir, STOP_FILE)}.`);
+  }
+  return { result: stoppedResult(was.stopped, false, io) };
+}
+
+const stoppedResult = (was_stopped: boolean, stopped: boolean, io: CliIo) => ({ stopped, was_stopped, folder: io.cwd });
+
 async function readActionsStatus(fetchFn: typeof fetch | undefined): Promise<{ doc: unknown | null; reason?: string; url: string; source: string | null }> {
   const { readActionsStatusDoc } = await import("../surface/index.js");
   const f = fetchFn ?? globalThis.fetch;
@@ -277,6 +334,8 @@ async function cmdDoctor(p: Parsed, io: CliIo): Promise<Out> {
   } catch (e) {
     policy = { valid: false, error: doorMessage(e) };
   }
+  // Read here, not from the kit: it also counts when the policy above did not load. A research process does not look in .sato/.
+  const stop = modules && !hasGrant(modules) ? undefined : await (await import("../intent/stop-file.js")).readStop(satoDirOf(io));
   const s = await statusP;
   const drift = await driftP;
   const rows = status
@@ -286,6 +345,7 @@ async function cmdDoctor(p: Parsed, io: CliIo): Promise<Out> {
     result: {
       kit_version: KIT_VERSION,
       node_version: process.versions.node,
+      ...stoppedField(stop),
       policy,
       network,
       signer,
@@ -303,6 +363,12 @@ async function cmdDoctor(p: Parsed, io: CliIo): Promise<Out> {
   };
 }
 
+function stopLine(s: StoppedField["stopped"]): string[] {
+  if (!s) return [];
+  const why = s.reason === "owner" ? ` since ${s.since}` : ": the stop file cannot be read or is not what the kit writes, which counts as stopped";
+  return [`STOPPED${why}. prepare and execute refuse; reads work. Only the owner should end it (sato-kit resume).`];
+}
+
 function human(command: Command, out: Out): string {
   if (command === "doctor") {
     const r = out.result as Out & { actions: Array<Out> };
@@ -312,6 +378,7 @@ function human(command: Command, out: Out): string {
     const noSigner = modules && !hasGrant(modules) ? "not looked for (no enabled module prepares anything)" : "none configured (prepare works; execute refuses)";
     const lines = [
       `sato-kit ${r.kit_version} on node ${r.node_version}`,
+      ...stopLine(r.stopped as StoppedField["stopped"]),
       ...(modules ? [`modules: ${modules.join(", ")}`] : []),
       `policy: ${pol.valid ? (pol.path ?? "default (no policy.json)") : `INVALID — ${pol.error}`}`,
       `network: ${r.network ?? "unknown"}`,
@@ -324,6 +391,22 @@ function human(command: Command, out: Out): string {
     }
     if (r.drift) lines.push(...driftLines(r.drift as DriftReport));
     return lines.join("\n") + "\n";
+  }
+  if (command === "stop") {
+    const r = out.result as { was_stopped: boolean; since?: string; folder: string; note?: string };
+    return [
+      `${r.was_stopped ? "Already stopped" : "Stopped"}: the kit in ${r.folder}${r.since ? `, since ${r.since}` : ""}.`,
+      "Every process that uses this folder with this version or a later one now refuses to prepare and execute. Older versions do not look.",
+      "What was already handed to a signer or sent cannot be called back. Reads, status and receipts still work.",
+      "The owner ends it here with: sato-kit resume",
+      ...(r.note ? [`Note: ${r.note}.`] : []),
+    ].join("\n") + "\n";
+  }
+  if (command === "resume") {
+    const r = out.result as { was_stopped: boolean; folder: string };
+    return r.was_stopped
+      ? `The stop has ended: the kit in ${r.folder} can prepare and execute again.\nAn intent prepared before the stop can run too, until it expires.\n`
+      : `The kit in ${r.folder} was not stopped. Nothing changed.\n`;
   }
   return JSON.stringify(out.result ?? out.intent ?? out.receipt, null, 2) + "\n";
 }
@@ -361,6 +444,8 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     const out = command === "read" ? await cmdRead(p, io)
       : command === "prepare" ? await cmdPrepare(p, io)
       : command === "execute" ? await cmdExecute(p, io)
+      : command === "stop" ? await cmdStop(p, io)
+      : command === "resume" ? await cmdResume(p, io)
       : await cmdDoctor(p, io);
     io.stdout(json ? JSON.stringify({ ok: true, command, ...out }) + "\n" : human(command, out));
     return EXIT_OK;

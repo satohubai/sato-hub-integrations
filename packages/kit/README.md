@@ -235,15 +235,86 @@ the reason, so a rule the provider cannot express is never silently dropped.
 sato-kit read <action> --input '<json>'      run a read-only action
 sato-kit prepare <action> --input '<json>'   build an intent; nothing is signed
 sato-kit execute --intent <intent_id>        hand one prepared intent to the signer
-sato-kit mcp [--mode research|trade] [--toolsets default|all]
-                                             local MCP server over stdio
+sato-kit mcp [--mode research|trade] [--toolsets default|all]  local MCP server over stdio
 sato-kit doctor                              check config, Sato Status and template drift
+sato-kit stop | resume                       stop this folder's kit; only its owner should resume it
 ```
 
 Config comes from the working directory: `policy.json` (absent means the default policy, network
 `fork`), `.sato/` (intents, intent secret, receipts), `SATO_RPC_URL_<CHAIN>` per chain, and
 `SATO_SIGNER=viem-local-fork` (fork network only) for a local signer. `read`, `prepare`, `mcp` and
 `doctor` take `--modules`; `SATO_MODULES` holds for every command.
+
+### Stopping the kit
+
+```sh
+sato-kit stop      # run it in the folder that holds .sato/
+sato-kit resume    # ends the stop
+```
+
+`stop` writes `.sato/stop.json`. From then on `prepare` and `execute` refuse in every process that uses that
+folder with this version or a later one, also for an intent that was prepared and approved before. The code
+is `kit_stopped` (`KitStoppedError`; the CLI exits 1). Nothing has to be restarted. It is a local file: Sato
+Hub is not asked, so it works when the Hub cannot be reached. It needs no valid `policy.json` or settings.
+
+- **What keeps working:** reads, quotes, `status` and `doctor` (both say that the kit is stopped), and
+  receipts. A repeated `request_id` still gives back its intent and state. An uncertain send stays uncertain
+  and counted, through the stop and after it, and is not run again.
+- **When in doubt, it is stopped.** Any file, folder or link of that name counts as a stop, whatever is in
+  it. So does an error on the way to it. Only a `.sato/` folder without it, or no such folder, means not
+  stopped. Deleting `.sato/` therefore ends a stop.
+- **`resume` is the only command that ends a stop.** No MCP tool or adapter tool does, and the package exports
+  no function for it. **The CLI cannot tell who types it.** An agent with a shell in the folder, or one that
+  can write there, can end the stop too. If yours can, also stop it where it cannot reach: close it, or take
+  the key or the provider's permission away.
+- **After `resume`, an intent prepared before the stop can still run until it expires** (`intent_ttl_s` in the
+  policy). To rule that out, wait that long before you resume.
+- **Versions without this feature ignore the file.** 0.1.1 is one. `sato-kit doctor` on such a version says
+  nothing about a stop. Close or upgrade those processes.
+- **It covers one folder on one machine.** A copy of the project, or another machine with the same wallet, has
+  its own.
+
+**When the stop is read.** From the disk each time, never from memory:
+
+1. at `prepare`, before the payload is built, and again before the intent is stored;
+2. at `execute`, just before the intent is reserved. Refused here, it stays unused and nothing is written;
+3. as the last step before the signer is called. Refused here, nothing is signed, a `refused` receipt is
+   written and the USD is released, but the intent is out of use: prepare a new one;
+4. between signing and sending, where this package does the sending. Refused here, nothing is sent, but a
+   signature exists. The kit calls that an uncertain send: `UncertainSendError`, with the USD counted.
+
+The intent's expiry is read again at step 3 as well, stop or no stop. A signature made in time is still sent.
+
+**What a stop cannot call back** is whatever was handed on before it was set. How long that is depends on the
+signer:
+
+| Signer | Last read before signing | Last read before sending |
+| --- | --- | --- |
+| `viemLocalSigner` | after its chain id check, before viem reads the nonce and gas and signs | just before the broadcast |
+| `owsSigner` | just before the kit calls it | just before the broadcast |
+| `solanaLocalSigner` | after its devnet check, just before it signs | just before it sends |
+| `cdpSigner` | just before the kit calls it | none: Coinbase signs and sends in one call |
+| `humanApprove(signer)` | after the person says yes, then as the wrapped signer | as the wrapped signer |
+| a signer of your own | just before the kit calls it | only for what the kit sends itself |
+
+The kit itself sends a Solana transaction that a signer only signed, and a Safe proposal: it reads the stop
+just before each. A broadcast that has started is not stopped, and neither is a signature that was already
+returned to you: typed data without a `submit` block can be used by whoever holds it. A wrapper of your own
+that passes a copy of the payload to one of these signers loses the reads inside that signer. The kit's own
+read before it calls your wrapper stays.
+
+**In code.** `loadKitFromEnv` always reads the stop. `createKit` is not told a project folder, so a kit you build
+yourself has no stop until you pass one, custom stores or not:
+
+```ts
+import { createKit, fileStop } from "@satohub/kit";
+
+const kit = createKit({ policy, rpc, signer, actions, intents, receipts, secret, stop: fileStop(".sato") });
+```
+
+`stop` can also be a function of your own that returns `{ stopped: false }`. Any other answer, or an error, counts
+as stopped. `kit.stopState()` says what it is now, and `setStop(".sato")` sets one. A kit with only the
+`research` module prepares nothing and does not look for a stop.
 
 ### Modules
 
@@ -521,12 +592,16 @@ Also expect:
 - **`execute` has new errors and codes.** See "Spending limits in the library" above and "Host
   adapters: envelope and error codes" below.
 
+- **`execute` reads the intent's expiry a second time, just before the signer.** With `humanApprove` that is
+  after the person's yes: an approval given after the intent expired is refused, with nothing signed. 0.1.x
+  read the expiry once, before the approval, and signed. Raise `intent_ttl_s` if your approvals take longer.
+
 See CHANGELOG for every change.
 
 ## Recommended .gitignore
 
 The file intent store and the intent HMAC secret live under `.sato/` by default
-(`intents/`, `intent.key`, mode 0600). Keep them out of version control:
+(`intents/`, `intent.key`, mode 0600), and so does `stop.json` while the kit is stopped. Keep them out of version control:
 
 ```gitignore
 .sato/
@@ -573,7 +648,7 @@ Its actions read arguments from `options.parameters` (then
 
 Error codes: `unknown_tool`, `invalid_input`, `policy_refused`,
 `approval_required`, `approval_denied`, `not_configured`, `uncertain_send`,
-`sent_not_recorded`, `module_not_enabled`, `error`. A policy refusal lists each
+`sent_not_recorded`, `module_not_enabled`, `kit_stopped`, `error`. A policy refusal lists each
 `{ rule, limit, observed }`. `execute` takes `{ intent_id }` and nothing else,
 and every host asks a person before it runs.
 
@@ -761,8 +836,9 @@ name it. Chat-only surfaces (Claude.ai, ChatGPT) cannot run the kit, and the plu
 
 In live mode an agent can send prepared intents to a self-hosted Sato OS for a person's approval and signing there, instead of signing locally. `attachToSatoOs({ baseUrl, name, goal, walletAddresses, chains })` attaches the agent and stores its scoped token in `.sato/sato-os.json` (mode 0600, gitignored; never returned or printed). `proposeIntent(prepared, { baseUrl, token })` files the intent (unsigned payload, summary, policy verdict, simulation, fee disclosure) through Sato OS's `sato_os_create_action_proposal` tool and returns `{ proposal_id, status }`. A refused or expired intent is never sent. Neither is a mainnet payload unless the intent's `policy_network` is `mainnet`, that is, it was prepared under a policy with `"network": "mainnet"`: under the default `fork` policy an intent can carry a real mainnet chain name, and Sato OS would act on it. An intent with no `policy_network` counts as not mainnet. `proposeIntent` reads the object it is given; it cannot check that nobody edited it. Pass the kit's intent store as `intents` to have the kit know about the hand-off (required for an intent made with a `request_id`): the intent is marked in the store before the call, so `execute` and a second proposal refuse it, its `request_id` reads `uncertain`, and its USD value counts in the daily total. That stays so if the call fails, because the proposal may have arrived. Without `intents`, the kit does not know, and `execute` can still send the same intent. Nothing in this path signs or broadcasts.
 
-Three limits:
+Four limits:
 
+- **Pass the kit's stop as `stop` too** (`stop: fileStop(".sato")`). While it is on, nothing is filed. Without it, a stop does not hold a proposal back. A proposal that was already filed can still be approved and signed in Sato OS.
 - **Pass `prepare`'s result unchanged, or always pass `intents`.** The `request` field is all that says an intent was made with a `request_id`. If your code drops it (a copy, a schema that strips unknown keys) and passes no `intents`, the kit cannot detect that and files the intent without marking it.
 - **Pass the kit's receipts as `receipts` too.** `proposeIntent(prepared, { baseUrl, token, intents, receipts: kit.receipts })` files nothing when a receipt says the intent was refused, expired or sent, when the log has no receipt of it, or when the log cannot be read. Where a directory cannot be synced, a power cut can lose the "used" mark in `intents` and keep the receipt. Without it, that case is not covered: an intent the kit already took out of use can still be filed, while its `request_id` goes on reading `not_sent` or `expired`. A new `request_id` would then pay a second time.
 - **The daily total covers a proposal only through the UTC day its intent expires,** even if a person approves it in Sato OS later. The hand-off does not check `max_usd_per_day`: it files an intent that `execute` would refuse for the cap.

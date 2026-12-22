@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { PolicyNetwork } from "../spec/index.js";
 import type { CreateKitOptions, Kit, RpcProvider, Signer } from "../types.js";
 import { createKit } from "../kit.js";
+import { fileStop } from "../intent/stop-file.js";
 import { fileIntentStore, loadOrCreateIntentSecret } from "../intent/store.js";
 import { fileReceiptLog } from "../receipts/log.js";
 import { KitConfigError } from "./index.js";
@@ -33,6 +34,7 @@ export async function loadGrantKit(
     signer: signer ?? undefined,
     intents: fileIntentStore(join(at.satoDir, "intents")),
     receipts: fileReceiptLog(join(at.satoDir, "receipts.jsonl")),
+    stop: fileStop(at.satoDir),
   });
   return { kit, signer };
 }

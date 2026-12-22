@@ -12,7 +12,7 @@
 import type { OdaChain, UnsignedEvmTx, UnsignedSolanaTx } from "../spec/index.js";
 import type { AnySigner, Signer, SolanaSigner, TypedDataInput } from "../types.js";
 import { described } from "./family.js";
-import { SignerNotSentError, beforeSigning } from "./shared.js";
+import { SignerNotSentError, beforeSigning, lastChecks, withLastChecks } from "./shared.js";
 
 export type ApprovalSummary =
   | { kind: "evm_tx"; signer: Signer["kind"]; tx: UnsignedEvmTx }
@@ -40,11 +40,17 @@ async function approved(approve: ApproveFn, s: ApprovalSummary): Promise<boolean
   }
 }
 
-/** The wrapper's own copy of `payload`, once `approve` has said yes to another. Throws when it does not. */
-async function cleared<T>(approve: ApproveFn, payload: T, what: string, summary: (shown: T) => ApprovalSummary): Promise<T> {
+/**
+ * The wrapper's own copy of `payload`, once `approve` has said yes to another.
+ * Throws when it does not. A person can take minutes, so for a payload from the
+ * kit the owner's stop and the intent's expiry are asked again after the yes.
+ */
+async function cleared<T extends object>(approve: ApproveFn, payload: T, what: string, summary: (shown: T) => ApprovalSummary): Promise<T> {
   const own = await beforeSigning(() => structuredClone(payload));
   if (!(await approved(approve, summary(structuredClone(own))))) throw new ApprovalRefusedError(what);
-  return own;
+  const checks = lastChecks(payload);
+  await checks?.beforeSigning();
+  return withLastChecks(own, checks);
 }
 
 /**

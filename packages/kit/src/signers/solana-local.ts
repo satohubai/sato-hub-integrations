@@ -22,7 +22,7 @@ import type { UnsignedSolanaTx } from "../spec/index.js";
 import type { SignedSolanaTx, SolanaRpcProvider, SolanaSigner } from "../types.js";
 import { SOLANA_DEVNET_GENESIS_HASH, SOLANA_MAINNET_GENESIS_HASH, sendSignedSolanaTx } from "../solana/index.js";
 import { described } from "./family.js";
-import { afterSigning, beforeSigning } from "./shared.js";
+import { afterSigning, beforeSigning, lastChecks } from "./shared.js";
 
 export type SolanaLocalSignerOptions = (
   | { secretKey: Uint8Array; generate?: false }
@@ -97,7 +97,11 @@ export function solanaLocalSigner(opts: SolanaLocalSignerOptions): SolanaLocalSi
     testOnly: true,
     publicKey,
     async signSolanaTransaction(tx: UnsignedSolanaTx) {
-      return sign(await beforeSigning(() => readyToSign(tx)));
+      return sign(await beforeSigning(async () => {
+        const ready = await readyToSign(tx);
+        await lastChecks(tx)?.beforeSigning();
+        return ready;
+      }));
     },
     async sendSolanaTransaction(tx: UnsignedSolanaTx) {
       const { rpc, ready } = await beforeSigning(async () => {
@@ -109,10 +113,17 @@ export function solanaLocalSigner(opts: SolanaLocalSignerOptions): SolanaLocalSi
           const what = genesis === SOLANA_MAINNET_GENESIS_HASH ? "the mainnet-beta genesis hash" : `genesis hash ${String(genesis)}`;
           throw new Error(`solanaLocalSigner: the RPC reports ${what}, not the devnet genesis hash; refusing`);
         }
-        return { rpc, ready: await readyToSign(tx) };
+        const ready = await readyToSign(tx);
+        await lastChecks(tx)?.beforeSigning(); // the last step: the RPC above can take a while
+        return { rpc, ready };
       });
       const signed = await sign(ready);
-      return { signature: await afterSigning(() => sendSignedSolanaTx(rpc, signed)) };
+      return {
+        signature: await afterSigning(async () => {
+          await lastChecks(tx)?.beforeSending();
+          return sendSignedSolanaTx(rpc, signed);
+        }),
+      };
     },
   };
   return described(signer, {

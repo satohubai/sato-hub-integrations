@@ -17,6 +17,10 @@
 // A caller may give prepare a `request_id`: one id makes one intent, ever, and
 // the same id with the same terms gives that intent and its state back.
 //
+// The owner's stop (`stop`, see stop.ts) is asked at prepare, just before the
+// intent is consumed, just before the signer is called and before anything the
+// kit itself sends. Reads and receipts never ask it.
+//
 // Secret: pass `secret` (or `intentSecret`), e.g. from loadOrCreateIntentSecret.
 // Without one the kit uses a random per-process secret, and prepared intents
 // then do not survive a restart.
@@ -64,7 +68,9 @@ import { evaluatePreflight } from "./policy/preflight.js";
 import { bnbPayloadRefusal, chainMismatchRefusal, payloadNetwork, unknownKindReason } from "./policy/payload-network.js";
 import { simulateTx } from "./actions/tx_simulate.js";
 import { ActionRefusedError } from "./actions/_util.js";
-import { SignerNotSentError, isProvenNotSent } from "./signers/shared.js";
+import { SignerNotSentError, isProvenNotSent, withLastChecks } from "./signers/shared.js";
+import type { LastChecks } from "./signers/shared.js";
+import { assertNotStopped, stopState } from "./stop.js";
 import { evmSigner, submitterOf, supportsText } from "./signers/family.js";
 import {
   assertEvmAccount, assertReadableTransaction, assertSolanaAccount, assertTypedDataSigner,
@@ -337,24 +343,26 @@ export function createKit(opts: KitOptions): Kit {
    * signTypedData, then the Safe Transaction Service POST when `submit` is set.
    * With a submit block: returns the safeTxHash. Without one: returns the
    * signature itself, so it lands on the receipt instead of being lost.
-   * `at()` marks the stage: "signer" just before the payload reaches the signer,
-   * "after" once the signer call has returned. What it returned is checked after
-   * that mark, so a bad return is an uncertain send. The signer gets its own copy
-   * of the payload, here and in every other call, made before "signer": `u` stays
-   * what the kit asked for, whatever the signer does to its copy.
+   * `go` marks the stage: `toSigner` just before the payload reaches the signer
+   * (after the last checks), `returned` once the signer call has returned. What it
+   * returned is checked after that mark, so a bad return is an uncertain send. The
+   * signer gets its own copy of the payload, here and in every other call, made
+   * before `toSigner`: `u` stays what the kit asked for, whatever the signer does
+   * to its copy.
    */
   async function executeTypedData(
     u: UnsignedTypedData,
     signer: Signer,
-    at: (s: SendStage) => void,
+    go: Dispatch,
   ): Promise<{ safe_tx_hash: string } | { typed_data_signature: string }> {
     await assertTypedDataSigner(signer, u);
     const theirs = structuredClone({ domain: u.domain, types: u.types, primaryType: u.primaryType, message: u.message });
-    at("signer");
+    await go.toSigner(theirs);
     const returned: unknown = await signer.signTypedData(theirs);
-    at("after");
+    go.returned();
     const signature = await typedDataSignature(signer, u, returned);
     if (!u.submit) return { typed_data_signature: signature };
+    await go.beforeSending();
     const safe_tx_hash = await proposeToSafeTxService(u, signature, {
       fetch: ctx.fetch, userAgent: ctx.userAgent, apiKey: safeApiKeyFor(ctx.safeTxService, u.submit.url),
     });
@@ -373,27 +381,29 @@ export function createKit(opts: KitOptions): Kit {
   }
 
   /** Sends by solanaRoute, after the account check. The kit sends only the message it asked to be signed. */
-  async function executeSolana(id: string, u: UnsignedSolanaTx, signer: AnySigner, at: (s: SendStage) => void): Promise<string> {
+  async function executeSolana(id: string, u: UnsignedSolanaTx, signer: AnySigner, go: Dispatch): Promise<string> {
     const accountStated = await assertSolanaAccount(signer, u, id);
     const theirs = structuredClone(u);
     if (solanaRoute(signer) === "send") {
-      at("signer");
+      await go.toSigner(theirs);
       const returned: unknown = await signer.sendSolanaTransaction!(theirs);
-      at("after");
+      go.returned();
       return sentSignature(accountStated, u, returned);
     }
     assertReadableTransaction(u, id);
     const rpc = ctx.solanaRpc!(u.chain); // before signing: a missing RPC then provably sent nothing
-    at("signer");
+    await go.toSigner(theirs);
     const returned: unknown = await signer.signSolanaTransaction!(theirs);
-    at("after");
+    go.returned();
     const signed = signedTransaction(u, returned);
+    await go.beforeSending();
     return rpcSignature(await sendSignedSolanaTx(rpc, signed), signed);
   }
 
   return {
     receipts,
     ...(gate ? { modules: gate.modules } : {}),
+    ...(opts.stop !== undefined ? { stopState: () => stopState(opts.stop!) } : {}),
 
     read: (id, input) => read(id, input, ctx),
 
@@ -414,6 +424,8 @@ export function createKit(opts: KitOptions): Kit {
         const earlier = await requestRecord(request_id);
         if (earlier) return await replay(earlier, request, digestUnder);
       }
+      const notStopped = () => assertNotStopped(opts.stop, (why) => `action "${id}" was not prepared: ${why}. Nothing was stored or signed.`);
+      await notStopped();
       let built;
       try {
         built = await a.build(input, ctx);
@@ -511,6 +523,7 @@ export function createKit(opts: KitOptions): Kit {
       // expires_at_ms stays in the record for stores and readers built on 0.1.x; execute does not read it.
       const record: IntentRecord = { intent, params: bound, params_digest, unsigned, nonce, expires_at_ms };
       const status = verdict.ok ? "prepared" : "refused";
+      await notStopped(); // again: the build and the simulation can take a while
       if (!request) {
         await store.put(record);
         await writeReceipt(record, status, null, "none");
@@ -578,7 +591,10 @@ export function createKit(opts: KitOptions): Kit {
       //      what prepare refused, or this signer or store cannot do;
       //   5. the CURRENT policy against the bound facts and the day's total
       //      (reserved and uncertain sends included), and against the network the
-      //      payload itself is for, then consume the intent.
+      //      payload itself is for;
+      //   6. the owner's stop: refused, writing nothing, and the intent stays unused. Last, so an intent that
+      //      cannot run anyway gives its own reason. Then consume the intent.
+      // The stop and the expiry are asked once more just before the signer (see dispatchReserved).
       // The consumed intent is the reservation: it counts until its outcome
       // receipt says otherwise.
       let reserved = false;
@@ -629,6 +645,7 @@ export function createKit(opts: KitOptions): Kit {
             `The payload is for a mainnet, or does not name a test chain, and the policy network is ${policy.network}. Nothing was signed.`)];
           throw Object.assign(new Error(`intent ${id} was refused by the current policy at execute: ${refusalList(refusals)}`), { refusals });
         }
+        await assertNotStopped(opts.stop, (why) => `intent ${id} was not signed: ${why}. Nothing was signed or sent, and the intent is still unused.`);
         const once = await store.consume(id);
         if (!once) throw alreadyUsed();
         inFlight.set(id, boundUsd(record));
@@ -966,19 +983,38 @@ export function createKit(opts: KitOptions): Kit {
     // return that does not match the payload, the Safe POST, the RPC send) can
     // prove it. Nothing here ever resends.
     let stage: SendStage = "before";
-    const at = (s: SendStage) => { stage = s; };
+    const under = (record.params as BoundIntent).request ? " under a new request_id" : "";
+    const last: LastChecks = {
+      async beforeSigning() {
+        await assertNotStopped(opts.stop, (why) => `intent ${id} was not signed: ${why}. Nothing was signed or sent. This intent is out of use; once the stop has ended, prepare a new one${under}.`);
+        if (!(clock() < Date.parse(record.intent.expires_at))) {
+          throw new SignerNotSentError(`intent ${id} expired at ${record.intent.expires_at}, before it was signed; nothing was signed or sent; prepare a new intent${under}`);
+        }
+      },
+      // Only the stop: a signature made in time is not held back by the intent's expiry.
+      beforeSending: () => assertNotStopped(opts.stop, (why) => `the kit did not send what was signed: ${why}`, false),
+    };
+    const go: Dispatch = {
+      async toSigner(theirs) {
+        await last.beforeSigning(); // the last step before the signer: nothing is awaited after it
+        withLastChecks(theirs, last);
+        stage = "signer";
+      },
+      returned() { stage = "after"; },
+      beforeSending: last.beforeSending,
+    };
     let ref: SendReference;
     try {
       if (u.kind === "typed_data") {
-        ref = await executeTypedData(u, signer as Signer, at); // assertExecutable asked for the EVM family
+        ref = await executeTypedData(u, signer as Signer, go); // assertExecutable asked for the EVM family
       } else if (u.kind === "solana_tx") {
-        ref = { signature: await executeSolana(id, u, signer, at) };
+        ref = { signature: await executeSolana(id, u, signer, go) };
       } else if (u.kind === "evm_tx") {
         const accounts = await assertEvmAccount(signer, u, id);
         const theirs = structuredClone(u);
-        at("signer");
+        await go.toSigner(theirs);
         const returned: unknown = await (signer as Signer).sendTransaction(theirs);
-        at("after");
+        go.returned();
         ref = { tx_hash: evmHash(returned, accounts) };
       } else {
         throw new Error(`intent ${id} is an ${u.kind}, which execute does not send`); // refused by assertExecutable already
@@ -1013,6 +1049,16 @@ export function createKit(opts: KitOptions): Kit {
 
 /** Where a send stands: not at the signer yet, inside the signer call, or past it with a signature in hand. */
 type SendStage = "before" | "signer" | "after";
+
+/** One dispatch: the only way from "before" to "signer" runs the last checks. */
+type Dispatch = {
+  /** Asks the last checks, puts them beside the signer's copy and marks "signer". */
+  toSigner(theirs: object): Promise<void>;
+  /** Marks "after". */
+  returned(): void;
+  /** Before the kit itself sends what was signed. */
+  beforeSending(): Promise<void>;
+};
 
 /**
  * Version of the object bound into params_digest. 0.1.x bound only

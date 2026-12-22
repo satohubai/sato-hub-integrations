@@ -20,6 +20,7 @@ import type {
   UnsignedSolanaTx,
 } from "./spec/index.js";
 import type { KitModule } from "./modules.js";
+import type { StopCheck, StopState } from "./stop.js";
 
 /** Wall clock in epoch milliseconds. Injected so tests are deterministic. */
 export type Clock = () => number;
@@ -422,11 +423,22 @@ export type CreateKitOptions = {
    * wider kit included. Fixed for the life of the kit.
    */
   modules?: readonly KitModule[];
+  /**
+   * OPTIONAL (additive): the owner's stop, usually `fileStop(".sato")`. Asked
+   * before an intent is made, before it is reserved, as the last step before the
+   * signer is called, and before the kit sends what was signed. Anything but
+   * `{ stopped: false }`, an error included, stops the kit. Left out, this kit
+   * has no stop and does not see one that `sato-kit stop` set: createKit is not
+   * told a project folder. `loadKitFromEnv` and the CLI always pass it.
+   */
+  stop?: StopCheck;
 };
 
 export type Kit = {
   /** The chosen modules, research included. Absent when none were chosen. */
   readonly modules?: readonly KitModule[];
+  /** Whether the owner's stop is on, asked now. Never throws. Absent on a kit without `stop`. */
+  readonly stopState?: () => Promise<StopState>;
   read<O = unknown>(id: string, input: unknown): Promise<O>;
   prepare(id: string, input: unknown, opts?: PrepareOptions): Promise<PreparedRequest>;
   execute(req: ExecuteRequest): Promise<Receipt>;

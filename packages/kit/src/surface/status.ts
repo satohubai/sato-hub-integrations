@@ -5,6 +5,8 @@ import type { PolicyNetwork, SatoPolicy } from "../spec/index.js";
 import { AUTOMATION_NOTE } from "../modules.js";
 import type { KitModule } from "../modules.js";
 import { KIT_VERSION } from "../version.js";
+import { stoppedField } from "../stop.js";
+import type { StopState, StoppedField } from "../stop.js";
 import type { KitMode, ToolDef } from "./tools.js";
 
 export type ToolStatusResult = "green" | "red" | "error" | "not_listed" | "unknown";
@@ -30,6 +32,8 @@ export type StatusOutput = {
   /** Present only when modules were chosen. */
   modules?: KitModule[];
   modules_note?: string;
+  /** Present only while the owner's stop is on: prepare and execute refuse, reads work. */
+  stopped?: StoppedField["stopped"];
 };
 
 type ActionStatusEntry = {
@@ -63,6 +67,8 @@ export function buildStatus(input: {
   actionsStatus: unknown | null;
   mode?: KitMode;
   modules?: readonly KitModule[];
+  /** What kit.stopState() answered, when the kit has one. */
+  stop?: StopState;
 }): StatusOutput {
   const p = input.policy;
   const policy: StatusOutput["policy"] = {
@@ -107,5 +113,6 @@ export function buildStatus(input: {
     ...(input.mode === "research" ? { mode: input.mode } : {}),
     ...(input.modules ? { modules: [...input.modules] } : {}),
     ...(input.modules?.includes("automation") ? { modules_note: AUTOMATION_NOTE } : {}),
+    ...stoppedField(input.stop),
   };
 }

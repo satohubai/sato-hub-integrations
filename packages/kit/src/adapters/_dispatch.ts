@@ -27,6 +27,7 @@ import { doorMessage, sendErrorDetails } from "../send-errors.js";
 import type { SendErrorDetails } from "../send-errors.js";
 import { moduleErrorDetails, moduleGate } from "../modules.js";
 import type { KitModule } from "../modules.js";
+import { stopErrorDetails } from "../stop.js";
 import type { AnyAction, Kit } from "../types.js";
 
 export type AdapterOptions = {
@@ -53,6 +54,7 @@ export type ErrorCode =
   | "uncertain_send"
   | "sent_not_recorded"
   | "module_not_enabled"
+  | "kit_stopped"
   | "error";
 
 /**
@@ -108,6 +110,8 @@ function errOf(tool: string, e: unknown): ToolEnvelope {
   if (sent) return { ok: false, tool, error: { ...sent, message } };
   const outside = moduleErrorDetails(e);
   if (outside) return { ok: false, tool, error: { ...outside, message } };
+  const stopped = stopErrorDetails(e);
+  if (stopped) return { ok: false, tool, error: { ...stopped, message } };
   const refusals = (e as { refusals?: unknown })?.refusals;
   if (Array.isArray(refusals) && refusals.length) {
     return { ok: false, tool, error: { code: "policy_refused", message, refusals: refusals as Refusal[] } };
@@ -190,7 +194,7 @@ export function kitSurface(kit: Kit, opts: AdapterOptions = {}): KitSurface {
         return { ok: false, tool: name, error: { code: "not_configured", message: "status needs the kit's policy; pass { policy } to the adapter" } };
       }
       const actionsStatus = await readActionsStatus(opts);
-      return { ok: true, tool: name, result: buildStatus({ policy: opts.policy, tools: defs, signerKind: opts.signerKind ?? null, actionsStatus, modules }) };
+      return { ok: true, tool: name, result: buildStatus({ policy: opts.policy, tools: defs, signerKind: opts.signerKind ?? null, actionsStatus, modules, stop: await kit.stopState?.() }) };
     }
     return { ok: false, tool: name, error: { code: "unknown_tool", message: `no handler for meta tool "${name}"` } };
   }

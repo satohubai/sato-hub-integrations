@@ -12,7 +12,8 @@
 //                reached only by a policy.json that says "mainnet".
 //   .sato/       <cwd>/.sato — intents/ (fileIntentStore), intent.key
 //                (loadOrCreateIntentSecret, mode 0600), receipts.jsonl
-//                (fileReceiptLog). Gitignore it: it holds a secret and unsigned payloads.
+//                (fileReceiptLog), stop.json while the owner's stop is on (fileStop).
+//                Gitignore it: it holds a secret and unsigned payloads.
 //   RPC          per chain: opts.rpc (a URL for every chain, or a map chain → URL),
 //                else env SATO_RPC_URL_<CHAIN> (upper-case, "-" → "_", e.g.
 //                SATO_RPC_URL_BASE_SEPOLIA), else — in fork mode only —

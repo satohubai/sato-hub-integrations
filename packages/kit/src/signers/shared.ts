@@ -93,6 +93,60 @@ export async function afterSigning<T>(send: () => Promise<T>): Promise<T> {
   }
 }
 
+/**
+ * What the kit asks once more before `payload` is signed and before what was
+ * signed is sent: the owner's stop, and before signing the intent's expiry too.
+ * The kit asks itself just before it calls the signer. A signer of this package
+ * that then waits (for a person, or an RPC) asks again. The checks travel beside
+ * the payload object, so the Signer interface stays as it is and a signer from
+ * elsewhere sees nothing new. A wrapper that hands on a copy loses them.
+ */
+export type LastChecks = {
+  /** Throws a "not sent" proof. */
+  beforeSigning(): Promise<void>;
+  /** Throws an error that is not one: a signature exists. */
+  beforeSending(): Promise<void>;
+};
+
+const lastChecksOf = new WeakMap<object, LastChecks>();
+
+/** Marks `payload` with the checks and gives it back. */
+export function withLastChecks<T extends object>(payload: T, checks: LastChecks | undefined): T {
+  if (checks) lastChecksOf.set(payload, checks);
+  return payload;
+}
+
+/** The checks of a payload the kit handed over; undefined for any other. */
+export function lastChecks(payload: object): LastChecks | undefined {
+  return typeof payload === "object" && payload !== null ? lastChecksOf.get(payload) : undefined;
+}
+
+type RpcRequest = (args: any) => Promise<any>;
+
+/**
+ * For a viem wallet client, which signs and broadcasts in one call: `request`
+ * asks the last check before a broadcast, and `sending` throws that check's own
+ * error in place of the one viem wraps around it.
+ */
+export function askBeforeBroadcast(request: RpcRequest, checks: LastChecks | undefined): { request: RpcRequest; sending<T>(send: () => Promise<T>): Promise<T> } {
+  let stopped: { error: unknown } | null = null;
+  return {
+    async request(args) {
+      if (checks && String(args?.method).startsWith("eth_send")) {
+        await checks.beforeSending().catch((error: unknown) => { stopped = { error }; throw error; });
+      }
+      return request(args);
+    },
+    async sending(send) {
+      try {
+        return await send();
+      } catch (e) {
+        throw stopped ? (stopped as { error: unknown }).error : e;
+      }
+    },
+  };
+}
+
 const HEX_RE =/^0x[0-9a-fA-F]*$/;
 const ADDR_RE = /^0x[0-9a-fA-F]{40}$/;
 

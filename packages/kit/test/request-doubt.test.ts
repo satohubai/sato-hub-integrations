@@ -45,30 +45,40 @@ for (const [name, open] of Object.entries(KINDS)) {
   }));
 
   test(`B1: a replay that comes after execute's clock check and before its consume never says expired for a send (${name})`, () => inTemp(async (dir) => {
-    const stores = open(dir);
-    let now = T0;
-    const sent: string[] = [];
-    let answer: Promise<Awaited<ReturnType<typeof prep>>> | undefined;
-    const other = payKit(stores, { clock: () => now });
-    const consume = async (id: string) => {
-      if (!answer) { // the execute below has read the clock and is about to take the intent
-        now = T0 + TTL_MS;
-        answer = prep(other, PAY);
-        await Promise.race([answer, new Promise((r) => setTimeout(r, 150))]);
-      }
-      return stores.intents.consume(id);
-    };
-    const kit = payKit({ ...stores, intents: { ...stores.intents, consume } }, { clock: () => now, signer: stubSigner(sent) });
-    const a = await prep(kit, PAY);
-    await kit.execute({ intent_id: a.intent_id }).catch(() => undefined);
-    const state = (await answer!).request?.state;
+    // Another process, whose clock is already past the expiry. The execute's own is not: it asks again before the signer.
+    const { state, sent } = await replayDuringConsume(open(dir), () => T0);
     if (name === "store without withLock()") {
-      assert.deepEqual([state, sent.length], ["expired", 0]); // the replay took it, so the execute could not
+      assert.deepEqual([state, sent], ["expired", 0]); // the replay took it, so the execute could not
     } else {
-      assert.equal(sent.length, 1);
+      assert.equal(sent, 1);
       assert.ok(state === "executed" || state === "uncertain", state);
     }
   }));
+
+  test(`B1: when the intent expires between execute's clock check and the signer, it is not sent, and the replay does not say it was (${name})`, () => inTemp(async (dir) => {
+    const { state, sent } = await replayDuringConsume(open(dir), (replayed) => (replayed ? T0 + TTL_MS : T0));
+    assert.equal(sent, 0);
+    // Taken by the execute, which then refused it; "uncertain" while that receipt is not written yet.
+    assert.ok(name === "store without withLock()" ? state === "expired" : state === "not_sent" || state === "uncertain", state);
+  }));
+}
+
+/** An execute that has read its clock and is about to take the intent, while a replay by a clock past the expiry comes in. */
+async function replayDuringConsume(stores: Stores, clock: (replayed: boolean) => number) {
+  const log: string[] = [];
+  let answer: Promise<Awaited<ReturnType<typeof prep>>> | undefined;
+  const other = payKit(stores, { clock: () => T0 + TTL_MS });
+  const consume = async (id: string) => {
+    if (!answer) {
+      answer = prep(other, PAY);
+      await Promise.race([answer, new Promise((r) => setTimeout(r, 150))]);
+    }
+    return stores.intents.consume(id);
+  };
+  const kit = payKit({ ...stores, intents: { ...stores.intents, consume } }, { clock: () => clock(answer !== undefined), signer: stubSigner(log) });
+  const a = await prep(kit, PAY);
+  await kit.execute({ intent_id: a.intent_id }).catch(() => undefined);
+  return { state: (await answer!).request?.state, sent: log.length };
 }
 
 test("B1: the answer waits for another process's reserve step (file store)", () => inTemp(async (dir) => {

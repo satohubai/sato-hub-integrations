@@ -19,7 +19,7 @@ import type { OdaChain, UnsignedEvmTx } from "../spec/index.js";
 import type { RpcProvider, Signer, TypedDataInput } from "../types.js";
 import { nativeCurrency } from "../actions/_util.js";
 import { described } from "./family.js";
-import { assertChainNameMatchesId, assertFromMatches, assertUnsignedEvmTx, beforeSigning } from "./shared.js";
+import { askBeforeBroadcast, assertChainNameMatchesId, assertFromMatches, assertUnsignedEvmTx, beforeSigning, lastChecks } from "./shared.js";
 
 /** The subset of a viem LocalAccount an OWS-backed account provides. */
 export type OwsViemAccount = {
@@ -56,7 +56,7 @@ export function owsSigner(opts: OwsSignerOptions): Signer {
       return account.address;
     },
     async sendTransaction(tx: UnsignedEvmTx) {
-      const { wallet, chain } = await beforeSigning(() => {
+      const { wallet, chain, sending } = await beforeSigning(() => {
         assertUnsignedEvmTx(tx);
         assertFromMatches(tx, account.address);
         // The transaction is signed for chain_id, and viem does not ask the RPC for its id with a local account.
@@ -69,20 +69,21 @@ export function owsSigner(opts: OwsSignerOptions): Signer {
           nativeCurrency: nativeCurrency(tx.chain),
           rpcUrls: { default: { http: [] } },
         });
+        const { request, sending } = askBeforeBroadcast((args) => client.request(args), lastChecks(tx));
         const wallet = createWalletClient({
           account: account as any,
           chain,
-          transport: custom({ request: (args: any) => client.request(args) }),
+          transport: custom({ request }),
         });
-        return { wallet, chain };
+        return { wallet, chain, sending };
       });
-      const hash = await wallet.sendTransaction({
+      const hash = await sending(() => wallet.sendTransaction({
         account: account as any,
         chain,
         to: tx.to as `0x${string}`,
         data: tx.data as `0x${string}`,
         value: BigInt(tx.value),
-      });
+      }));
       return { tx_hash: hash };
     },
     async signTypedData(td: TypedDataInput) {

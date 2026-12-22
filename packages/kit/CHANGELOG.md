@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **Stop a project's kit with one command (additive).** `sato-kit stop` writes `.sato/stop.json`. Every process
+  that uses that folder with this version then refuses to prepare and execute, also an intent prepared and
+  approved before, with `KitStoppedError` (code `kit_stopped`). The kit reads the file again as the last step
+  before it calls the signer, and before it sends what was signed. Reads, quotes, `status`, `doctor` and
+  receipts keep working, and an uncertain send stays uncertain and counted. A stop file that is damaged or
+  cannot be read counts as stopped. `sato-kit resume` ends it; no tool does, but the CLI cannot tell who types
+  it. What was already handed to a signer or sent cannot be called back. **0.1.1 ignores the file.** A kit
+  built with `createKit` has a stop only if you pass one: `stop: fileStop(".sato")`. `proposeIntent` takes the
+  same option. New exports: `fileStop`, `readStop`, `setStop`, `STOP_FILE`, `KitStoppedError`,
+  `stopErrorDetails`. See "Stopping the kit" in the README.
+- **An intent that expires before it reaches the signer is not signed (stricter).** `execute` read the expiry
+  once, at the start. It now reads it again just before the signer, and with `humanApprove` after the person's
+  yes. An approval given after the intent expired is refused, with nothing signed and the USD released; before,
+  it was signed. Raise `intent_ttl_s` if your approvals take longer.
 - **Load only the modules you choose (additive).** `research`, `trading`, `payments`, `identity` and
   `automation` (nothing to run yet). Set `SATO_MODULES`, pass `--modules` to `read`, `prepare`, `mcp` or
   `doctor`, or give `createKit` / `loadKitFromEnv` a `modules` list. Research is always included. The kit
