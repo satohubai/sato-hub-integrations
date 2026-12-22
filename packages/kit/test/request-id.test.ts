@@ -141,10 +141,12 @@ each("while the payload is at the signer the state is in_flight here and uncerta
   await atSigner;
   const here = await prep(kit, PAY);
   const there = await prep(payKit(stores), PAY);
+  const moved = await prep(payKit(stores, { policy: MAINNET }), PAY); // the policy moved while it was at the signer
   release();
   await run;
   assert.deepEqual([here.intent_id, here.request?.state, here.request?.receipt], [a.intent_id, "in_flight", null]);
   assert.deepEqual([there.intent_id, there.request?.state, there.request?.receipt], [a.intent_id, "uncertain", null]);
+  assert.deepEqual([moved.intent_id, moved.request?.state], [a.intent_id, "uncertain"]);
   assert.equal((await prep(kit, PAY)).request?.state, "executed");
 });
 
