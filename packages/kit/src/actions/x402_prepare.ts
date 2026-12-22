@@ -20,6 +20,7 @@ import { ACTION_SCHEMA_ID, allowlistPermits, odaIdToToolName } from "../spec/ind
 import type { ActionDescriptor, OdaChain, Refusal, UnsignedX402Payment } from "../spec/index.js";
 import type { ActionContext, PrepareAction, PrepareBuild } from "../types.js";
 import { chainNetwork } from "../policy/chain-network.js";
+import { withReadable } from "../send-errors.js";
 import { ActionInputError, ActionRefusedError, baseUnits, http, obj } from "./_util.js";
 
 const ID = "x402.prepare";
@@ -205,9 +206,9 @@ export async function buildX402Prepare(input: unknown, ctx: ActionContext): Prom
   const network = typeof o.network === "string" && o.network ? o.network : null;
 
   const res = await http(ctx, url);
-  if (res.status !== 402) throw new Error(`${ID}: ${url} answered HTTP ${res.status}, not 402 — no payment is required`);
+  if (res.status !== 402) throw withReadable(new Error(`${ID}: ${url} answered HTTP ${res.status}, not 402 — no payment is required`), url);
   const reqs = parseX402Requirements(res.headers, res.body, url);
-  if (reqs.length === 0) throw new Error(`${ID}: ${url} answered 402 but carried no readable x402 requirements`);
+  if (reqs.length === 0) throw withReadable(new Error(`${ID}: ${url} answered 402 but carried no readable x402 requirements`), url);
 
   const all: Refusal[] = [];
   for (const req of reqs) {

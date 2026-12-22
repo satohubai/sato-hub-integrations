@@ -37,7 +37,7 @@ import {
   toolDefinitions,
 } from "../surface/index.js";
 import type { KitMode, ToolDef, Toolsets } from "../surface/index.js";
-import { sendErrorDetails } from "../send-errors.js";
+import { doorMessage, sendErrorDetails } from "../send-errors.js";
 import { loadKitFromEnv, modeFromEnv } from "../config/index.js";
 import type { LoadKitOptions } from "../config/index.js";
 import { KIT_USER_AGENT, KIT_VERSION } from "../version.js";
@@ -209,7 +209,7 @@ export function createKitMcpServer(kit: Kit, opts: KitMcpServerOptions = {}): Se
       }
     } catch (e) {
       const refusals = (e as { refusals?: unknown }).refusals;
-      return fail(e instanceof Error ? e.message : String(e), sendErrorDetails(e) ?? (Array.isArray(refusals) ? { refusals } : {}));
+      return fail(doorMessage(e), sendErrorDetails(e) ?? (Array.isArray(refusals) ? { refusals } : {}));
     }
   });
 

@@ -3,6 +3,7 @@
 // No dependency: the RPC is plain JSON over fetch, and tests inject a fake.
 import type { SimulationResult, UnsignedSolanaTx } from "../spec/index.js";
 import type { ActionContext, KitFetch, SignedSolanaTx, SolanaRpc } from "../types.js";
+import { withoutAddresses } from "../send-errors.js";
 
 /** Genesis hash of Solana mainnet-beta. */
 export const SOLANA_MAINNET_GENESIS_HASH = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
@@ -25,15 +26,24 @@ export function solanaJsonRpc(url: string, opts: { fetch?: KitFetch; timeoutMs?:
     async request(method, params) {
       const headers: Record<string, string> = { "content-type": "application/json" };
       if (opts.userAgent) headers["user-agent"] = opts.userAgent;
-      const res = await f(url, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }),
-        signal: AbortSignal.timeout(opts.timeoutMs ?? 15_000),
-      });
+      const request = { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }), signal: AbortSignal.timeout(opts.timeoutMs ?? 15_000) };
+      let res: Response;
+      try {
+        res = await f(url, request);
+      } catch (e) {
+        // fetch quotes an address it cannot read, and that address can hold a key.
+        const said = e instanceof Error ? e.message : String(e);
+        const clean = withoutAddresses(said, [url]);
+        throw clean === said ? e : new SolanaRpcError(method, null, clean);
+      }
       if (!res.ok) throw new SolanaRpcError(method, null, `HTTP ${res.status}`);
-      const body = (await res.json()) as { result?: unknown; error?: { code?: number; message?: string } };
-      if (body.error) throw new SolanaRpcError(method, body.error.code ?? null, body.error.message ?? "error");
+      type Answer = { result?: unknown; error?: { code?: number; message?: string } };
+      const body = (await res.json().catch((e: unknown) => {
+        // The parser quotes the start of the answer, which can be the endpoint's own words.
+        throw e instanceof SyntaxError ? new SolanaRpcError(method, null, "the answer is not JSON") : e;
+      })) as Answer;
+      // The endpoint's own words can repeat the address it was called at.
+      if (body.error) throw new SolanaRpcError(method, body.error.code ?? null, withoutAddresses(String(body.error.message ?? "error"), [url]));
       return body.result;
     },
   };

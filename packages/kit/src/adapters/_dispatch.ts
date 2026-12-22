@@ -23,7 +23,7 @@ import type { ToolDef, Toolsets } from "../surface/index.js";
 import { coreActions } from "../actions/registry.js";
 import { approvalHints } from "../spec/index.js";
 import type { PreparedIntent, Refusal, SatoPolicy } from "../spec/index.js";
-import { sendErrorDetails } from "../send-errors.js";
+import { doorMessage, sendErrorDetails } from "../send-errors.js";
 import type { SendErrorDetails } from "../send-errors.js";
 import type { AnyAction, Kit } from "../types.js";
 
@@ -95,7 +95,8 @@ function refusalText(r: readonly Refusal[]): string {
 }
 
 function errOf(tool: string, e: unknown): ToolEnvelope {
-  const message = e instanceof Error ? e.message : String(e);
+  const original = e instanceof Error ? e.message : String(e); // only to tell the kinds apart: it can hold the RPC URL
+  const message = doorMessage(e);
   // First: the message quotes the signer's own words, which the text tests below could misread.
   const sent = sendErrorDetails(e);
   if (sent) return { ok: false, tool, error: { ...sent, message } };
@@ -103,7 +104,7 @@ function errOf(tool: string, e: unknown): ToolEnvelope {
   if (Array.isArray(refusals) && refusals.length) {
     return { ok: false, tool, error: { code: "policy_refused", message, refusals: refusals as Refusal[] } };
   }
-  const code: ErrorCode = /refused by the policy pre-flight/.test(message) ? "policy_refused" : /takes only|must be|takes an object|input/.test(message) ? "invalid_input" : "error";
+  const code: ErrorCode = /refused by the policy pre-flight/.test(original) ? "policy_refused" : /takes only|must be|takes an object|input/.test(original) ? "invalid_input" : "error";
   return { ok: false, tool, error: { code, message } };
 }
 

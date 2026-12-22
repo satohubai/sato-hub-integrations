@@ -46,7 +46,7 @@ import { EvmWalletProvider } from "@coinbase/agentkit";
 import type { Action, ActionProvider, Network, WalletProvider } from "@coinbase/agentkit";
 import { ACTION_SCHEMA_ID, lintDescription, odaIdToToolName } from "../spec/index.js";
 import type { ActionDescriptor, JsonSchemaObject, UnsignedEvmTx } from "../spec/index.js";
-import { DECIMAL_PATTERN, factsFromTx, segment, toBig, zodToPortable } from "./_consume.js";
+import { DECIMAL_PATTERN, clientFor, factsFromTx, segment, toBig, zodToPortable } from "./_consume.js";
 export { factsFromTx } from "./_consume.js";
 import type { ActionContext, AnyAction, PrepareAction, PrepareBuild, ReadAction } from "../types.js";
 import { ActionInputError, EVM_CHAIN_IDS } from "../actions/_util.js";
@@ -211,7 +211,7 @@ const READ_OUTPUT: JsonSchemaObject = {
   properties: {
     provider: { type: "string" },
     action: { type: "string" },
-    output: { type: "string", description: "The provider's own text output, unchanged." },
+    output: { type: "string", description: "The provider's own text output. Where it repeats the RPC's address, that address is taken out." },
   },
   required: ["provider", "action", "output"],
 } as JsonSchemaObject;
@@ -226,16 +226,16 @@ async function runCaptured(src: Source, input: unknown, ctx: ActionContext, chai
   const args = parsed ? parsed.data : input;
   const address = from ?? (ctx.signer ? await ctx.signer.address(chain) : undefined);
   if (!address) throw new ActionInputError(`${src.fullName}: no sender; configure a signer or pass { from }`);
-  const wallet = new CapturingWalletProvider(address, network, () => ctx.rpc(chain));
+  const rpc = clientFor(ctx, chain);
+  const wallet = new CapturingWalletProvider(address, network, rpc.client);
   const action = src.provider.getActions(wallet).find((a: Action) => a.name === src.fullName);
   if (!action) throw new Error(`${src.fullName}: the provider no longer exposes this action`);
   let output: string;
   let thrown: unknown = null;
   try {
-    output = String(await action.invoke(args as any));
+    output = rpc.output(String(await action.invoke(args as any)));
   } catch (e) {
-    thrown = e;
-    output = e instanceof Error ? e.message : String(e);
+    ({ output, thrown } = rpc.failure(e));
   }
   return { args, address, wallet, output, thrown };
 }

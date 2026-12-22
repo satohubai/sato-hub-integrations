@@ -16,6 +16,16 @@
     except `runStdio`, which follows the rule above. An explicit `tools` list that names a tool the
     mode does not allow is an error. The host adapters and the other CLI commands are unchanged.
 
+- **A failed read no longer repeats the RPC's address (error texts change).** viem's full message holds
+  the RPC URL, with any API key in it, and the request body. The MCP server, the CLI and the host
+  adapters now give viem's short message instead, plus the HTTP status the RPC answered with, and take
+  out other URLs, long hex and signed data the way send errors already did. The kit's own errors keep
+  the file path, transaction hash, `request_id` or x402 URL they name. The same goes for `tx.simulate`
+  results, the text of consumed AgentKit and GOAT tools, and `solanaJsonRpc`'s errors. Match on
+  `error.code`, not on the text. Not covered: `kit.read()` called in your own code still throws viem's
+  error as it is, an error's `cause` is the original, and a provider that builds its own RPC client is
+  not known to the kit.
+
 - **A testnet policy refuses mainnet chains at prepare (stricter).** `network_mainnet_not_enabled`
   never fired for swap, bridge, ERC-8004 registration, approval revokes, x402, AgentKit, GOAT and
   Safe intents, because the network it checked was copied from the policy. It is now the network of

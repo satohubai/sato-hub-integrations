@@ -10,7 +10,7 @@ import { KIT_VERSION } from "../version.js";
 import { driftLines } from "./drift.js";
 import type { DriftReport } from "./drift.js";
 // send-errors.ts imports types only.
-import { sendErrorDetails } from "../send-errors.js";
+import { doorMessage, redactText, sendErrorDetails } from "../send-errors.js";
 import type { SendErrorDetails } from "../send-errors.js";
 
 export type CliIo = {
@@ -134,8 +134,9 @@ function refusalsOf(e: unknown): Refusal[] | undefined {
 }
 
 function toCliError(e: unknown): CliError {
-  if (e instanceof CliError) return e;
-  const message = e instanceof Error ? e.message : String(e);
+  // A usage error quotes what was typed, and an RPC URL or a key can be typed in the wrong place.
+  if (e instanceof CliError) return new CliError(e.code, redactText(e.message), e.exit, e.refusals, e.sent);
+  const message = doorMessage(e);
   const sent = sendErrorDetails(e);
   if (sent) return new CliError(sent.code, message, EXIT_ERROR, undefined, sent);
   const refusals = refusalsOf(e);
@@ -246,7 +247,7 @@ async function cmdDoctor(p: Parsed, io: CliIo): Promise<Out> {
     const s = await statusP;
     status = buildStatus({ policy: loaded.policy, tools: defs, signerKind: loaded.signer?.kind ?? null, actionsStatus: s.doc });
   } catch (e) {
-    policy = { valid: false, error: e instanceof Error ? e.message : String(e) };
+    policy = { valid: false, error: doorMessage(e) };
   }
   const s = await statusP;
   const drift = await driftP;

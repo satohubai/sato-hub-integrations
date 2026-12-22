@@ -63,7 +63,7 @@ import { payloadNetwork } from "./policy/payload-network.js";
 import { simulateTx } from "./actions/tx_simulate.js";
 import { ActionRefusedError } from "./actions/_util.js";
 import { SignerNotSentError, isProvenNotSent } from "./signers/shared.js";
-import { SentNotRecordedError, UncertainSendError, publicMessage, storeMessage } from "./send-errors.js";
+import { SentNotRecordedError, UncertainSendError, publicMessage, readableParts, storeMessage, withReadable } from "./send-errors.js";
 import type { SendReference } from "./send-errors.js";
 import { computeIntentId, newNonce, paramsDigest, randomIntentSecret, verifyIntentId } from "./intent/hmac.js";
 import { memoryIntentStore } from "./intent/store.js";
@@ -657,7 +657,7 @@ export function createKit(opts: KitOptions): Kit {
     }
     if (!used) return new Error(`${why}. No earlier send of it is recorded and this call sent nothing; prepare a new intent`);
     const known = sent ? `its receipt says ${sent.status}${refOf(sent)}` : "it has no receipt of a send, and may have been sent";
-    return new Error(`${why}. It was already used: ${known}. Check that before preparing the same action again`);
+    return withReadable(new Error(`${why}. It was already used: ${known}. Check that before preparing the same action again`), sent && sendRef(sent));
   }
 
   /** The stored record is the one prepare wrote: its id is the HMAC of its action, bound object, expiry and nonce. */
@@ -699,10 +699,13 @@ export function createKit(opts: KitOptions): Kit {
     try {
       rec = (await store.getRequest?.(request_id)) ?? null;
     } catch (e) {
-      throw new Error(
-        `the stored record of request_id ${request_id} could not be read (${storeMessage(e)}), so an earlier send cannot be ruled out. ` +
-          CHECK_FIRST,
-        { cause: e },
+      throw withReadable(
+        new Error(
+          `the stored record of request_id ${request_id} could not be read (${storeMessage(e)}), so an earlier send cannot be ruled out. ` +
+            CHECK_FIRST,
+          { cause: e },
+        ),
+        request_id,
       );
     }
     return checkedRequest(request_id, rec);
@@ -717,8 +720,9 @@ export function createKit(opts: KitOptions): Kit {
     const rec = await requestRecord(request.id);
     if (rec?.intent_id === id && rec.terms_digest === request.terms_digest) return;
     const why = !rec ? "is missing" : rec.intent_id !== id ? `names intent ${rec.intent_id}` : "has other terms";
-    throw new Error(
-      `intent ${id} was made for request_id ${request.id}, whose record ${why}, so an earlier send cannot be ruled out. ${CHECK_FIRST}`,
+    throw withReadable(
+      new Error(`intent ${id} was made for request_id ${request.id}, whose record ${why}, so an earlier send cannot be ruled out. ${CHECK_FIRST}`),
+      request.id,
     );
   }
 
@@ -743,22 +747,23 @@ export function createKit(opts: KitOptions): Kit {
     digestUnder: (policy_network: string) => string,
   ): Promise<PreparedRequest> {
     const why = `request_id ${asked.id} was used before, and `;
-    if (!rec) throw new Error(`${why}its record is gone, so an earlier send cannot be ruled out. ${CHECK_FIRST}`);
+    if (!rec) throw withReadable(new Error(`${why}its record is gone, so an earlier send cannot be ruled out. ${CHECK_FIRST}`), asked.id);
     const id = rec.intent_id;
+    const doubt = async (what: string, cause?: unknown) => withReadable(await doubtfulError(id, `${why}${what}`, cause), asked.id);
     let record: IntentRecord | null;
     try {
       record = await store.get(id);
     } catch (e) {
-      throw await doubtfulError(id, `${why}its intent ${id} could not be read (${storeMessage(e)})`, e);
+      throw await doubt(`its intent ${id} could not be read (${storeMessage(e)})`, e);
     }
-    if (!record) throw await doubtfulError(id, `${why}its intent ${id} is missing from the store`);
+    if (!record) throw await doubt(`its intent ${id} is missing from the store`);
     const intact = record;
     const bound = macHolds(intact, id) ? (intact.params as BoundIntent) : null;
     if (!bound || bound.binding !== INTENT_BINDING_VERSION || !matchesBinding(intact, bound)) {
-      throw await doubtfulError(id, `${why}its intent ${id} failed its integrity check (an edited file, or another intent secret)`);
+      throw await doubt(`its intent ${id} failed its integrity check (an edited file, or another intent secret)`);
     }
     if (bound.request?.id !== asked.id || bound.request.terms_digest !== rec.terms_digest) {
-      throw await doubtfulError(id, `${why}its record does not match intent ${id}`);
+      throw await doubt(`its record does not match intent ${id}`);
     }
     const made = bound.request;
     return spendLock(async () => {
@@ -785,13 +790,17 @@ export function createKit(opts: KitOptions): Kit {
    */
   async function doubtfulError(id: string, why: string, cause?: unknown): Promise<Error> {
     let known = "";
+    let ref: string | undefined;
+    let unread: unknown;
     try {
       const sent = (await receipts.read()).filter((r) => r.intent_id === id && isSend(r)).pop();
       if (sent) known = ` Its receipt says ${sent.status}${refOf(sent)}.`;
+      ref = sent && sendRef(sent);
     } catch (e) {
       known = ` The receipts could not be read (${storeMessage(e)}).`;
+      unread = e;
     }
-    return new Error(`${why}, so an earlier send cannot be ruled out.${known} ${CHECK_FIRST}`, { cause });
+    return withReadable(new Error(`${why}, so an earlier send cannot be ruled out.${known} ${CHECK_FIRST}`, { cause: cause ?? unread }), ref);
   }
 
   /**
@@ -904,10 +913,13 @@ export function createKit(opts: KitOptions): Kit {
         const message = publicMessage(e);
         return e instanceof Error && e.message === message ? e : new SignerNotSentError(message, { cause: e });
       } catch (receiptError) {
-        return new SignerNotSentError(
-          `${publicMessage(e)} — nothing was sent, but the receipt could not be written (${storeMessage(receiptError)}), ` +
-            `so intent ${id} may stay counted in the daily USD total.`,
-          { cause: e },
+        return withReadable(
+          new SignerNotSentError(
+            `${publicMessage(e)} — nothing was sent, but the receipt could not be written (${storeMessage(receiptError)}), ` +
+              `so intent ${id} may stay counted in the daily USD total.`,
+            { cause: e },
+          ),
+          ...readableParts(receiptError),
         );
       }
     };
@@ -1008,9 +1020,14 @@ function bindableFacts(facts: PrepareBuild["facts"]): BoundFacts {
   return out as BoundFacts;
 }
 
-/** " (hash or signature)" of a receipt, or "". A typed-data signature stays in the receipt. */
+/** The hash or signature a receipt names a send by. A typed-data signature stays in the receipt. */
+function sendRef(r: Receipt): string | undefined {
+  return r.tx_hash ?? r.signature ?? r.safe_tx_hash ?? undefined;
+}
+
+/** " (hash or signature)" of a receipt, or "". */
 function refOf(r: Receipt): string {
-  const ref = r.tx_hash ?? r.signature ?? r.safe_tx_hash;
+  const ref = sendRef(r);
   return ref ? ` (${ref})` : "";
 }
 

@@ -52,7 +52,7 @@ import type { ActionContext, AnyAction, PrepareAction, PrepareBuild, ReadAction 
 import { ActionInputError, EVM_CHAIN_IDS } from "../actions/_util.js";
 import type { EvmChain } from "../actions/_util.js";
 import { networkFact } from "../policy/chain-network.js";
-import { BASE_UNITS_PATTERN, EVM_ADDRESS_PATTERN, NATIVE_SYMBOL, factsFromTx, segment, toBig, zodToPortable } from "./_consume.js";
+import { BASE_UNITS_PATTERN, EVM_ADDRESS_PATTERN, NATIVE_SYMBOL, clientFor, factsFromTx, segment, toBig, zodToPortable } from "./_consume.js";
 
 /** The @goat-sdk/core version this adapter is tested against (brought in by the @goat-sdk/plugin-erc20 devDependency). */
 export const GOAT_PIN = { "@goat-sdk/core": "0.4.9" } as const;
@@ -220,16 +220,16 @@ async function runCaptured(plugin: GoatPlugin, toolName: string, schema: unknown
   const args = parsed ? parsed.data : input;
   const address = from ?? (ctx.signer ? await ctx.signer.address(chain) : undefined);
   if (!address) throw new ActionInputError(`${toolName}: no sender; configure a signer or pass { from }`);
-  const wallet = new CapturingGoatWallet(address, chain, () => ctx.rpc(chain));
+  const rpc = clientFor(ctx, chain);
+  const wallet = new CapturingGoatWallet(address, chain, rpc.client);
   const tool = (await plugin.getTools(wallet)).find((t) => t.name === toolName);
   if (!tool) throw new Error(`${toolName}: the plugin no longer exposes this tool`);
   let output: string;
   let thrown: unknown = null;
   try {
-    output = stringify(await tool.execute(args));
+    output = rpc.output(stringify(await tool.execute(args)));
   } catch (e) {
-    thrown = e;
-    output = e instanceof Error ? e.message : String(e);
+    ({ output, thrown } = rpc.failure(e));
   }
   return { args, address, wallet, output, thrown };
 }

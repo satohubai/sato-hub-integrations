@@ -39,6 +39,7 @@ import { coreActions } from "../actions/registry.js";
 import { createKit } from "../kit.js";
 import { fileIntentStore, loadOrCreateIntentSecret } from "../intent/store.js";
 import { fileReceiptLog } from "../receipts/log.js";
+import { withReadable } from "../send-errors.js";
 import { viemLocalSigner } from "../signers/viem-local.js";
 import { KIT_MODES, actionsInMode } from "../surface/index.js";
 import type { KitMode } from "../surface/index.js";
@@ -109,16 +110,16 @@ async function readPolicy(path: string, explicit: boolean): Promise<{ policy: Sa
       if (!d.ok) throw new KitConfigError(d.error);
       return { policy: d.policy, path: null };
     }
-    throw new KitConfigError(`cannot read policy file ${path}: ${(e as Error).message}`);
+    throw withReadable(new KitConfigError(`cannot read policy file ${path}: ${(e as Error).message}`), path);
   }
   let json: unknown;
   try {
     json = JSON.parse(text);
   } catch (e) {
-    throw new KitConfigError(`${path} is not valid JSON: ${(e as Error).message}`);
+    throw withReadable(new KitConfigError(`${path} is not valid JSON: ${(e as Error).message}`), path);
   }
   const parsed = parsePolicyFile(json);
-  if (!parsed.ok) throw new KitConfigError(`${path}: ${parsed.error}`);
+  if (!parsed.ok) throw withReadable(new KitConfigError(`${path}: ${parsed.error}`), path);
   return { policy: parsed.policy, path };
 }
 
@@ -136,8 +137,11 @@ export async function loadKitFromEnv(opts: LoadKitOptions): Promise<LoadedKit> {
     throw new KitConfigError(`network must be one of ${POLICY_NETWORKS.join(", ")}`);
   }
   if (RANK[network] > RANK[filePolicy.network]) {
-    throw new KitConfigError(
-      `network "${network}" asked for, but the policy allows "${filePolicy.network}". Set "network": "${network}" in ${policyPath ?? POLICY_FILE} to opt in.`,
+    throw withReadable(
+      new KitConfigError(
+        `network "${network}" asked for, but the policy allows "${filePolicy.network}". Set "network": "${network}" in ${policyPath ?? POLICY_FILE} to opt in.`,
+      ),
+      policyPath,
     );
   }
   const policy: SatoPolicy = { ...filePolicy, network };

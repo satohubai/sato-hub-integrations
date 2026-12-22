@@ -3,11 +3,39 @@
 // pre-flight facts read off a captured transaction, and id segments. No
 // framework import here, so each consumer loads only its own framework.
 import { decodeFunctionData, erc20Abi } from "viem";
+import type { PublicClient } from "viem";
 import { z } from "zod";
+import { publicMessage, withoutAddresses } from "../send-errors.js";
 import { lintPortableSchema } from "../spec/index.js";
 import type { JsonSchemaObject, UnsignedEvmTx } from "../spec/index.js";
-import type { PreflightFacts } from "../types.js";
+import type { ActionContext, PreflightFacts } from "../types.js";
 import type { EvmChain } from "../actions/_util.js";
+
+/**
+ * The kit's client for a provider's own code, and that code's text without the
+ * client's RPC address. A provider often catches a failed read and returns the
+ * error as its output, address included. Other addresses in its output stay. A
+ * client that is not viem's, or that hides its URL, is not covered.
+ */
+export function clientFor(ctx: ActionContext, chain: EvmChain) {
+  const addresses = new Set<string>();
+  return {
+    client: (): PublicClient => {
+      const c = ctx.rpc(chain);
+      const t = (c as { transport?: { url?: unknown; transports?: Array<{ value?: { url?: unknown } }> } }).transport;
+      for (const url of [t?.url, ...(t?.transports ?? []).map((x) => x?.value?.url)]) if (typeof url === "string") addresses.add(url);
+      return c;
+    },
+    /** What the provider returned. */
+    output: (text: string): string => withoutAddresses(text, addresses),
+    /** What it threw. The error itself is replaced only when its message names the address. */
+    failure: (e: unknown): { output: string; thrown: unknown } => {
+      const said = publicMessage(e);
+      const output = withoutAddresses(said, addresses);
+      return { output, thrown: output === said ? e : new Error(output, { cause: e }) };
+    },
+  };
+}
 
 const AMOUNT_NAME = /^(amount|amount_.+|value|.+_wei|.+_base_units|uint256)$/;
 /** A decimal number, for frameworks that parse amounts as decimals. */

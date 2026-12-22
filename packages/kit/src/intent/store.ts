@@ -17,6 +17,7 @@ import type { IntentRecord, IntentStore, RequestRecord } from "../types.js";
 import { ensureDir, syncDir, writeSynced } from "./durable.js";
 import { randomIntentSecret, sha256Hex } from "./hmac.js";
 import { serialQueue, withFileLock } from "./lock.js";
+import { withReadable } from "../send-errors.js";
 
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 
@@ -81,7 +82,7 @@ async function readJson(path: string): Promise<IntentRecord | null> {
   } catch {
     rec = null;
   }
-  if (typeof rec !== "object" || rec === null) throw new Error(`the intent record ${path} is damaged`);
+  if (typeof rec !== "object" || rec === null) throw withReadable(new Error(`the intent record ${path} is damaged`), path);
   return rec as IntentRecord;
 }
 
@@ -92,7 +93,7 @@ async function readRequest(path: string): Promise<RequestRecord | null> {
     text = await readFile(path, "utf8");
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw new Error(`the request_id record ${path} could not be read (${(e as Error).message})`, { cause: e });
+    throw withReadable(new Error(`the request_id record ${path} could not be read (${(e as Error).message})`, { cause: e }), path);
   }
   let rec: unknown;
   try {
@@ -100,7 +101,7 @@ async function readRequest(path: string): Promise<RequestRecord | null> {
   } catch {
     rec = null;
   }
-  if (typeof rec !== "object" || rec === null) throw new Error(`the request_id record ${path} is damaged`);
+  if (typeof rec !== "object" || rec === null) throw withReadable(new Error(`the request_id record ${path} is damaged`), path);
   return rec as RequestRecord;
 }
 
@@ -187,7 +188,7 @@ export function fileIntentStore(dir: string): IntentStore {
       await syncDir(requests);
       if (won) return record;
       const held = await readRequest(path);
-      if (!held) throw new Error(`the request_id record ${path} exists and could not be read`);
+      if (!held) throw withReadable(new Error(`the request_id record ${path} exists and could not be read`), path);
       return held;
     },
   };
@@ -203,7 +204,7 @@ export async function loadOrCreateIntentSecret(dir: string): Promise<Uint8Array>
   const path = join(dir, "intent.key");
   try {
     const hex = (await readFile(path, "utf8")).trim();
-    if (!/^[0-9a-f]{64}$/.test(hex)) throw new Error(`${path} is not a 32-byte hex secret`);
+    if (!/^[0-9a-f]{64}$/.test(hex)) throw withReadable(new Error(`${path} is not a 32-byte hex secret`), path);
     return new Uint8Array(Buffer.from(hex, "hex"));
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;

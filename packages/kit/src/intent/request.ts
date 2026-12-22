@@ -12,6 +12,7 @@
 // a match; only object key order and the letter case of a 0x address are ignored.
 import { isIntentId } from "../spec/index.js";
 import type { PrepareOptions, RequestRecord, RequestStatus } from "../types.js";
+import { withReadable } from "../send-errors.js";
 import { paramsDigest } from "./hmac.js";
 
 const REQUEST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -43,6 +44,7 @@ export class IdempotencyConflictError extends Error {
           : `which has different terms (state "${state}"). This call signed nothing. If this is a retry of the same payment, do not use a new id: ` +
             "ask again with the terms of the first call. A different payment needs a request_id of its own"),
     );
+    withReadable(this, request_id);
     this.name = "IdempotencyConflictError";
     this.state = state;
     this.request_id = request_id;
@@ -102,8 +104,9 @@ export function termsDigest(terms: { action: string; policy_network: string; inp
 export function checkedRequest(request_id: string, rec: RequestRecord | null | undefined): RequestRecord | null {
   if (rec === null || rec === undefined) return null;
   if (typeof rec !== "object" || rec.request_id !== request_id || !isIntentId(rec.intent_id) || typeof rec.terms_digest !== "string" || !DIGEST_RE.test(rec.terms_digest)) {
-    throw new Error(
-      `the stored record of request_id ${request_id} is damaged, so an earlier send cannot be ruled out. ${CHECK_FIRST}`,
+    throw withReadable(
+      new Error(`the stored record of request_id ${request_id} is damaged, so an earlier send cannot be ruled out. ${CHECK_FIRST}`),
+      request_id,
     );
   }
   return rec;

@@ -3,6 +3,7 @@
 // user-agent rides on every request, and tests replay through ctx.fetch).
 import type { OdaChain, Refusal } from "../spec/index.js";
 import type { ActionContext } from "../types.js";
+import { redactFrom } from "../send-errors.js";
 
 /** The EVM chains the core actions touch, with their chain ids. */
 export const EVM_CHAIN_IDS = {
@@ -122,7 +123,12 @@ export async function http(ctx: ActionContext, url: string, init: { method?: str
   return { status: res.status, headers: res.headers, body: parsed, text };
 }
 
+/** An error's text for a result or another error: no URL, long hex or signed data in it (see redactFrom). */
 export function errorMessage(e: unknown): string {
+  return redactFrom(e, rawMessage(e));
+}
+
+function rawMessage(e: unknown): string {
   if (e && typeof e === "object") {
     const o = e as { shortMessage?: unknown; message?: unknown };
     if (typeof o.shortMessage === "string") return o.shortMessage;
@@ -143,13 +149,13 @@ export function classifyRpcError(e: unknown): { kind: "unreachable" | "revert" |
     const name = typeof o.name === "string" ? o.name : "";
     if (UNREACHABLE.has(name)) return { kind: "unreachable", reason: "rpc_unreachable" };
     if (/Revert/i.test(name)) {
-      revertReason = typeof o.reason === "string" && o.reason ? o.reason : errorMessage(cur);
+      revertReason = typeof o.reason === "string" && o.reason ? o.reason : rawMessage(cur);
     }
     cur = o.cause;
   }
-  if (revertReason !== null) return { kind: "revert", reason: revertReason };
-  const msg = errorMessage(e);
-  if (/revert/i.test(msg)) return { kind: "revert", reason: msg };
+  if (revertReason !== null) return { kind: "revert", reason: redactFrom(e, revertReason) };
+  const msg = rawMessage(e); // told apart by the original words, reported without addresses
+  if (/revert/i.test(msg)) return { kind: "revert", reason: redactFrom(e, msg) };
   if (/fetch failed|ECONNREFUSED|ENOTFOUND|timed? ?out|network/i.test(msg)) return { kind: "unreachable", reason: "rpc_unreachable" };
-  return { kind: "other", reason: msg };
+  return { kind: "other", reason: redactFrom(e, msg) };
 }

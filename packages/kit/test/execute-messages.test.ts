@@ -9,6 +9,7 @@ import { createKit } from "../src/kit.js";
 import { kitSurface } from "../src/adapters/_dispatch.js";
 import { computeIntentId, fileIntentStore, newNonce, paramsDigest } from "../src/intent/index.js";
 import { withFileLock } from "../src/intent/lock.js";
+import { doorMessage } from "../src/send-errors.js";
 import { createPublicClient, custom } from "viem";
 import type { PublicClient } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
@@ -195,6 +196,7 @@ test("N4: the kit's own lock errors keep the lock file's path, whatever it looks
       const e = await thrown(k.execute({ intent_id: p.intent_id }));
       assert.match(e.message, /receipt could not be written/);
       assert.ok(e.message.includes(lock), e.message);
+      assert.equal(doorMessage(e), e.message, "and so at every door");
     }
   });
 });

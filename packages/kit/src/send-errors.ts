@@ -21,6 +21,47 @@ const HEX_RUN_RE = /(?:0x)?[0-9a-f]{32,}/gi;
 const ADDRESS_RE = /^0x[0-9a-f]{40}$/i;
 const LONG_RUN_RE = /[A-Za-z0-9+/=_-]{100,}/g;
 
+const redactRuns = (text: string): string =>
+  text.replace(HEX_RUN_RE, (hex) => (ADDRESS_RE.test(hex) ? hex : "[hex removed]")).replace(LONG_RUN_RE, "[data removed]");
+
+const escaped = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Text with whole URLs, long hex and long base64/base58 runs taken out (see publicMessage). `keep` lists exact strings that stay. */
+export function redactText(text: string, keep: readonly string[] = []): string {
+  const noUrls = text.replace(URL_RE, (url) => (keep.includes(url) ? url : "[url removed]"));
+  if (keep.length === 0) return redactRuns(noUrls);
+  // Only where it stands alone: a kept string inside a longer run would cut that run into pieces too short to be seen as one.
+  const any = [...keep].sort((a, b) => b.length - a.length).map(escaped).join("|");
+  return noUrls.split(new RegExp(`(?<![A-Za-z0-9+/=_-])(${any})(?![A-Za-z0-9+/=_-])`)).map((part, i) => (i % 2 ? part : redactRuns(part))).join("");
+}
+
+/** The RPC addresses viem's errors name, on an error or on what caused it: in `url`, and in a "URL: ..." line of the full message. */
+function rpcAddresses(e: unknown): string[] {
+  const urls: string[] = [];
+  let cur = e;
+  for (let i = 0; cur instanceof Error && i < 10; i++) {
+    const url = (cur as { url?: unknown }).url;
+    if (typeof url === "string") urls.push(url);
+    for (const m of cur.message.matchAll(/^URL: (\S+)$/gm)) urls.push(m[1]!);
+    cur = cur.cause;
+  }
+  return urls;
+}
+
+/**
+ * `text`, taken from the error `e`, redacted (see redactText). viem also quotes
+ * the RPC's own words, which can repeat the key without the rest of the address,
+ * so the parts of any address the error names go too.
+ */
+export function redactFrom(e: unknown, text: string, keep: readonly string[] = []): string {
+  return redactText(withoutAddresses(text, rpcAddresses(e)), keep);
+}
+
+function ownText(e: unknown): string {
+  const short = (e as { shortMessage?: unknown } | null | undefined)?.shortMessage;
+  return typeof short === "string" && short !== "" ? short : e instanceof Error ? e.message : String(e);
+}
+
 /**
  * An error's message with what must not travel taken out: whole URLs (an RPC URL
  * often carries its API key in the path), hex runs of 32 characters or more
@@ -29,25 +70,87 @@ const LONG_RUN_RE = /[A-Za-z0-9+/=_-]{100,}/g;
  * full message repeats the RPC URL and the request body.
  */
 export function publicMessage(e: unknown): string {
-  const short = (e as { shortMessage?: unknown } | null | undefined)?.shortMessage;
-  const text = typeof short === "string" && short !== "" ? short : e instanceof Error ? e.message : String(e);
-  return text
-    .replace(URL_RE, "[url removed]")
-    .replace(HEX_RUN_RE, (hex) => (ADDRESS_RE.test(hex) ? hex : "[hex removed]"))
-    .replace(LONG_RUN_RE, "[data removed]");
+  return redactFrom(e, ownText(e));
+}
+
+const READABLE = Symbol.for("@satohub/kit:readable");
+
+/**
+ * Marks exact strings in one of the KIT'S OWN errors that a person needs to act
+ * on it and that redaction would take for a secret: a file path, the hash of an
+ * earlier send, the request_id or URL the caller gave. Never pass text that came
+ * from an RPC, a signer or another service.
+ */
+export function withReadable<E extends Error>(e: E, ...parts: ReadonlyArray<string | null | undefined>): E {
+  const had = (e as { [READABLE]?: string[] })[READABLE] ?? [];
+  const all = [...had, ...parts.filter((p): p is string => typeof p === "string" && p !== "")];
+  return Object.defineProperty(e, READABLE, { value: all, enumerable: false, configurable: true });
+}
+
+/** The path a failed file operation names. Not a socket's: that is not the kit's own file. */
+function filePath(e: { errno?: unknown; syscall?: unknown; path?: unknown }): string | null {
+  if (typeof e.errno !== "number" || typeof e.syscall !== "string" || typeof e.path !== "string") return null;
+  return /^(connect|bind|listen|getaddrinfo)$/.test(e.syscall) ? null : e.path;
+}
+
+/** What withReadable marked, the kit's lock file (`lock_path`, set by withFileLock) and file paths, on an error or on what caused it. */
+export function readableParts(e: unknown): string[] {
+  const parts: unknown[] = [];
+  let cur = e;
+  for (let i = 0; cur instanceof Error && i < 10; i++) {
+    const x = cur as Error & { [READABLE]?: string[]; lock_path?: unknown; errno?: unknown; syscall?: unknown; path?: unknown };
+    parts.push(...(x[READABLE] ?? []), x.lock_path, filePath(x));
+    cur = x.cause;
+  }
+  return [...new Set(parts.filter((p): p is string => typeof p === "string" && p !== ""))];
 }
 
 /**
- * publicMessage for an error of a store or its lock. When the kit's own file
- * lock could not be taken, the person has to find that file, so its path
- * (`lock_path`, set only by withFileLock) stays readable even where it looks
- * like a secret. Everything around it is redacted. Never use this for a
- * signer's or an RPC's error.
+ * publicMessage, except that what the kit itself marked as readable stays: the
+ * file a person has to find is of no use as "[data removed]". An RPC's or a
+ * signer's error carries no such mark, so it is redacted in full.
  */
 export function storeMessage(e: unknown): string {
-  const path = (e as { lock_path?: unknown } | null | undefined)?.lock_path;
-  if (!(e instanceof Error) || typeof path !== "string" || path === "") return publicMessage(e);
-  return e.message.split(path).map(publicMessage).join(path);
+  return redactFrom(e, ownText(e), readableParts(e));
+}
+
+/**
+ * The message every door (CLI, MCP, adapters) gives for an error. A send error
+ * worded itself already and keeps its hash. Anything else is storeMessage, plus
+ * the HTTP status when an RPC answered with one: viem names it only in the full
+ * message, next to the URL.
+ */
+export function doorMessage(e: unknown): string {
+  if (sendErrorDetails(e)) return e instanceof Error ? e.message : String(e);
+  const message = storeMessage(e);
+  let cur = e;
+  for (let i = 0; cur instanceof Error && i < 10; i++) {
+    const status = (cur as { status?: unknown }).status;
+    if (cur.name === "HttpRequestError" && typeof status === "number") return `${message} (the RPC answered HTTP ${status})`;
+    cur = cur.cause;
+  }
+  return message;
+}
+
+/**
+ * Text that passed through something holding `urls` (an endpoint's own words, a
+ * provider's output), without those addresses, their host, and the parts of them
+ * that can be a key: a user name or password of 8 characters or more, and a path
+ * or query part of 16 or more. Other addresses in the text stay.
+ */
+export function withoutAddresses(text: string, urls: Iterable<string>): string {
+  const found = new Set<string>();
+  for (const url of urls) {
+    const [, user = "", host = "", rest = ""] = /^(?:[a-z][a-z0-9+.-]*:\/\/)?(?:([^/?#@]*)@)?([^/?#]*)(.*)$/is.exec(url) ?? [];
+    found.add(url);
+    for (const h of [host, host.replace(/:\d+$/, "")]) if (/[.:]/.test(h)) found.add(h);
+    for (const part of user.split(":")) if (part.length >= 8) found.add(part);
+    for (const part of [rest, ...rest.split(/[/?&=#]/)]) if (part.length >= 16) found.add(part);
+  }
+  found.delete("");
+  if (found.size === 0) return text;
+  const any = [...found].sort((a, b) => b.length - a.length).map(escaped).join("|");
+  return text.replace(new RegExp(any, "g"), "[rpc address removed]");
 }
 
 /**
