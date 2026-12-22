@@ -10,10 +10,11 @@
 // intent that is consumed but has no outcome receipt yet still counts toward
 // the total (it is at the signer, or its process stopped there).
 import { randomUUID } from "node:crypto";
-import { access, chmod, link, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { access, chmod, link, readFile, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { isIntentId } from "../spec/index.js";
 import type { IntentRecord, IntentStore, RequestRecord } from "../types.js";
+import { ensureDir, syncDir, writeSynced } from "./durable.js";
 import { randomIntentSecret, sha256Hex } from "./hmac.js";
 import { serialQueue, withFileLock } from "./lock.js";
 
@@ -101,19 +102,25 @@ async function readRequest(path: string): Promise<RequestRecord | null> {
  * request_id made. Each is written once and never removed: a deleted one makes
  * its request_id look new.
  *
+ * What put(), claimRequest() and consume() did is on the disk when they return
+ * (see durable.ts), so a power cut after the signer was called leaves the intent
+ * consumed and its request_id taken. Not where the platform cannot sync a
+ * directory (Windows): there the last renames and claims can be lost.
+ *
  * withLock() holds `<dir>/.spend.lock`, so kits in different processes on one
  * machine that share `dir` take turns reserving. It does not span machines.
  */
 export function fileIntentStore(dir: string): IntentStore {
   const live = (id: string) => join(dir, `${id}.json`);
   const done = (id: string) => join(dir, `${id}.consumed.json`);
-  const request = (request_id: string) => join(dir, "requests", `${sha256Hex(request_id)}.json`);
+  const requests = join(dir, "requests");
+  const request = (request_id: string) => join(requests, `${sha256Hex(request_id)}.json`);
   const local = serialQueue();
   return {
     durable: true,
     withLock: (fn) =>
       local(async () => {
-        await mkdir(dir, { recursive: true, mode: 0o700 });
+        await ensureDir(dir, 0o700);
         return withFileLock(join(dir, ".spend.lock"), fn);
       }),
     async consumed(id) {
@@ -129,10 +136,11 @@ export function fileIntentStore(dir: string): IntentStore {
     async put(record) {
       const id = record.intent.intent_id;
       assertId(id);
-      await mkdir(dir, { recursive: true, mode: 0o700 });
+      await ensureDir(dir, 0o700);
       const tmp = join(dir, `.${id}.${process.pid}.${Date.now()}.tmp`);
-      await writeFile(tmp, JSON.stringify(record), { mode: 0o600 });
+      await writeSynced(tmp, JSON.stringify(record), "w");
       await rename(tmp, live(id));
+      await syncDir(dir);
     },
     async get(id) {
       assertId(id);
@@ -146,22 +154,28 @@ export function fileIntentStore(dir: string): IntentStore {
         if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
         throw e;
       }
+      await syncDir(dir);
+      // The kit that claimed the request_id may have stopped between the link and its sync.
+      await syncDir(requests).catch((e) => { if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e; });
       return readJson(done(id));
     },
     getRequest: (request_id) => readRequest(request(request_id)),
     async claimRequest(record) {
       const path = request(record.request_id);
-      await mkdir(join(dir, "requests"), { recursive: true, mode: 0o700 });
-      const tmp = join(dir, "requests", `.${randomUUID()}.tmp`);
-      await writeFile(tmp, JSON.stringify(record), { mode: 0o600, flag: "wx" });
+      await ensureDir(requests, 0o700);
+      const tmp = join(requests, `.${randomUUID()}.tmp`);
+      let won = true;
       try {
+        await writeSynced(tmp, JSON.stringify(record), "wx");
         await link(tmp, path); // atomic, whole, and refuses to replace: only one caller wins
-        return record;
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+        won = false;
       } finally {
         await unlink(tmp).catch(() => undefined);
       }
+      await syncDir(requests);
+      if (won) return record;
       const held = await readRequest(path);
       if (!held) throw new Error(`the request_id record ${path} exists and could not be read`);
       return held;
@@ -184,14 +198,15 @@ export async function loadOrCreateIntentSecret(dir: string): Promise<Uint8Array>
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
   }
-  await mkdir(dir, { recursive: true, mode: 0o700 });
+  await ensureDir(dir, 0o700);
   const secret = randomIntentSecret();
   try {
-    await writeFile(path, Buffer.from(secret).toString("hex"), { mode: 0o600, flag: "wx" });
+    await writeSynced(path, Buffer.from(secret).toString("hex"), "wx");
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "EEXIST") return loadOrCreateIntentSecret(dir);
     throw e;
   }
   await chmod(path, 0o600);
+  await syncDir(dir);
   return secret;
 }

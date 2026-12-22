@@ -2,11 +2,12 @@
 //
 // A local chain shows the log was not edited after the fact by someone
 // without the whole file. It is not an attestation.
-import { appendFile, mkdir, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { RECEIPT_GENESIS_PREV_HASH, RECEIPT_SCHEMA_ID, firstBrokenLink, receiptHashInput } from "../spec/index.js";
 import type { Receipt } from "../spec/index.js";
 import type { ReceiptDraft, ReceiptLog } from "../types.js";
+import { ensureDir, syncDir, writeSynced } from "../intent/durable.js";
 import { sha256Hex } from "../intent/hmac.js";
 import { withFileLock } from "../intent/lock.js";
 
@@ -73,6 +74,8 @@ async function readLines(path: string): Promise<Receipt[]> {
  * Appends one JSON line per receipt to `path` (mode 0600). Each append reads
  * the last line and appends under the lock file `<path>.lock`, so processes on
  * one machine sharing the file keep one unbroken chain. Not across machines.
+ * The line is on the disk when append() returns (the file's name too, where the
+ * platform can sync a directory).
  */
 export function fileReceiptLog(path: string): ReceiptLog {
   const queue = serial();
@@ -80,11 +83,12 @@ export function fileReceiptLog(path: string): ReceiptLog {
     durable: true,
     append: (draft) =>
       queue(async () => {
-        await mkdir(dirname(path), { recursive: true });
+        await ensureDir(dirname(path));
         return withFileLock(`${path}.lock`, async () => {
           const lines = await readLines(path);
           const r = sealReceipt(draft, lines[lines.length - 1] ?? null);
-          await appendFile(path, JSON.stringify(r) + "\n", { mode: 0o600 });
+          await writeSynced(path, JSON.stringify(r) + "\n", "a");
+          if (lines.length === 0) await syncDir(dirname(path)); // the file is new
           return r;
         });
       }),
