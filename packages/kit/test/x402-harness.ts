@@ -48,6 +48,10 @@ export class Chain {
   chainId = 84532;
   /** The finalized block does not show a use that the latest one shows. */
   behind = false;
+  /** The newest answer does not show a use that the finalized block shows: it came from a node that lags. */
+  lagging = false;
+  /** Answers of the token contract in place of this fake's own, by function name. */
+  says: Record<string, (address: Hex) => unknown> = {};
 
   settle(a: Auth, over: { to?: Hex; value?: bigint; nonce?: Hex } = {}): Hex {
     this.used.add(a.nonce.toLowerCase());
@@ -66,10 +70,13 @@ export class Chain {
     const up = () => { if (this.down) throw new Error("rpc down"); };
     return {
       getChainId: async () => { up(); return this.chainId; },
-      readContract: async (q: { functionName: string; args?: [Hex, Hex]; blockNumber?: bigint }) => {
+      readContract: async (q: { address: Hex; functionName: string; args?: [Hex, Hex]; blockNumber?: bigint }) => {
         up();
+        const say = this.says[q.functionName];
+        if (say) return say(q.address);
         if (q.functionName !== "authorizationState") throw new Error("not in this fake");
-        return this.used.has(q.args![1].toLowerCase()) && !(this.behind && q.blockNumber !== undefined);
+        const unseen = q.blockNumber === undefined ? this.lagging : this.behind;
+        return this.used.has(q.args![1].toLowerCase()) && !unseen;
       },
       getBlock: async () => { up(); if (this.finalized === null) throw new Error("no finalized block"); return { number: 20n, timestamp: this.finalized }; },
       getTransactionReceipt: async ({ hash }: { hash: string }) => { up(); const r = this.receipts.get(hash); if (!r) throw new Error("not found"); return r; },

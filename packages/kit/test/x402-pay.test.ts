@@ -13,6 +13,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { domainSeparator, verifyTypedData } from "viem";
 import type { Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { x402PrepareAction } from "../src/actions/index.js";
@@ -907,16 +908,17 @@ test("x402: a signer that cannot sign typed data, or an unfit store, is refused 
 
 // ── what execute does not pay ────────────────────────────────────────────────
 
+/** Lets a token without a USD price through, so that execute is what refuses it. */
+const ANY_TOKEN = { ...pays, unknown_verdict: "allow", max_usd_per_trade: null, max_usd_per_day: null } as never;
+
 test("x402: Solana, Permit2, other schemes and unknown tokens are not paid", async (t) => {
   const w = await world(t);
   // A token the kit does not know, whose contract cannot confirm the seller's domain.
   w.seller.terms = { asset: OTHER };
-  const kit = kitOn(w, { policy: { ...pays, unknown_verdict: "allow", max_usd_per_trade: null, max_usd_per_day: null } as never });
+  const kit = kitOn(w, { policy: ANY_TOKEN });
   const p = await prep(kit, w);
-  if (p.policy.ok) {
-    const e = await thrown<PayError>(kit.execute({ intent_id: p.intent_id }));
-    assert.match(e.message, /could not confirm on chain that this token takes EIP-3009/);
-  }
+  assert.deepEqual(p.policy, { ok: true, refusals: [] });
+  assert.match((await thrown<PayError>(kit.execute({ intent_id: p.intent_id }))).message, /could not confirm on chain that this token takes EIP-3009/);
   for (const terms of [{ scheme: "upto" }, { extra: { name: "USDC", version: "2", assetTransferMethod: "permit2" } }]) {
     w.seller.terms = terms;
     const e = await kit.prepare("x402.prepare", paidInput(w)).then((x) => thrown(kit.execute({ intent_id: x.intent_id })), (x: Error) => x);
@@ -925,10 +927,56 @@ test("x402: Solana, Permit2, other schemes and unknown tokens are not paid", asy
   w.seller.terms = { network: "solana-devnet", asset: "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU", payTo: "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU" };
   const sol = kitOn(w, { policy: { ...pays, allow_chains: ["solana-devnet"], unknown_verdict: "allow" } as never });
   const s = await prep(sol, w);
-  const e = await thrown(sol.execute({ intent_id: s.intent_id }));
-  if (s.policy.ok) assert.match(e.message, /x402 payment that execute does not pay[\s\S]*base-sepolia/);
+  assert.deepEqual(s.policy, { ok: true, refusals: [] });
+  assert.match((await thrown(sol.execute({ intent_id: s.intent_id }))).message, /x402 payment that execute does not pay[\s\S]*base-sepolia/);
   assert.deepEqual([w.asked.length, records(w).length], [0, 0]);
 });
+
+// ── a token that is not the chain's USDC: the token itself is asked ──────────
+
+const TOKEN = { name: "Other Dollar", version: "1", chainId: 84532, verifyingContract: OTHER as Hex };
+const separatorOf = (domain: typeof TOKEN) => domainSeparator({ domain });
+const otherToken = { asset: OTHER, extra: { name: TOKEN.name, version: TOKEN.version } };
+
+test("x402: a token whose contract confirms the seller's signing domain is paid, under that domain", async (t) => {
+  const w = await world(t);
+  w.seller.terms = otherToken;
+  const read: Hex[] = [];
+  w.chain.says = { DOMAIN_SEPARATOR: (address) => { read.push(address); return separatorOf(TOKEN); } };
+  const kit = kitOn(w, { policy: ANY_TOKEN });
+  const { intent_id } = await prep(kit, w);
+  const r = await kit.execute({ intent_id });
+  assert.deepEqual(facts(r.payment), ["yes", "yes", "yes", "yes", true]);
+  assert.deepEqual(read, [OTHER], "the token of the terms was asked, once");
+  assert.equal(w.asked.length, 1);
+  assert.deepEqual((w.asked[0] as { domain: unknown }).domain, TOKEN);
+  const { auth, signature } = w.seller.paid[0]!;
+  const message = { ...auth, value: BigInt(auth.value), validAfter: BigInt(auth.validAfter), validBefore: BigInt(auth.validBefore) };
+  assert.equal(await verifyTypedData({ address: addressOf(w.key), domain: TOKEN, types: TYPES, primaryType: "TransferWithAuthorization", signature, message }), true);
+});
+
+const REFUSED_TOKENS: Array<[string, Record<string, unknown>, Chain["says"], RegExp]> = [
+  ["a token with another signing domain than the seller names", otherToken, { DOMAIN_SEPARATOR: () => separatorOf({ ...TOKEN, version: "2" }) }, /does not confirm the signing domain/],
+  // It takes USDC's name, version and even its separator, which holds USDC's address and not its own.
+  ["a look-alike that answers as USDC", { asset: OTHER, extra: { name: "USDC", version: "2" } }, { DOMAIN_SEPARATOR: () => separatorOf(DOMAIN) }, /does not confirm the signing domain/],
+  ["a separator that is not text", otherToken, { DOMAIN_SEPARATOR: () => undefined }, /does not confirm the signing domain/],
+  ["a token that says a new nonce was used", otherToken, { DOMAIN_SEPARATOR: () => separatorOf(TOKEN), authorizationState: () => true }, /does not confirm the signing domain/],
+  ["a token whose authorizationState is not yes or no", otherToken, { DOMAIN_SEPARATOR: () => separatorOf(TOKEN), authorizationState: () => 0n }, /does not confirm the signing domain/],
+  ["a token without authorizationState", otherToken, { DOMAIN_SEPARATOR: () => separatorOf(TOKEN), authorizationState: () => { throw new Error("reverted"); } }, /could not confirm on chain that this token takes EIP-3009/],
+  ["a token without DOMAIN_SEPARATOR", otherToken, {}, /could not confirm on chain that this token takes EIP-3009/],
+];
+for (const [what, terms, says, want] of REFUSED_TOKENS) {
+  test(`x402: ${what} is not paid, and nothing is signed`, async (t) => {
+    const w = await world(t);
+    w.seller.terms = terms;
+    w.chain.says = says;
+    const kit = kitOn(w, { policy: ANY_TOKEN });
+    const p = await prep(kit, w);
+    assert.deepEqual(p.policy, { ok: true, refusals: [] });
+    assert.match((await thrown(kit.execute({ intent_id: p.intent_id }))).message, want);
+    assert.deepEqual([w.asked.length, records(w).length, w.seller.paid.length], [0, 0, 0]);
+  });
+}
 
 // ── the USD, and the proof that frees it ─────────────────────────────────────
 
@@ -982,6 +1030,32 @@ test("x402: an authorization that was used is never freed, however late it is", 
   w.chain.finalized = BigInt(e.payment!.valid_before! + 1000);
   const p = await kitOn(w).payment(id);
   assert.deepEqual([p.settled, p.counted], ["yes", true]);
+  assert.equal(await countedUsd(w), 60);
+});
+
+test("x402: when the newest and the finalized answer differ about a use, the USD is not freed", async (t) => {
+  const w = await world(t);
+  w.seller.answer = (call, res) => { w.chain.settle(call.auth); res.writeHead(500); res.end(); };
+  w.chain.down = true;
+  const { id, e } = await fails(w);
+  w.chain.down = false;
+  w.chain.finalized = BigInt(e.payment!.valid_before! + 1000);
+  // A node that lags says "not used"; the finalized block, read by itself, says it was.
+  w.chain.lagging = true;
+  const lagging = await kitOn(w).payment(id);
+  assert.deepEqual([lagging.settled, lagging.counted], ["unknown", true]);
+  assert.equal(await countedUsd(w), 60);
+  // The finalized answer is neither yes nor no.
+  let reads = 0;
+  w.chain.says = { authorizationState: () => (reads++ === 0 ? false : undefined) };
+  const odd = await kitOn(w).payment(id);
+  assert.deepEqual([reads, odd.settled, odd.counted], [2, "unknown", true]);
+  // The other way round: the newest block shows the use, the finalized one does not.
+  w.chain.says = {};
+  w.chain.lagging = false;
+  w.chain.behind = true;
+  const behind = await kitOn(w).payment(id);
+  assert.deepEqual([behind.settled, behind.counted], ["yes", true]);
   assert.equal(await countedUsd(w), 60);
 });
 
