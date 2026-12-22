@@ -13,12 +13,16 @@ const READS_AS: Readonly<Record<string, string>> = {
   "0": "o", "1": "l", "3": "e", "4": "a", "5": "s", "7": "t", "8": "b", i: "l", "|": "l",
 };
 
-/** `text` with the letters of other scripts in READS_AS as the Latin ones they read as; everything else stays. */
-export function asLatin(text: string): string {
-  return Array.from(text.normalize("NFKC").toLowerCase(), (c) => (c > "\x7f" ? READS_AS[c] ?? c : c)).join("");
+/**
+ * Each word of a text, as lookAlike has it. Only letters and digits make a word,
+ * so an underscore ends one. Accents go before the text is split and before
+ * lookAlike cuts a long word: a row of them can neither split a word nor hide its end.
+ */
+export function wordsAlike(text: string): string[] {
+  return text.normalize("NFKD").replace(/\p{M}/gu, "").split(/[^\p{L}\p{N}]+/u).map(lookAlike);
 }
 
-/** The same for two names that read alike: without case, separators, spaces, accents and hidden characters, and with look-alike letters and digits folded. */
+/** The same for two names that read alike, or two words: without case, separators, spaces, accents and hidden characters, and with look-alike letters and digits folded. */
 export function lookAlike(name: string): string {
   const folded = Array.from(name.slice(0, 200).normalize("NFKD").toLowerCase(), (c) => {
     const once = READS_AS[c] ?? c;

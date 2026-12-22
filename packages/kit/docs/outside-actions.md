@@ -43,7 +43,7 @@ A descriptor is one JSON object, `sato.outside-action/v1`. The JSON Schema is `O
 
 | Field | What it may hold |
 |---|---|
-| `id` | Lowercase parts joined by dots; the first part is `author.id`. It may not be, or read like, a name this package uses, and no part of it may say that the entry was reviewed ("verified", "official"). |
+| `id` | Lowercase parts joined by dots; the first part is `author.id`. It may not be, or read like, a name this package uses. No word in it may be one of those under [Words that are refused](#words-that-are-refused). |
 | `source` | An npm package at one exact version, or a git repository at one full commit id: `{ "kind": "git", "repository": "https://…", "commit": "…", "integrity": "…", "entry": "…", "export": "…" }`. For npm, `integrity` is the registry's `dist.integrity`. For git it is the sha512 of `git archive --format=tar <commit>`, written the same way. |
 | `dependencies` | Every package the source loads, those its dependencies load included, each at one exact version with its integrity. |
 | `kind` | `read` or `unsigned_builder`. |
@@ -55,6 +55,16 @@ A descriptor is one JSON object, `sato.outside-action/v1`. The JSON Schema is `O
 A field, kind, effect or schema version that is not in this list is refused, not ignored. So is a property name, in a schema or a fixture, that could not be shown exactly as it was written.
 
 A descriptor only states what its action needs. It cannot turn on a module, raise a limit, name a signer, change the policy or mark itself reviewed.
+
+### Words that are refused
+
+Whether an entry was reviewed comes only from the list inside this package, so an author may not say it. These words are refused in `id`, `author.id`, `author.name`, `title` and `description`: reviewed, verified, audited, approved, certified, endorsed, official, officially, trusted, trustworthy, vetted.
+
+- **In an id** the check looks at each part between dots, and at each piece of a part between underscores. What the word is about does not matter: `acme.approved_spenders.read` is refused because of `approved`. `acme.spenders.read` or `acme.approvals.read` is taken.
+- **In a text** it looks at whole words, and an underscore ends a word. "Unofficial" and "approvals" are taken.
+- **Accents and look-alikes count as the letter they read as**, digits too: "revíewed" and "rev1ewed" are refused. "ERC-20", "v1", "24h" and "x402" are not.
+
+A title or description also may not claim that the action is safe, secure, best or guaranteed, and has no dates, counts or prices. A number right before a plural reads as a count, so "ERC-4626 balances" is refused and "balances of ERC-4626" is taken. The check finds words, not meaning: it does not find a claim in other words, in another language, or with its letters spaced apart.
 
 **What is not checked.** The kit does not compare a descriptor with the code it names. The effects, hosts and dependencies are the author's statement. Nor does it check that an author owns the name, package or repository they give, or that a fixture's input and result fit the two schemas.
 

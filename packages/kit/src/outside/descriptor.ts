@@ -20,7 +20,7 @@ import type { JsonSchemaObject, Validation } from "../spec/index.js";
 import { GRANT_MODULES, KIT_MODULES } from "../modules.js";
 import type { KitModule } from "../modules.js";
 import { cleanText, plainCopy, quoted, withoutHidden } from "./plain.js";
-import { asLatin, lookAlike, ownFamilyLike, ownNameLike, readsAsSato } from "./names.js";
+import { lookAlike, ownFamilyLike, ownNameLike, readsAsSato, wordsAlike } from "./names.js";
 
 export const OUTSIDE_SCHEMA_ID = "sato.outside-action/v1" as const;
 
@@ -112,7 +112,6 @@ const LOCAL_HOST_RE = /(?:^|\.)(?:localhost|local|localdomain|internal|intranet|
 
 /** Words by which a descriptor would say what only this package's own list can. */
 const REVIEW_CLAIMS = ["reviewed", "verified", "audited", "approved", "certified", "endorsed", "official", "officially", "trusted", "trustworthy", "vetted"];
-const REVIEW_CLAIM_RE = new RegExp(`\\b(?:${REVIEW_CLAIMS.join("|")})\\b`, "i");
 const REVIEW_CLAIMS_LIKE = new Map(REVIEW_CLAIMS.map((w) => [lookAlike(w), w]));
 
 const closed = (properties: Record<string, unknown>, optional: string[] = []) =>
@@ -208,24 +207,24 @@ function words(v: unknown, field: string, max: number, e: string[]): void {
   }
   const issues = lintDescription(cleanText(v, max).normalize("NFKC"), field);
   // Only the claims in the other readings: counts and prices are told apart by their capitals and spaces.
-  for (const text of readings(v, max)) issues.push(...lintDescription(text, field).filter((i) => i.rule === "description_claim"));
+  for (const reading of readings(v, max)) issues.push(...lintDescription(reading.join(" "), field).filter((i) => i.rule === "description_claim"));
   e.push(...new Set(issues.map((i) => `${field}: ${i.message}`)));
   noReviewClaim(v, field, max, e);
 }
 
 /**
- * What a text can be read as, with look-alike letters folded: as it is shown,
- * where a hidden character is a space; with those characters taken out, which
- * joins a word they split; and with them taken out but white space kept.
+ * The words a text can be read as, with accents and look-alike letters and digits
+ * folded: as it is shown, where a hidden character is a space; with those
+ * characters taken out, which joins a word they split; and with them taken out
+ * but white space kept. Only whole words are compared, so "x402" and "ERC-20"
+ * stay what they are.
  */
-const readings = (text: string, max: number): string[] =>
-  [cleanText(text, max), withoutHidden(text), withoutHidden(text.replace(/\s+/g, " "))].map(asLatin);
+const readings = (text: string, max: number): string[][] =>
+  [cleanText(text, max), withoutHidden(text), withoutHidden(text.replace(/\s+/g, " "))].map(wordsAlike);
 
 function noReviewClaim(text: string, field: string, max: number, e: string[]): void {
-  for (const reading of readings(text, max)) {
-    const claim = REVIEW_CLAIM_RE.exec(reading);
-    if (claim) { e.push(reviewClaim(field, claim[0])); return; }
-  }
+  const claim = readings(text, max).flat().map((word) => REVIEW_CLAIMS_LIKE.get(word)).find(Boolean);
+  if (claim) e.push(reviewClaim(field, claim));
 }
 
 const reviewClaim = (field: string, word: string): string =>

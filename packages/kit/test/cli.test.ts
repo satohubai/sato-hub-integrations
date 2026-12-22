@@ -6,6 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -256,6 +257,28 @@ test("doctor: a wrong file of outside actions has a line of its own, and the pol
   assert.deepEqual([other.policy.valid, other.outside], [false, { valid: true, entries: 1 }]);
   assert.match(run(["doctor"], { cwd, env }).stdout, /^outside actions: 1 described, none of them can run$/m);
   assert.equal("outside" in json(run(["doctor", "--json"], { cwd }).stdout).result, false, "nothing is said when the variable is not set");
+});
+
+test("doctor: the signer and the network are the same with and without SATO_OUTSIDE_ACTIONS, whatever the file holds", () => {
+  const cwd = mkdtempSync(join(TMP, "outside-signer-"));
+  writeFileSync(join(cwd, "good.json"), JSON.stringify(outside()));
+  writeFileSync(join(cwd, "bad.json"), JSON.stringify(outside({ signer: "x" })));
+  const key = `0x${randomBytes(32).toString("hex")}`; // thrown away with the test
+  const env = { SATO_SIGNER: "viem-local-fork", SATO_FORK_PRIVATE_KEY: key, SATO_RPC_URL_BASE: "http://rpc.fixture/other" };
+  const doctor = (more: Record<string, string>) => {
+    const r = run(["doctor", "--json"], { cwd, env: { ...env, ...more } });
+    assert.equal(r.code, 0, "doctor answers");
+    assert.ok(!(r.stdout + r.stderr).includes(key.slice(2)), "the key is not printed");
+    const { outside: file, ...rest } = json(r.stdout).result;
+    return { file, rest };
+  };
+  const plain = doctor({});
+  assert.deepEqual([plain.rest.policy.valid, plain.rest.network, plain.rest.signer.configured, plain.file], [true, "fork", true, undefined]);
+  for (const [name, valid] of [["good.json", true], ["bad.json", false]] as const) {
+    const got = doctor({ SATO_OUTSIDE_ACTIONS: name });
+    assert.equal(got.file.valid, valid);
+    assert.deepEqual(got.rest, plain.rest);
+  }
 });
 
 function generatedRepo(): string {

@@ -53,6 +53,16 @@ const REFUSED: [string, unknown, RegExp, boolean][] = [
     [`a description with ${JSON.stringify(c)} before the claim`, outside({ description: `Reads a pool${c}verified.` }), /^description says "verified"/, false],
     [`an author name with ${JSON.stringify(c)} before the claim`, outside({ author: { id: "acme", name: `Acme${c}official` } }), /^author\.name says "official"/, false],
   ]),
+  // An underscore ends a word; an accent, or a digit that reads as a letter, does not make another one.
+  ...["Pool reader _reviewed_ by Sato Hub", "reviewed_by_sato_hub", "Pool reader, rev\u00edewed", `Pool reader, r${"\u0301".repeat(60)}eviewed`, "Pool reader, rev1ewed", "Pool reader, \u24e1eviewed"].flatMap((text): [string, unknown, RegExp, boolean][] => [
+    [`the title ${JSON.stringify(text)}`, outside({ title: text }), /^title says "reviewed"/, false],
+    [`the description ${JSON.stringify(text)}`, outside({ description: text }), /^description says "reviewed"/, false],
+  ]),
+  // Without our own name, which an author's name is refused for by another rule.
+  ...["Pool reader _reviewed_", "reviewed_by_them", "Rev\u00edewed Labs", "Rev1ewed Labs"].map((name): [string, unknown, RegExp, boolean] =>
+    [`the author name ${JSON.stringify(name)}`, outside({ author: { id: "acme", name } }), /^author\.name says "reviewed"/, false]),
+  ...["A _safe_ pool reader", "the_best_pool_reader", "A s\u00e1fe pool reader", "A 5afe pool reader", "Gu4ranteed pool reads"].map((title): [string, unknown, RegExp, boolean] =>
+    [`the title ${JSON.stringify(title)}`, outside({ title }), /^title: no safety or superiority claims/, false]),
   ["a claim word split by a character that is white space and cannot be seen", outside({ title: "Pool reader, re\ufeffviewed" }), /^title says "reviewed"/, false],
   ["both kinds of hidden character", outside({ title: "Pool reader\nre\u200bviewed" }), /^title says "reviewed"/, false],
   ["a claim in the description", outside({ description: "The best pool reader." }), /^description: no safety or superiority claims/, false],
@@ -75,7 +85,7 @@ const REFUSED: [string, unknown, RegExp, boolean][] = [
   ["an author id that reads like ours", outside({ id: "sat0_hub.pool", author: { id: "sat0_hub", name: "A" } }), /^author\.id "sat0_hub" reads like "sato"/, false],
   ...[["verified", "verified"], ["acme_official", "official"], ["acme_0fficial", "official"], ["aud_ited", "audited"]].map(([id, word]): [string, unknown, RegExp, boolean] =>
     [`the author id "${id}"`, outside({ id: `${id}.pool`, author: { id, name: "A" } }), new RegExp(`^author\\.id says "${word}": whether an entry was reviewed`), false]),
-  ...[["acme.official.read", "official"], ["acme.pool.read_verified", "verified"], ["acme.veri_fied.read", "verified"], ["acme.appr0ved", "approved"]].map(([id, word]): [string, unknown, RegExp, boolean] =>
+  ...[["acme.official.read", "official"], ["acme.approved_spenders.read", "approved"],["acme.pool.read_verified", "verified"], ["acme.veri_fied.read", "verified"], ["acme.appr0ved", "approved"]].map(([id, word]): [string, unknown, RegExp, boolean] =>
     [`the id "${id}"`, outside({ id }), new RegExp(`^id says "${word}": whether an entry was reviewed`), false]),
   // The source and its dependencies.
   ["a source of another kind", src({ kind: "url" }), /^source\.kind must be npm or git/, true],
@@ -213,6 +223,17 @@ test("a reason never repeats hidden characters or more than a short piece of the
   for (const r of reasons(outside({ input_schema: { type: "object", properties: { [`a\u202e${"b".repeat(3000)}`]: { $ref: "x" } } } }))) {
     assert.ok(r.length <= 401 && !/[\p{Cc}\p{Cf}]/u.test(r));
   }
+});
+
+test("ordinary text with digits, accents, underscores or a longer word is not taken for a claim", () => {
+  for (const text of [
+    "Balances of ERC-20, ERC-721 and ERC-4626","Quotes over x402 v1 and v2", "The 24h window of a pool", "Uniswap v3 pools on Base L2 at chain 8453",
+    "EIP-1559 and EIP-7702, 0x and k8s", "Lecteur de r\u00e9serves, priv\u00e9 et v\u00e9rifiable", "A pool_reader for token_approvals",
+    "An unofficial reader of approvals, reviews and audits", "Bestows a safeguard, unverified", "\u6c60\u306e\u8aad\u307f\u53d6\u308a",
+  ]) {
+    assert.deepEqual(reasons(outside({ title: text, description: text, author: { id: "acme", name: text } })), [], text);
+  }
+  for (const id of ["acme.spenders.read", "acme.approvals.read", "acme.x402.v1_24h"]) assert.deepEqual(reasons(outside({ id })), [], id);
 });
 
 test("a long property name of the author's never pushes the kit's own words out of a reason", () => {

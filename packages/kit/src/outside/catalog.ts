@@ -55,7 +55,7 @@ const REVIEWED = "This kit does not run outside code, reviewed or not.";
  * whose id reads like an earlier one, whatever its version.
  */
 export function outsideCatalog(supplied: unknown): OutsideCatalog {
-  const many = Array.isArray(supplied) && !types.isProxy(supplied);
+  const many = !types.isProxy(supplied) && Array.isArray(supplied); // in this order: isArray throws on a revoked proxy
   const count = many ? supplied.length : 1;
   if (count > OUTSIDE_MAX_ENTRIES) throw new Error(`at most ${OUTSIDE_MAX_ENTRIES} outside descriptors at once; ${count} were supplied`);
   const entries = new Map<string, { d: OutsideDescriptor; entry: OutsideEntry }>();
@@ -70,6 +70,7 @@ export function outsideCatalog(supplied: unknown): OutsideCatalog {
   return Object.freeze({
     refused: Object.freeze(refused),
     list(query = "") {
+      if (typeof query !== "string") return []; // no id or title holds what is not text
       const q = query.trim().toLowerCase();
       return [...entries.values()].map((x) => x.entry).filter((x) => !q || x.id.includes(q) || x.title.toLowerCase().includes(q));
     },

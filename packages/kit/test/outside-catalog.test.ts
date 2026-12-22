@@ -46,6 +46,21 @@ test("one malformed descriptor is refused by itself: the others are still listed
   assert.doesNotMatch(c.refused[0]!.reasons.join(), /listed twice/);
   assert.equal(c.refusal(odd.package), null);
   assert.equal(c.describe(odd.package), null);
+  for (const query of [null, 1, {}, odd.package, ["acme"]] as never[]) assert.deepEqual(c.list(query), []);
+  assert.equal(c.list(undefined).length, 1);
+});
+
+test("a revoked proxy, alone or in a list, is one refusal and no exception", () => {
+  for (const target of [{}, []]) {
+    const { proxy, revoke } = Proxy.revocable(target, {});
+    revoke();
+    for (const [supplied, listed] of [[proxy, 0], [[outside(), proxy], 1]] as const) {
+      const c = outsideCatalog(supplied);
+      assert.equal(c.list().length, listed);
+      assert.equal(c.refused.length, 1);
+      assert.match(c.refused[0]!.reasons.join(), /a proxy is not plain data/);
+    }
+  }
 });
 
 test("describe() shows every property name of a schema as it was written", () => {
