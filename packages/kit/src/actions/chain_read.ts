@@ -83,7 +83,7 @@ export function chainReadDescriptor(): ActionDescriptor {
         kind: { type: "string", enum: [...CHAIN_READ_KINDS] },
         chain: chainSchema(EVM_CHAINS),
         block_number: { type: "string", description: "Block the read was answered at." },
-        result: { description: "The value read; integers as decimal strings." },
+        result: { description: "The value read; integers as decimal strings. Null when the function returns nothing." },
         as_of: { type: "string" },
       },
       required: ["kind", "chain", "block_number", "result", "as_of"],
@@ -155,7 +155,8 @@ export async function chainRead(input: unknown, ctx: ActionContext): Promise<Cha
       result = await client.readContract({ address: o.contract as `0x${string}`, abi: [fn] as Abi, functionName: fn!.name, args, blockNumber });
       break;
   }
-  return { kind, chain, block_number: blockNumber.toString(), result: jsonSafe(result), as_of: isoNow(ctx) };
+  // A view function that declares no outputs answers undefined, which JSON would drop from a schema that requires it.
+  return { kind, chain, block_number: blockNumber.toString(), result: jsonSafe(result) ?? null, as_of: isoNow(ctx) };
 }
 
 export function chainReadAction(): ReadAction<unknown, ChainReadOutput> {

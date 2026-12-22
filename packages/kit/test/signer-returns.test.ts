@@ -3,18 +3,27 @@
 // transaction with lookup tables, and what an operator can look up afterwards.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { inspect } from "node:util";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
   AccountRole, address, appendTransactionMessageInstruction, blockhash, compileTransaction, compressTransactionMessageUsingAddressLookupTables,
   createTransactionMessage, getBase64EncodedWireTransaction, pipe, setTransactionMessageFeePayer, setTransactionMessageLifetimeUsingBlockhash,
 } from "@solana/kit";
 import { parseSignature, serializeCompactSignature, signatureToCompactSignature } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { createKitMcpServer } from "../src/mcp/server.js";
+import { sendErrorDetails } from "../src/send-errors.js";
+import type { UncertainSendError } from "../src/send-errors.js";
 import { humanApprove, solanaLocalSigner } from "../src/signers/index.js";
-import { base58Encode, fromBase64, readTransaction, splitTransaction, toBase64 } from "../src/solana/codec.js";
+import { base58Decode, base58Encode, fromBase64, isEd25519KeyPair, readTransaction, splitTransaction, toBase64 } from "../src/solana/codec.js";
 import type { UnsignedSolanaTx, UnsignedTypedData } from "../src/spec/index.js";
 import type { AnySigner, SignedSolanaTx, Signer, SolanaRpcProvider, SolanaSigner } from "../src/types.js";
 import { BLOCKHASH, PRIVATE_URL, evmTx, firstSignature, kitWith, note, refusedReleased, solanaTx, uncertain } from "./signer-conformance.js";
+import { policy } from "./kit-fixtures.js";
 import { ADDR, SOL_SIG, inTemp, stubSigner } from "./spend-fixtures.js";
 
 const run = async (kit: ReturnType<typeof kitWith>) => kit.execute({ intent_id: (await kit.prepare("test.conform", {})).intent_id });
@@ -181,7 +190,7 @@ test("sign-only Solana: a payload the kit cannot read is refused before the sign
 
 // ── what an operator can look up afterwards ─────────────────────────────────────
 
-type Unmatched = Error & { unmatched_signature?: string; sent_signature?: string };
+type Unmatched = UncertainSendError;
 
 test("a well-formed Solana signature that does not match is on the error as a field, not in its message", () => inTemp(async (dir) => {
   const stated = (over: Partial<SolanaSigner>, account: string): SolanaSigner => ({
@@ -223,7 +232,72 @@ test("a return of the wrong shape, and a field a signer puts on its own error, a
   }
 }));
 
-test("the lookup fields survive a failed receipt that cannot be written", () => inTemp(async (dir) => {
+test("a returned Solana secret key is refused by what it is, and appears nowhere", () => inTemp(async (dir) => {
+  // A throwaway pair, in the 64-byte form Solana wallets export: the seed, then the public key.
+  const jwk = generateKeyPairSync("ed25519").privateKey.export({ format: "jwk" });
+  const bytes = new Uint8Array(Buffer.concat([Buffer.from(jwk.d!, "base64url"), Buffer.from(jwk.x!, "base64url")]));
+  const secret = base58Encode(bytes);
+  assert.equal(bytes.length, 64);
+  const { local, account } = await signOnly();
+  const good = await local.signSolanaTransaction(solanaTx(account));
+  const signer = (over: Partial<SolanaSigner>, stated = true): SolanaSigner => ({
+    kind: "solana-local", testOnly: true, ...(stated ? { signerDescription: { families: { solana: { account: async () => account } } } } : {}), ...over,
+  });
+  const cases: Array<[string, SolanaSigner, SolanaRpcProvider | undefined, string]> = [
+    ["a sending signer", signer({ sendSolanaTransaction: async () => ({ signature: secret }) }), undefined, "the signer"],
+    ["a sending signer that states nothing", signer({ sendSolanaTransaction: async () => ({ signature: secret }) }, false), undefined, "the signer"],
+    ["a signer that only signs", signer({ signSolanaTransaction: async () => ({ ...good, signature: secret }) }), sendRpc([]), "the signer"],
+    ["no transaction with it", signer({ signSolanaTransaction: async () => ({ signature: secret }) as SignedSolanaTx }), sendRpc([]), "the signer"],
+    ["the RPC", signer({ signSolanaTransaction: async () => good }), () => ({ async request() { return secret; } }), "the RPC"],
+  ];
+  // In every spelling, and the seed alone too.
+  const spellings = [secret, base58Encode(bytes.slice(0, 32)), Buffer.from(bytes).toString("hex"), Buffer.from(bytes.slice(0, 32)).toString("hex"), jwk.d!, Buffer.from(bytes).toString("base64")];
+  const clean = (what: string, text: string) => { for (const s of spellings) assert.equal(text.includes(s), false, `${what}: the key was repeated`); };
+
+  const printed: string[] = [];
+  const real = { log: console.log, info: console.info, warn: console.warn, error: console.error, debug: console.debug };
+  for (const k of Object.keys(real) as Array<keyof typeof real>) console[k] = (...a: unknown[]) => { printed.push(inspect(a, { depth: null })); };
+  try {
+    for (const [i, [what, s, solanaRpc, from]] of cases.entries()) {
+      const at = join(dir, String(i));
+      const kit = kitWith(at, s, solanaTx(account), { solanaRpc });
+      const e = await uncertain(kit, what) as Unmatched;
+      assert.ok(e.message.includes(`${from} returned a key pair, not a signature`), `${what}: ${e.message.replaceAll(secret, "[key]")}`);
+      assert.equal("unmatched_signature" in e || "sent_signature" in e, false, what);
+      clean(what, inspect(e, { depth: null, showHidden: true }) + String(e.stack));
+      clean(what, JSON.stringify([sendErrorDetails(e), await kit.receipts.read()]));
+
+      // The same through the MCP server.
+      const mcpKit = kitWith(join(at, "mcp"), s, solanaTx(account), { solanaRpc });
+      const server = createKitMcpServer(mcpKit, { policy, actions: [] });
+      const client = new Client({ name: "test", version: "0.0.0" });
+      const [a, b] = InMemoryTransport.createLinkedPair();
+      await server.connect(a);
+      await client.connect(b);
+      const { intent_id } = await mcpKit.prepare("test.conform", {});
+      const r = await client.callTool({ name: "execute", arguments: { intent_id } });
+      assert.equal(r.isError, true, what);
+      clean(what, JSON.stringify(r));
+      await client.close();
+      await server.close();
+    }
+    // Every file the kit wrote: receipts, intents, locks.
+    const files = readdirSync(dir, { recursive: true, withFileTypes: true }).filter((f) => f.isFile());
+    assert.ok(files.length > cases.length);
+    for (const f of files) clean(f.name, f.name + readFileSync(join(f.parentPath, f.name), "utf8"));
+  } finally {
+    Object.assign(console, real);
+  }
+  clean("console", printed.join("\n"));
+
+  // Only a true pair is one: a real signature is not, nor is the key with another public half.
+  assert.equal(isEd25519KeyPair(bytes), true);
+  assert.equal(isEd25519KeyPair(base58Decode(good.signature)), false);
+  assert.equal(isEd25519KeyPair(bytes.map((b, i) => (i === 63 ? b ^ 1 : b))), false);
+  assert.equal(isEd25519KeyPair(bytes.slice(0, 32)), false);
+}));
+
+test("the lookup fields survive a failed receipt that cannot be written",() => inTemp(async (dir) => {
   const { local, account } = await signOnly();
   const other = await local.signSolanaTransaction(solanaTx(account, 2n));
   const signer: SolanaSigner = { kind: "solana-local", testOnly: true, signerDescription: { families: { solana: { account: async () => account } } }, sendSolanaTransaction: async () => ({ signature: other.signature }) };

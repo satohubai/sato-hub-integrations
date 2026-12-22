@@ -208,6 +208,10 @@ export class UncertainSendError extends Error {
   readonly counted = true as const;
   readonly intent_id: string;
   readonly receipt: Receipt | null;
+  /** Solana: the signature the signer or the RPC returned, when it is not one of what the kit asked for or sent. Absent otherwise. */
+  declare readonly unmatched_signature?: string;
+  /** Solana: the signature of the transaction the kit itself sent, when the RPC then named another. Absent otherwise. */
+  declare readonly sent_signature?: string;
   constructor(intent_id: string, cause: unknown, receipt: Receipt | null, receiptError?: unknown) {
     super(
       `${publicMessage(cause)} — intent ${intent_id} reached the signer and may have been sent; it stays counted in the daily USD total ` +

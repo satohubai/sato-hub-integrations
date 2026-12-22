@@ -18,6 +18,7 @@ import {
 import type { KitMode, ToolDef } from "../src/index.js";
 import { createKitMcpServer } from "../src/mcp/server.js";
 import type { KitMcpServerOptions } from "../src/mcp/server.js";
+import { ODA_CHAINS } from "../src/spec/index.js";
 import type { AnyAction, Kit, PrepareAction } from "../src/types.js";
 import { SECRET, T0, descriptor, okSim, policy, rpc, sendAction } from "./kit-fixtures.js";
 import { STORE_KINDS, stubSigner } from "./spend-fixtures.js";
@@ -112,8 +113,27 @@ const undo = (text: string, now: string, was: string) => {
   return text.replace(now, () => was);
 };
 
-/** Every change to the trade surface since ec7e615, all from the preview merge b4133dd. Each one is undone, then nothing may differ. */
+/** Every change to the trade surface since ec7e615. Each one is undone, then nothing may differ. All but the two output schemas named first are from the preview merge b4133dd. */
 const SINCE = {
+  "execute: the output schema takes every receipt (a null tx_hash, any chain) and names the other signatures": (t: Listed) => {
+    const { description, properties, ...rest } = t.outputSchema;
+    assert.match(description, /^The sato\.receipt\/v1 receipt\. It also has chain:/);
+    assert.equal("chain" in properties, false);
+    for (const k of ["tx_hash", "signature", "safe_tx_hash", "typed_data_signature"]) assert.deepEqual(Object.keys(properties[k]), ["description"], k);
+    const was: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(properties)) {
+      if (k === "signature" || k === "safe_tx_hash" || k === "typed_data_signature") continue;
+      if (k === "params_digest") was.chain = { type: "string", enum: [...ODA_CHAINS] };
+      was[k] = v;
+    }
+    was.simulation = { description: "The simulation the intent was prepared with (object)." };
+    was.tx_hash = { type: "string", pattern: "^0x[0-9a-fA-F]{64}$" };
+    t.outputSchema = { type: rest.type, properties: was, required: rest.required };
+  },
+  "chain_read: the output schema says when result is null": (t: Listed) => {
+    const result = t.outputSchema.properties.result;
+    result.description = undo(result.description, " Null when the function returns nothing.", "");
+  },
   "instructions: the Quotes line says who a direct quote asks": (text: string) => undo(text,
     "to skip Sato Hub: the EVM swap tools then ask LI.FI, the Solana ones Jupiter. Either may charge its own fees.",
     "to skip Sato Swap and quote other venues directly; those venues may charge their own fees."),
@@ -167,6 +187,8 @@ for (const toolsets of ["default", "all"] as const) {
     const names = tools.map((t) => t.name);
     assert.deepEqual(toolsets === "all" ? SINCE["swap_preview: new, in `all` only, after safe_propose"](names) : names, BEFORE.order[toolsets]);
     assert.equal(SINCE["instructions: the Quotes line says who a direct quote asks"](c.client.getInstructions() ?? ""), BEFORE.instructions.join("\n"));
+    SINCE["execute: the output schema takes every receipt (a null tx_hash, any chain) and names the other signatures"](tools.find((t) => t.name === "execute")!);
+    SINCE["chain_read: the output schema says when result is null"](tools.find((t) => t.name === "chain_read")!);
     const quote = tools.find((t) => t.name === "swap_quote")!;
     SINCE["swap_quote: the description names the source of the second quote"](quote);
     SINCE["swap_quote: each quote has from_sato_hub and source, and an unknown Sato fee is null"](quote);

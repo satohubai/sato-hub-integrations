@@ -419,7 +419,15 @@ Also expect:
   - a missing or malformed hash or signature, or an RPC that answers a Solana send with the signature of
     another transaction: an uncertain send, where 0.1.1 wrote `executed`;
   - a signer or an approval callback that edits the payload it is given: it has a copy, so the edit
-    changes neither what the kit checks and sends nor what is signed after an approval.
+    changes neither what the kit checks and sends nor what is signed after an approval;
+  - a signer or an RPC that returns a Solana secret key where a signature belongs: an uncertain send, and
+    the error does not repeat the key. 0.1.1 wrote it on the receipt.
+- **A `simulate` hook that edits the transaction in place no longer changes what is signed.** The hook gets
+  a copy. If yours sets the gas or refreshes the blockhash, do it in the action's `build` instead.
+- **An `IntentStore` of your own must return plain objects.** One whose `get` returns class instances with
+  getters on the prototype, or proxies, worked on 0.1.1. `execute` now copies the stored intent, and the copy
+  loses those getters or cannot be made, so it throws (an integrity check failure or a `DataCloneError`).
+  Nothing is signed and the intent stays unused. Return the parsed JSON record as it was put.
 - **`viemLocalSigner` and `cdpSigner` refuse a chain name and `chain_id` that disagree,** and `cdpSigner`
   refuses chain id 31337.
 - **A payload kind the kit has no rules for is refused** at `prepare` and at `execute`. So is, at

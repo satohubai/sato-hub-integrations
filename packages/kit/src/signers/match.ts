@@ -11,7 +11,7 @@
 import { compactSignatureToSignature, hashTypedData, parseCompactSignature, recoverAddress, serializeSignature } from "viem";
 import type { UnsignedEvmTx, UnsignedSolanaTx, UnsignedTypedData } from "../spec/index.js";
 import type { AnySigner, SignedSolanaTx, Signer } from "../types.js";
-import { base58Decode, base58Encode, fromBase64, splitTransaction, verifySolanaSignature } from "../solana/codec.js";
+import { base58Decode, base58Encode, fromBase64, isEd25519KeyPair, splitTransaction, verifySolanaSignature } from "../solana/codec.js";
 import { accountIsKey, statedAccount } from "./family.js";
 
 const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
@@ -113,14 +113,19 @@ export function evmHash(returned: unknown): string {
   return hash;
 }
 
+/**
+ * 64 bytes of base58. A Solana secret key has that shape too, and what passes here
+ * goes on a receipt or an error's lookup fields, so a key pair is refused by what it is.
+ */
 function solanaSignature(value: unknown, from: string): string {
-  let bytes = 0;
+  let bytes: Uint8Array = new Uint8Array();
   try {
-    if (typeof value === "string" && value.length <= 88) bytes = base58Decode(value).length;
+    if (typeof value === "string" && value.length <= 88) bytes = base58Decode(value);
   } catch {
     // not base58
   }
-  if (bytes !== 64) throw new Error(`${from} returned no 64-byte base58 transaction signature`);
+  if (bytes.length !== 64) throw new Error(`${from} returned no 64-byte base58 transaction signature`);
+  if (isEd25519KeyPair(bytes)) throw new Error(`${from} returned a key pair, not a signature`);
   return value as string;
 }
 

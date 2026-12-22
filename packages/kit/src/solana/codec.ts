@@ -8,7 +8,7 @@
 // Format reference: https://solana.com/docs/core/transactions (message
 // header, account ordering, compact arrays) and the program docs for
 // the System, Token and Associated Token Account programs.
-import { createHash, createPublicKey, verify } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, verify } from "node:crypto";
 
 export const SYSTEM_PROGRAM_ID = "11111111111111111111111111111111";
 export const TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
@@ -294,6 +294,20 @@ export function verifySolanaSignature(pubkey: string, message: Uint8Array, signa
   try {
     const key = createPublicKey({ key: Buffer.concat([ED25519_SPKI, pubkeyBytes(pubkey)]), format: "der", type: "spki" });
     return signature.length === 64 && verify(null, message, key, signature);
+  } catch {
+    return false;
+  }
+}
+
+/** DER prefix of an Ed25519 private key (RFC 8410); the 32-byte seed follows. */
+const ED25519_PKCS8 = Buffer.from("302e020100300506032b657004220420", "hex");
+
+/** Whether 64 bytes are a Solana secret key: a 32-byte seed, then the public key that seed gives. Never throws. */
+export function isEd25519KeyPair(bytes: Uint8Array): boolean {
+  if (bytes.length !== 64) return false;
+  try {
+    const key = createPrivateKey({ key: Buffer.concat([ED25519_PKCS8, bytes.subarray(0, 32)]), format: "der", type: "pkcs8" });
+    return createPublicKey(key).export({ format: "der", type: "spki" }).subarray(-32).equals(bytes.subarray(32));
   } catch {
     return false;
   }

@@ -8,7 +8,6 @@
 // says what the tools ARE.
 import {
   INTENT_ID_RE,
-  ODA_CHAINS,
   POLICY_NETWORKS,
   RECEIPT_STATUSES,
   approvalHints,
@@ -151,8 +150,12 @@ function metaDefs(): Record<MetaToolName, Omit<ToolDef, "annotations" | "_meta" 
         required: ["intent_id"],
         additionalProperties: false,
       },
+      // A client that listed the tools throws when a result does not match this, and by then the transaction is
+      // out. So a field that can be null or takes open text states no type here. `chain` is one: an x402 receipt
+      // names a CAIP-2 id and a custom action may name any chain, while the portable lint allows only an enum.
       outputSchema: {
         type: "object",
+        description: "The sato.receipt/v1 receipt. It also has chain: the chain the payload was for, by the kit's name for it, or as the action wrote it when the kit has none.",
         properties: {
           schema: { type: "string", enum: ["sato.receipt/v1"] },
           seq: { type: "integer" },
@@ -160,12 +163,14 @@ function metaDefs(): Record<MetaToolName, Omit<ToolDef, "annotations" | "_meta" 
           hash: { type: "string" },
           intent_id: { type: "string", pattern: INTENT_ID_RE.source },
           action: { type: "string" },
-          chain: { type: "string", enum: [...ODA_CHAINS] },
           params_digest: { type: "string" },
           policy: { type: "object", properties: { ok: { type: "boolean" }, refusals: REFUSALS_SCHEMA } },
-          simulation: { description: "The simulation the intent was prepared with (object)." },
+          simulation: { description: "The simulation the intent was prepared with (object), or null when there was none, as for a message to sign." },
           fee_disclosure: { description: "The fee disclosure for the venue, quoted verbatim (object), or null when the action has none." },
-          tx_hash: { type: "string", pattern: "^0x[0-9a-fA-F]{64}$" },
+          tx_hash: { description: "The EVM transaction hash: 0x and 64 hex digits. Null when the intent was not an EVM transaction; status says whether it completed, and signature, safe_tx_hash or typed_data_signature names it." },
+          signature: { description: "Solana only: the transaction signature, base58." },
+          safe_tx_hash: { description: "Safe only: the safeTxHash of the proposal. It is not an onchain transaction." },
+          typed_data_signature: { description: "Signed messages only: the signature, 0x and hex digits. A contract wallet's can be long." },
           status: { type: "string", enum: [...RECEIPT_STATUSES] },
           created_at: { type: "string" },
           mandate: { type: "object" },

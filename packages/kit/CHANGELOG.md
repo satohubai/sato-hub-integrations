@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **MCP clients no longer report a completed send as an error (fix, additive).** The output schema of
+  `execute` required `tx_hash` to be a 32-byte hash. The receipt of a Solana transaction, a signed message or
+  a Safe proposal has `tx_hash: null`. An MCP client that checks results against the schema, as the official
+  SDK client does once it has listed the tools, threw "Structured content does not match the tool's output
+  schema" although the transaction was sent. An agent that sees that error may prepare the payment again and
+  pay twice. **0.1.1 has the same schema.** On 0.1.1, after such an error, read the receipt log or the chain
+  before you retry. A send on a chain the kit has no name for, from an action of your own, had the same
+  problem with `chain`. The schema now takes every receipt the kit writes and describes `signature`,
+  `safe_tx_hash` and `typed_data_signature`; `chain` is on the receipt as before and named in the schema's
+  description. Every result that matched before still matches.
+- **`chain_read` answers `result: null` for a function that returns nothing (fix).** `result` was missing,
+  and the output schema requires it, so the same clients threw.
 - **Signers state what they are (additive).** `describeSigner(signer)` returns the network families a
   signer serves, its account and operations in each, who submits, what is enforced outside your process,
   what the signer's own code checks, and whether a person approves each action. The built-in signers
@@ -42,7 +54,11 @@
 - **An uncertain send can name the signature that did not match (additive).** The error's
   `unmatched_signature` is a well-formed Solana signature that came back and does not match. When the RPC
   named another transaction, `sent_signature` is the one the kit sent. The message, the receipt, the CLI
-  and the MCP server do not carry them.
+  and the MCP server do not carry them. `UncertainSendError` declares both as optional.
+- **A returned Solana secret key is never repeated (stricter).** A secret key in base58 has the shape of a
+  signature: 64 bytes. When a signer or an RPC returns one, the send is uncertain, the error says it
+  "returned a key pair, not a signature", and the value is on no error, receipt or log. 0.1.1 wrote it on
+  the receipt as the signature.
 - **The payload's chain must be the one the action reports (stricter).** `prepare` and `execute` refuse a
   payload for one chain reported as another, and a payload that names two chains, with the rule
   `chain_allowlist`. Before, facts saying `base` let a Polygon payload pass `allow_chains: ["base"]`. This
