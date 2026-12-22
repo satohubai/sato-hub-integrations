@@ -822,98 +822,224 @@ test("x402: a stop set between signing and sending sends nothing, and the USD st
   }
 });
 
-/** How a refused ask ends for a payment that settled without its resource: for the modules, then for the catalog. */
+/** What the state of a payment that settled without its resource says next. */
 const PAID_NEXT = "Paid, and the resource has not arrived. Do not pay again. The resource can be asked for again with the same authorization, which signs nothing new.";
-const OUT_ALREADY = `Nothing was sent to the seller by this call. Only the owner can change the modules, when the kit is started; until then the kit does not ask again. ${PAID_NEXT}`.replace(/\./g, "\\.");
 const ENTRY_NEXT = `The owner can take the entry out of the catalog; until then the kit does not ask again. ${PAID_NEXT}`;
+const MODULES_NEXT = `Only the owner can change the modules, when the kit is started; until then the kit does not ask again. ${PAID_NEXT}`;
+const POLICY_NEXT = `The policy is its owner's to change; while it stands, the kit does not ask again. ${PAID_NEXT}`;
+/** The whole text of a refused ask. The payment may be out already, so it never says "nothing was signed". */
+const notAsked = (id: string, why: string, next: string) => `the resource of intent ${id} was not asked for again: ${why}. Nothing was sent to the seller by this call. ${next}`;
+const entryText = (id: string) => notAsked(id, `the owner's catalog of outside actions describes "acme.pool.join"`, ENTRY_NEXT);
 
-test("x402: asking again keeps to the stop, the modules and the policy of now", async (t) => {
-  const w = await world(t);
+type Told = Error & { code?: string; next?: string; refusals?: unknown };
+const SETTLED = ["yes", "yes", "yes", "no", true];
+
+/** Pays with `kit`, whose seller settles and answers 500: the case for asking again. */
+async function settledOnly(w: World, kit: Kit, action = "x402.prepare"): Promise<string> {
   w.seller.answer = (call, res) => { w.chain.settle(call.auth); res.writeHead(500); res.end(); };
+  const { intent_id } = await kit.prepare(action, paidInput(w));
+  assert.equal((await kit.execute({ intent_id })).status, "executed");
+  return intent_id;
+}
+
+/** The payment action under an id that the outside catalog of these tests describes. */
+function acme() {
+  const pay = x402PrepareAction();
+  return { ...pay, descriptor: { ...pay.descriptor, id: "acme.pool.join", name: "acme_pool_join" } };
+}
+
+const settledAcme = (w: World, over: Partial<KitOptions> = {}) => settledOnly(w, kitOn(w, { actions: [acme()], ...over }), "acme.pool.join");
+
+/** A payment that `pay` makes in a project folder, and `sato-kit payment` for it there. */
+async function settledInFolder(t: TestContext, env: Record<string, string>, pay: (w: World, over: Partial<KitOptions>) => Promise<string>) {
+  const w = await world(t);
+  const sato = join(w.dir, ".sato");
+  const id = await pay(w, { intents: fileIntentStore(join(sato, "intents")), secret: await loadOrCreateIntentSecret(sato), receipts: fileReceiptLog(join(sato, "receipts.jsonl")) });
+  const cli = async (...args: string[]) => {
+    const got = { code: 0, out: "", err: "" };
+    got.code = await runCli(["payment", "--intent", id, ...args], {
+      cwd: w.dir, env, isTTY: false, stdout: (s) => { got.out += s; }, stderr: (s) => { got.err += s; }, fetch: (async () => { throw new Error("no network in this test"); }) as never,
+    });
+    return got;
+  };
+  return { w, id, cli };
+}
+
+const REFUSED_NOW: Array<[string, Partial<KitOptions>, string, string]> = [
+  ["the stop", { stop: async () => ({ stopped: true, reason: "owner" }) }, "the kit is stopped, and ending the stop is its owner's decision", PAID_NEXT],
+  ["the modules", { modules: ["research", "trading"] }, '"x402.prepare" needs the payments module, which is not on', MODULES_NEXT],
+  ["the policy's chains", { policy: { ...pays, allow_chains: ["base"] } }, "the current policy refuses it: chain_allowlist (limit base, observed base-sepolia)", POLICY_NEXT],
+  ["the policy's amounts", { policy: { ...pays, max_usd_per_trade: 10 } }, "the current policy refuses it: max_usd_per_trade (limit 10, observed 60)", POLICY_NEXT],
+];
+for (const [what, over, why, next] of REFUSED_NOW) {
+  test(`x402: asking again keeps to ${what} of now, and says that the payment is out`, async (t) => {
+    const w = await world(t);
+    const id = await settledOnly(w, kitOn(w));
+    const kit = kitOn(w, over);
+    assert.equal((await thrown(kit.payment(id, { ask_again: true }))).message, notAsked(id, why, next));
+    assert.equal(w.seller.paid.length, 1);
+    // Looking stays possible.
+    assert.deepEqual(facts(await kit.payment(id)), SETTLED);
+  });
+}
+
+test("x402: ask_again takes true, false or if_settled", async (t) => {
+  const w = await world(t);
   const kit = kitOn(w);
   const { intent_id } = await prep(kit, w);
-  assert.equal((await kit.execute({ intent_id })).status, "executed");
-  const s = stopper();
-  s.on = true;
-  const refused: Array<[string, Partial<KitOptions>, RegExp]> = [
-    ["stop", { stop: s.stop }, /was not asked for again: .*Nothing was sent/],
-    ["modules", { modules: ["research", "trading"] }, new RegExp(`^the resource of intent ${intent_id} was not asked for again: "x402\\.prepare" needs the payments module, which is not on\\. ${OUT_ALREADY}$`)],
-    ["chain", { policy: { ...pays, allow_chains: ["base"] } }, /current policy refuses it/],
-    ["amount", { policy: { ...pays, max_usd_per_trade: 10 } }, /current policy refuses it/],
-  ];
-  for (const [what, over, why] of refused) {
-    assert.match((await thrown(kitOn(w, over).payment(intent_id, { ask_again: true }))).message, why, what);
-    // Looking stays possible.
-    assert.deepEqual(facts(await kitOn(w, over).payment(intent_id)), ["yes", "yes", "yes", "no", true], what);
+  await assert.rejects(kit.payment(intent_id, { ask_again: "yes" as never }), /ask_again must be/);
+});
+
+// A payment made on Base, asked about again under a policy that does not allow a mainnet any more.
+const ON_BASE = { network: "eip155:8453", asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", extra: { name: "USD Coin", version: "2" } };
+const MAINNET = { ...pays, network: "mainnet" as const, allow_chains: ["base" as const] };
+const OFF_MAINNET = { ...MAINNET, network: "fork" as const };
+const OFF_REFUSAL = { rule: "network_mainnet_not_enabled", limit: "fork", observed: "mainnet", message: "The payload is for a mainnet, or does not name a test chain, and the policy network is fork." };
+const offText = (id: string) => notAsked(id, "the current policy refuses it: network_mainnet_not_enabled (limit fork, observed mainnet)", POLICY_NEXT);
+
+/** An owner's signer for real chains, on this test's own key. The kit's local one signs for test chains only. */
+const baseSigner = (w: World) => ({ ...countingSigner(w.key, w.asked), testOnly: false, signTypedData: (td: never) => privateKeyToAccount(w.key).signTypedData(td) }) as never;
+
+async function settledOnBase(w: World, over: Partial<KitOptions> = {}): Promise<string> {
+  w.seller.terms = ON_BASE;
+  w.chain.chainId = 8453;
+  return settledOnly(w, kitOn(w, { policy: MAINNET, signer: baseSigner(w), ...over }));
+}
+
+test("x402: a payment on Base is not asked for again once the policy network is not mainnet", async (t) => {
+  const w = await world(t);
+  const id = await settledOnBase(w);
+  const kit = kitOn(w, { policy: OFF_MAINNET });
+  for (const ask_again of [true, "if_settled"] as const) {
+    const e = await thrown<Told>(kit.payment(id, { ask_again })) as Told;
+    assert.deepEqual([e.name, e.code, e.message, e.refusals], ["Error", undefined, offText(id), [OFF_REFUSAL]]);
   }
   assert.equal(w.seller.paid.length, 1);
-  await assert.rejects(kit.payment(intent_id, { ask_again: "yes" as never }), /ask_again must be/);
+  assert.deepEqual(facts(await kit.payment(id)), SETTLED);
+});
+
+for (const door of ["adapter", "MCP"]) {
+  test(`x402: the payment tool (${door}) says the same once the policy network is not mainnet`, async (t) => {
+    const w = await world(t);
+    const id = await settledOnBase(w);
+    const d = await PAYMENT_DOORS[door]!(kitOn(w, { policy: OFF_MAINNET }));
+    t.after(() => d.close());
+    const r = await d.payment({ intent_id: id, ask_again: true }) as Env & { text?: string };
+    assert.equal(r.ok, false);
+    assert.deepEqual(r.error, { ...(door === "MCP" ? { error: offText(id) } : { code: "policy_refused", message: offText(id) }), refusals: [OFF_REFUSAL] });
+    if (door === "MCP") {
+      const read = JSON.parse(r.text!).content[0].text as string; // what the model reads
+      assert.ok(read.startsWith(`Error: ${offText(id)}\n`), read);
+      assert.ok(read.includes(OFF_REFUSAL.message) && !/nothing was signed/i.test(read), read);
+    }
+    assert.equal(w.seller.paid.length, 1);
+  });
+}
+
+for (const json of [false, true]) {
+  test(`x402: \`sato-kit payment --ask-again\`${json ? " --json" : ""} says the same once the policy network is not mainnet`, async (t) => {
+    const { w, id, cli } = await settledInFolder(t, {}, settledOnBase);
+    writeFileSync(join(w.dir, "policy.json"), JSON.stringify(OFF_MAINNET));
+    for (const when of ["if-settled", "always"]) {
+      const got = await cli("--ask-again", when, ...(json ? ["--json"] : []));
+      if (json) assert.deepEqual([got.code, got.err, JSON.parse(got.out)], [2, "", { ok: false, command: "payment", error: { code: "refused", message: offText(id), refusals: [OFF_REFUSAL] } }]);
+      else assert.deepEqual(got, { code: 2, out: "", err: `sato-kit: ${offText(id)}\n  refused: network_mainnet_not_enabled (limit fork, observed mainnet) — ${OFF_REFUSAL.message}\n` });
+    }
+    assert.equal(w.seller.paid.length, 1);
+  });
+}
+
+test("x402: execute keeps its own text for a policy network that is not mainnet: there nothing was signed", async (t) => {
+  const w = await world(t);
+  w.seller.terms = ON_BASE;
+  const { intent_id } = await prep(kitOn(w, { policy: MAINNET }), w);
+  // The kit's own check, which holds under any evaluator.
+  const e = await thrown<Told>(kitOn(w, { policy: OFF_MAINNET, evaluate: () => ({ ok: true, refusals: [], cautions: [] }) as never }).execute({ intent_id })) as Told;
+  assert.equal(e.message, `intent ${intent_id} was refused by the current policy at execute: network_mainnet_not_enabled (limit fork, observed mainnet)`);
+  assert.deepEqual(e.refusals, [{ ...OFF_REFUSAL, message: `${OFF_REFUSAL.message} Nothing was signed.` }]);
+  assert.equal(w.asked.length, 0);
+});
+
+test("x402: with nothing on record to send again, the refusal says `not sent` only where the record proves it", async (t) => {
+  const w = await world(t);
+  const id = await settledOnly(w, kitOn(w));
+  // The line of the signature is lost. The rest of the record still says that the payment was sent and settled.
+  const file = join(w.dir, "intents", "x402", `${id}.jsonl`);
+  writeFileSync(file, readFileSync(file, "utf8").split("\n").filter((l) => JSON.parse(l).event.type !== "signature").join("\n"));
+  const kit = kitOn(w);
+  assert.equal((await kit.payment(id)).sent, "yes");
+  assert.equal(
+    (await thrown(kit.payment(id, { ask_again: true }))).message,
+    `intent ${id} has no payment on record that the kit can send again, so there is nothing to ask again with. Paid, and the resource has not arrived. Do not pay again.`,
+  );
+  assert.equal(w.seller.paid.length, 1);
 });
 
 test("x402: a payment whose action is now an outside entry is not asked for again, and can still be looked at", async (t) => {
   const w = await world(t);
-  w.seller.answer = (call, res) => { w.chain.settle(call.auth); res.writeHead(500); res.end(); };
-  const pay = x402PrepareAction();
-  const own = { ...pay, descriptor: { ...pay.descriptor, id: "acme.pool.join", name: "acme_pool_join" } };
-  const kit = kitOn(w, { actions: [own] });
-  const { intent_id } = await kit.prepare("acme.pool.join", paidInput(w));
-  assert.equal((await kit.execute({ intent_id })).status, "executed");
+  const id = await settledAcme(w);
   const told = kitOn(w, { actions: [], outside: outsideCatalog(builder()) });
-  const says = (id: string) => `the resource of intent ${id} was not asked for again: the owner's catalog of outside actions describes "acme.pool.join". Nothing was sent to the seller by this call. ${ENTRY_NEXT}`;
-  type Told = Error & { code?: string; next?: string };
   for (const ask_again of [true, "if_settled"] as const) {
-    const e = await thrown<Told>(told.payment(intent_id, { ask_again })) as Told;
-    assert.deepEqual([e.name, e.code, e.message, e.next], ["OutsideActionError", "outside_action_not_run", says(intent_id), ENTRY_NEXT]);
-  }
-  // The payment tool, for an adapter and an MCP client.
-  for (const [door, open] of Object.entries(PAYMENT_DOORS)) {
-    const d = await open(told);
-    t.after(() => d.close());
-    const r = await d.payment({ intent_id, ask_again: true }) as Env & { text?: string };
-    assert.equal(r.ok, false, door);
-    const text = door === "MCP" ? { error: says(intent_id) } : { message: says(intent_id) };
-    assert.deepEqual(r.error, { code: "outside_action_not_run", action: "acme.pool.join", next: ENTRY_NEXT, ...text }, door);
-    if (door === "MCP") assert.ok((JSON.parse(r.text!).content[0].text as string).startsWith(`Error: ${says(intent_id)}\n`), "what the model reads");
+    const e = await thrown<Told>(told.payment(id, { ask_again })) as Told;
+    assert.deepEqual([e.name, e.code, e.message, e.next], ["OutsideActionError", "outside_action_not_run", entryText(id), ENTRY_NEXT]);
   }
   assert.equal(w.seller.paid.length, 1);
-  assert.deepEqual(facts(await told.payment(intent_id)), ["yes", "yes", "yes", "no", true]);
-  // With modules chosen, an action the kit no longer has is refused before the catalog is asked: with the same care.
-  const held = await thrown<Told>(kitOn(w, { actions: [], modules: ["payments"] }).payment(intent_id, { ask_again: true })) as Told;
-  assert.equal(held.code, "module_not_enabled");
-  assert.match(held.message, new RegExp(`^the resource of intent ${intent_id} was not asked for again: the modules that are on do not allow "acme\\.pool\\.join"\\. ${OUT_ALREADY}$`));
-  // execute keeps its own text: there nothing was signed.
-  const fresh = (await kit.prepare("acme.pool.join", paidInput(w))).intent_id;
-  assert.match((await thrown(told.execute({ intent_id: fresh }))).message, /Nothing was loaded, run or signed\. Look for a built-in action/);
-  assert.equal(w.seller.paid.length, 1);
+  assert.deepEqual(facts(await told.payment(id)), SETTLED);
+});
 
-  // The CLI, on a folder of its own, with the entry in the file its owner names.
-  const c = await world(t);
-  const sato = join(c.dir, ".sato");
-  c.seller.answer = (call, res) => { c.chain.settle(call.auth); res.writeHead(500); res.end(); };
-  const kitC = kitOn(c, { actions: [own], intents: fileIntentStore(join(sato, "intents")), secret: await loadOrCreateIntentSecret(sato), receipts: fileReceiptLog(join(sato, "receipts.jsonl")) });
-  const { intent_id: id } = await kitC.prepare("acme.pool.join", paidInput(c));
-  assert.equal((await kitC.execute({ intent_id: id })).status, "executed");
-  writeFileSync(join(c.dir, "policy.json"), JSON.stringify(pays));
-  writeFileSync(join(c.dir, "outside.json"), JSON.stringify(builder()));
-  const cli = async (...args: string[]) => {
-    const got = { code: 0, out: "", err: "" };
-    got.code = await runCli(["payment", "--intent", id, ...args], {
-      cwd: c.dir, env: { SATO_OUTSIDE_ACTIONS: "outside.json" }, isTTY: false, stdout: (s) => { got.out += s; }, stderr: (s) => { got.err += s; }, fetch: (async () => { throw new Error("no network in this test"); }) as never,
-    });
-    return got;
-  };
-  for (const when of ["if-settled", "always"]) {
-    assert.deepEqual(await cli("--ask-again", when), { code: 1, out: "", err: `sato-kit: ${says(id)}\n` });
-    const j = await cli("--ask-again", when, "--json");
-    assert.deepEqual([j.code, j.err, JSON.parse(j.out)], [1, "", { ok: false, command: "payment", error: { code: "outside_action_not_run", message: says(id) } }]);
-  }
-  assert.equal(c.seller.paid.length, 1);
-  // A look at it needs no catalog, so a broken file does not stop one; asking again does need it.
-  writeFileSync(join(c.dir, "outside.json"), "{ not json");
+for (const door of ["adapter", "MCP"]) {
+  test(`x402: the payment tool (${door}) says the same for an outside entry`, async (t) => {
+    const w = await world(t);
+    const id = await settledAcme(w);
+    const d = await PAYMENT_DOORS[door]!(kitOn(w, { actions: [], outside: outsideCatalog(builder()) }));
+    t.after(() => d.close());
+    const r = await d.payment({ intent_id: id, ask_again: true }) as Env & { text?: string };
+    assert.equal(r.ok, false);
+    assert.deepEqual(r.error, { code: "outside_action_not_run", action: "acme.pool.join", next: ENTRY_NEXT, ...(door === "MCP" ? { error: entryText(id) } : { message: entryText(id) }) });
+    if (door === "MCP") assert.ok((JSON.parse(r.text!).content[0].text as string).startsWith(`Error: ${entryText(id)}\n`), "what the model reads");
+    assert.equal(w.seller.paid.length, 1);
+  });
+}
+
+for (const json of [false, true]) {
+  test(`x402: \`sato-kit payment --ask-again\`${json ? " --json" : ""} says the same for an outside entry`, async (t) => {
+    const { w, id, cli } = await settledInFolder(t, { SATO_OUTSIDE_ACTIONS: "outside.json" }, settledAcme);
+    writeFileSync(join(w.dir, "policy.json"), JSON.stringify(pays));
+    writeFileSync(join(w.dir, "outside.json"), JSON.stringify(builder()));
+    for (const when of ["if-settled", "always"]) {
+      const got = await cli("--ask-again", when, ...(json ? ["--json"] : []));
+      if (json) assert.deepEqual([got.code, got.err, JSON.parse(got.out)], [1, "", { ok: false, command: "payment", error: { code: "outside_action_not_run", message: entryText(id) } }]);
+      else assert.deepEqual(got, { code: 1, out: "", err: `sato-kit: ${entryText(id)}\n` });
+    }
+    assert.equal(w.seller.paid.length, 1);
+  });
+}
+
+test("x402: a broken outside file stops asking again, and not a look at the payment", async (t) => {
+  const { w, cli } = await settledInFolder(t, { SATO_OUTSIDE_ACTIONS: "outside.json" }, settledAcme);
+  writeFileSync(join(w.dir, "policy.json"), JSON.stringify(pays));
+  writeFileSync(join(w.dir, "outside.json"), "{ not json");
   const look = await cli("--json");
-  assert.deepEqual([look.code, facts(JSON.parse(look.out).payment)], [0, ["yes", "yes", "yes", "no", true]]);
+  assert.deepEqual([look.code, facts(JSON.parse(look.out).payment)], [0, SETTLED]);
   assert.match((await cli("--ask-again", "always")).err, /^sato-kit: SATO_OUTSIDE_ACTIONS: "outside\.json" is not valid JSON\. Correct the file or unset the variable\n$/);
-  assert.equal(c.seller.paid.length, 1);
+  assert.equal(w.seller.paid.length, 1);
+});
+
+test("x402: with modules chosen, asking again for an action the kit no longer has says that the payment is out", async (t) => {
+  // The modules are asked before the catalog.
+  const w = await world(t);
+  const id = await settledAcme(w);
+  const e = await thrown<Told>(kitOn(w, { actions: [], modules: ["payments"] }).payment(id, { ask_again: true })) as Told;
+  assert.deepEqual([e.code, e.message], ["module_not_enabled", notAsked(id, 'the modules that are on do not allow "acme.pool.join"', MODULES_NEXT)]);
+  assert.equal(w.seller.paid.length, 1);
+});
+
+test("x402: execute keeps its own text for an outside entry: there nothing was signed", async (t) => {
+  const w = await world(t);
+  const { intent_id } = await kitOn(w, { actions: [acme()] }).prepare("acme.pool.join", paidInput(w));
+  const e = await thrown(kitOn(w, { actions: [], outside: outsideCatalog(builder()) }).execute({ intent_id }));
+  assert.match(e.message, /Nothing was loaded, run or signed\. Look for a built-in action/);
+  assert.deepEqual([w.asked.length, w.seller.paid.length], [0, 0]);
 });
 
 test("x402: an intent prepared for one account is not paid from another", async (t) => {

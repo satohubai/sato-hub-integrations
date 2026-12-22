@@ -737,11 +737,18 @@ export function createKit(opts: KitOptions): Kit {
     search,
   };
 
-  /** Refuses a payload for a mainnet when the policy network is not mainnet. */
+  /** The refusal of a payload for a mainnet when the policy network is not mainnet, or null. */
+  function policyNetworkRefusal(b: BoundIntent): Refusal | null {
+    if (policy.network === "mainnet" || payloadNetwork(b.unsigned) !== "mainnet") return null;
+    return refusal("network_mainnet_not_enabled", policy.network, "mainnet",
+      `The payload is for a mainnet, or does not name a test chain, and the policy network is ${policy.network}.`);
+  }
+
+  /** Refuses such a payload at execute, before anything is signed. */
   function assertPolicyNetwork(id: string, b: BoundIntent): void {
-    if (policy.network === "mainnet" || payloadNetwork(b.unsigned) !== "mainnet") return;
-    const refusals = [refusal("network_mainnet_not_enabled", policy.network, "mainnet",
-      `The payload is for a mainnet, or does not name a test chain, and the policy network is ${policy.network}. Nothing was signed.`)];
+    const barred = policyNetworkRefusal(b);
+    if (!barred) return;
+    const refusals = [{ ...barred, message: `${barred.message} Nothing was signed.` }];
     throw Object.assign(new Error(`intent ${id} was refused by the current policy at execute: ${refusalList(refusals)}`), { refusals });
   }
 
@@ -899,19 +906,22 @@ export function createKit(opts: KitOptions): Kit {
     if (!ask) return state;
     if (inFlight.has(id)) throw new Error(`intent ${id} is being paid right now; ask again once that has come back`);
     if (!p.claim || !p.signature || !p.sends.some((s) => !s.held)) {
-      throw new Error(`intent ${id} has no payment that was sent to the seller, so there is nothing to ask again with. ${state.next}`);
+      // A damaged record, or an execute that stopped or is still out: then one may have been sent.
+      const none = state.sent === "no" ? "no payment that was sent to the seller" : "no payment on record that the kit can send again";
+      throw new Error(`intent ${id} has ${none}, so there is nothing to ask again with. ${state.next}`);
     }
     if (p.unused) return { ...state, next: `Not asked again. ${state.next}` };
     if (ask === "if_settled" && !p.paid) return { ...state, next: `Not asked again: the chain does not show that this payment settled, and asking could settle it. ${state.next}` };
     // Every control but the day's total, in which this payment is counted already, and the approval, which it has.
     const refused = notThisKits(record.intent.action, bound.params);
     if (refused) throw notAskedAgain(id, refused, state.next);
-    assertPolicyNetwork(id, bound);
-    const now = judge(bound.unsigned, bound.facts, bound.simulation, null, 0, bound.ttl_s);
-    if (!now.ok) {
-      throw Object.assign(new Error(`the resource of intent ${id} was not asked for again: the current policy refuses it: ${refusalList(now.refusals)}`), { refusals: [...now.refusals] });
+    const barred = policyNetworkRefusal(bound);
+    const refusals = barred ? [barred] : [...judge(bound.unsigned, bound.facts, bound.simulation, null, 0, bound.ttl_s).refusals];
+    if (refusals.length > 0) {
+      const next = `The policy is its owner's to change; while it stands, the kit does not ask again. ${state.next}`;
+      throw Object.assign(new Error(notAskedText(id, `the current policy refuses it: ${refusalList(refusals)}`, next)), { refusals });
     }
-    const asked = await askSeller(id, p, () => assertNotStopped(opts.stop, (why) => `the resource of intent ${id} was not asked for again: ${why}. Nothing was sent`, false));
+    const asked = await askSeller(id, p, () => assertNotStopped(opts.stop, (why) => notAskedText(id, why, state.next), false));
     return factsAfterAsking(record, p, asked, false);
   }
 
@@ -1397,6 +1407,11 @@ export function createKit(opts: KitOptions): Kit {
     return described?.action === action ? described : null;
   }
 
+  /** Why a payment was not asked for again. It may be with the seller already, so this speaks of this call only. */
+  function notAskedText(id: string, why: string, next: string): string {
+    return `the resource of intent ${id} was not asked for again: ${why}. Nothing was sent to the seller by this call. ${next}`;
+  }
+
   /**
    * That refusal, with the same code, for a payment the seller may have been paid
    * with already. Its own text is made for `execute`: "nothing was signed" is not
@@ -1404,7 +1419,7 @@ export function createKit(opts: KitOptions): Kit {
    * the payment's own state says can be done.
    */
   function notAskedAgain(id: string, refused: ModuleNotEnabledError | OutsideActionError, standing: string): Error {
-    const text = (why: string, next: string) => `the resource of intent ${id} was not asked for again: ${why}. Nothing was sent to the seller by this call. ${next}`;
+    const text = (why: string, next: string) => notAskedText(id, why, next);
     const { action } = refused;
     if (refused instanceof OutsideActionError) {
       const next = `The owner can take the entry out of the catalog; until then the kit does not ask again. ${standing}`;
