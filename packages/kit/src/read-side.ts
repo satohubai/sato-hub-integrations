@@ -5,6 +5,8 @@ import { approvalHints } from "./spec/index.js";
 import type { ActionDescriptor } from "./spec/index.js";
 import { PASSIVE_EFFECTS, moduleGate, parseKitModules } from "./modules.js";
 import type { KitModule, ModuleGate } from "./modules.js";
+import type { OutsideCatalog } from "./outside/catalog.js";
+import { assertNoneOutside } from "./outside/errors.js";
 import type { ActionContext, AnyAction, ReadAction } from "./types.js";
 
 function isReadAction(a: AnyAction): a is ReadAction {
@@ -20,7 +22,8 @@ export type ReadSide = {
   search(q: string): ActionDescriptor[];
 };
 
-export function readSide(registered: readonly AnyAction[], modules: readonly KitModule[] | undefined): ReadSide {
+export function readSide(registered: readonly AnyAction[], modules: readonly KitModule[] | undefined, outside?: OutsideCatalog): ReadSide {
+  assertNoneOutside(registered, outside);
   const actions = new Map<string, AnyAction>();
   for (const a of registered) {
     if (actions.has(a.descriptor.id)) throw new Error(`duplicate action id "${a.descriptor.id}"`);
@@ -32,7 +35,8 @@ export function readSide(registered: readonly AnyAction[], modules: readonly Kit
     const refused = gate?.refusal(id);
     if (refused) throw refused;
     const a = actions.get(id);
-    if (!a) throw new Error(`unknown action "${id}"`);
+    // Only for a name no action of this kit has: an outside entry is never found in the place of one.
+    if (!a) throw outside?.refusal(id) ?? new Error(`unknown action "${id}"`);
     return a;
   }
 

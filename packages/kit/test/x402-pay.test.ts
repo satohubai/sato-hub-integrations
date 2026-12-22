@@ -22,6 +22,7 @@ import { runCli } from "../src/cli/index.js";
 import { fileIntentStore, loadOrCreateIntentSecret, memoryIntentStore } from "../src/intent/index.js";
 import type { KitOptions } from "../src/kit.js";
 import { createKitMcpServer, ERROR_META_KEY } from "../src/mcp/server.js";
+import { outsideCatalog } from "../src/outside/index.js";
 import { fileReceiptLog } from "../src/receipts/index.js";
 import { humanApprove } from "../src/signers/index.js";
 import type { StopState } from "../src/stop.js";
@@ -29,6 +30,7 @@ import type { IntentStore, Kit } from "../src/types.js";
 import { paymentState, provesUnused } from "../src/x402/record.js";
 import type { PaymentState, StoredPayment } from "../src/x402/record.js";
 import { T0 } from "./kit-fixtures.js";
+import { builder } from "./outside-fixtures.js";
 import { thrown } from "./spend-fixtures.js";
 import { AMOUNT, Chain, DOMAIN, PAYEE, TYPES, USDC, addressOf, countedUsd, countingSigner, kitOn, newKey, paidInput, pays, settlement, startSeller } from "./x402-harness.js";
 import type { World } from "./x402-harness.js";
@@ -841,6 +843,20 @@ test("x402: asking again keeps to the stop, the modules and the policy of now", 
   }
   assert.equal(w.seller.paid.length, 1);
   await assert.rejects(kit.payment(intent_id, { ask_again: "yes" as never }), /ask_again must be/);
+});
+
+test("x402: a payment whose action is now an outside entry is not asked for again, and can still be looked at", async (t) => {
+  const w = await world(t);
+  w.seller.answer = (call, res) => { w.chain.settle(call.auth); res.writeHead(500); res.end(); };
+  const pay = x402PrepareAction();
+  const own = { ...pay, descriptor: { ...pay.descriptor, id: "acme.pool.join", name: "acme_pool_join" } };
+  const kit = kitOn(w, { actions: [own] });
+  const { intent_id } = await kit.prepare("acme.pool.join", paidInput(w));
+  assert.equal((await kit.execute({ intent_id })).status, "executed");
+  const told = kitOn(w, { actions: [], outside: outsideCatalog(builder()) });
+  assert.equal(((await thrown(told.payment(intent_id, { ask_again: true }))) as { code?: string }).code, "outside_action_not_run");
+  assert.equal(w.seller.paid.length, 1);
+  assert.deepEqual(facts(await told.payment(intent_id)), ["yes", "yes", "yes", "no", true]);
 });
 
 test("x402: an intent prepared for one account is not paid from another", async (t) => {

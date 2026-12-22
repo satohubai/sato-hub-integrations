@@ -7,10 +7,10 @@ import { readSide } from "./read-side.js";
 import type { ActionContext, CreateKitOptions, Kit } from "./types.js";
 import { KIT_USER_AGENT } from "./version.js";
 
-export type ReadOnlyKitOptions = Pick<CreateKitOptions, "policy" | "rpc" | "solanaRpc" | "actions" | "fetch" | "clock" | "fixtures" | "userAgent" | "modules">;
+export type ReadOnlyKitOptions = Pick<CreateKitOptions, "policy" | "rpc" | "solanaRpc" | "actions" | "fetch" | "clock" | "fixtures" | "userAgent" | "modules" | "outside">;
 
 export function createReadOnlyKit(opts: ReadOnlyKitOptions): Kit {
-  const side = readSide(opts.actions ?? [], opts.modules);
+  const side = readSide(opts.actions ?? [], opts.modules, opts.outside);
   const ctx: ActionContext = {
     fetch: opts.fetch ?? ((...args: Parameters<typeof fetch>) => globalThis.fetch(...args)),
     clock: opts.clock ?? (() => Date.now()),
@@ -22,6 +22,7 @@ export function createReadOnlyKit(opts: ReadOnlyKitOptions): Kit {
   };
   return {
     ...(side.gate ? { modules: side.gate.modules } : {}),
+    ...(opts.outside ? { outside: opts.outside } : {}),
     read: (id, input) => side.read(id, input, ctx),
     async prepare(id) {
       const a = side.lookup(id);

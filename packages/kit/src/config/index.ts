@@ -37,6 +37,9 @@
 // stores an intent or prepares an action is behind import() for that reason:
 // keep it out of the static imports below (test/module-loading.test.ts). The
 // venue clients that quotes and prepares share are loaded with the quotes.
+//
+// SATO_OUTSIDE_ACTIONS names a JSON file of outside descriptors. The kit then
+// refuses each of them by name; nothing in the file makes anything callable.
 import { readFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { createPublicClient, http, type PublicClient } from "viem";
@@ -209,12 +212,26 @@ export async function loadKitFromEnv(opts: LoadKitOptions): Promise<LoadedKit> {
   const registered = modules ? opts.actions ?? await loadModuleActions(modules)
     : actionsInMode(opts.actions ?? await (mode === "research" ? loadResearchModeActions() : allActions()), mode);
   const actions = modules ? registered.filter(moduleGate(modules, registered).allows) : registered;
-  const parts = { policy, rpc, actions: registered, fetch: opts.fetch, clock: opts.clock, fixtures: opts.fixtures, ...(modules ? { modules } : {}) };
+  const outside = env.SATO_OUTSIDE_ACTIONS === undefined ? undefined : await outsideFrom(env.SATO_OUTSIDE_ACTIONS, cwd);
+  const parts = { policy, rpc, actions: registered, fetch: opts.fetch, clock: opts.clock, fixtures: opts.fixtures, ...(modules ? { modules } : {}), ...(outside ? { outside } : {}) };
   const rest = { policy, network, mode, policyPath, satoDir, actions, rpcUrl, ...(modules ? { modules } : {}) };
   // Before any signer setting is read.
   if (mode === "research") return { kit: createReadOnlyKit(parts), signer: null, ...rest };
   const { loadGrantKit } = await import("./grant.js");
   return { ...(await loadGrantKit(parts, { env, network, satoDir })), ...rest };
+}
+
+/** The owner's file of outside descriptors. One that is refused stops the start, as a damaged policy file does. The doctor calls it by itself. */
+export async function outsideFrom(path: string, cwd: string) {
+  const { readOutsideFile, refusedLines } = await import("../outside/file.js");
+  try {
+    const catalog = await readOutsideFile(path, cwd);
+    const refused = refusedLines(catalog);
+    if (refused) throw new Error(refused);
+    return catalog;
+  } catch (e) {
+    throw withReadable(new KitConfigError(`SATO_OUTSIDE_ACTIONS: ${(e as Error).message}`), path);
+  }
 }
 
 /** Every built-in action, whatever its module: only a kit with no modules chosen loads them all. */

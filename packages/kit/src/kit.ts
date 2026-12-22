@@ -146,7 +146,7 @@ export function createKit(opts: KitOptions): Kit {
   const evaluate = opts.evaluate ?? evaluatePreflight;
   const policy = opts.policy;
   const policyDigest = paramsDigest(policy);
-  const { gate, lookup, read, describe, search } = readSide(opts.actions ?? [], opts.modules);
+  const { gate, lookup, read, describe, search } = readSide(opts.actions ?? [], opts.modules, opts.outside);
   // Where the chosen modules can prepare nothing, no action is handed the signer.
   const shown = gate && !hasGrant(gate.modules) ? undefined : opts.signer;
 
@@ -457,6 +457,7 @@ export function createKit(opts: KitOptions): Kit {
   return {
     receipts,
     ...(gate ? { modules: gate.modules } : {}),
+    ...(opts.outside ? { outside: opts.outside } : {}),
     ...(opts.stop !== undefined ? { stopState: () => stopState(opts.stop!) } : {}),
 
     read: (id, input) => read(id, input, ctx),
@@ -639,7 +640,8 @@ export function createKit(opts: KitOptions): Kit {
       //      because the refusals below offer a new request_id), or when a receipt says it was taken out of
       //      use unsent. Its "used" mark can be gone where a directory cannot be synced; the receipt is not;
       //   3. expired, or recorded as expired before: write the `expired` receipt if there is none;
-      //   4. an action outside this kit's modules (the intent stays unused, and nothing is written), then
+      //   4. an action outside this kit's modules, or one its catalog of outside actions describes (the
+      //      intent stays unused, and nothing is written), then
       //      what prepare refused, or this signer or store cannot do;
       //   5. the CURRENT policy against the bound facts and the day's total
       //      (reserved and uncertain sends included), and against the network the
@@ -681,7 +683,7 @@ export function createKit(opts: KitOptions): Kit {
         }
         // `call` is only for the record of this execute (see src/outcome/steps.ts). It decides nothing.
         call.id = id;
-        const outside = gate?.executeRefusal(record.intent.action, b.params); // both are bound by the HMAC
+        const outside = notThisKits(record.intent.action, b.params); // both are bound by the HMAC
         if (outside) throw outside; // not this kit's intent to write about
         call.stopped_by = b.verdict.ok ? "setup" : null; // what prepare refused is on record already
         const signer = assertExecutable(record, b);
@@ -901,7 +903,7 @@ export function createKit(opts: KitOptions): Kit {
     if (p.unused) return { ...state, next: `Not asked again. ${state.next}` };
     if (ask === "if_settled" && !p.paid) return { ...state, next: `Not asked again: the chain does not show that this payment settled, and asking could settle it. ${state.next}` };
     // Every control but the day's total, in which this payment is counted already, and the approval, which it has.
-    const outside = gate?.executeRefusal(record.intent.action, bound.params);
+    const outside = notThisKits(record.intent.action, bound.params);
     if (outside) throw outside;
     assertPolicyNetwork(id, bound);
     const now = judge(bound.unsigned, bound.facts, bound.simulation, null, 0, bound.ttl_s);
@@ -1383,6 +1385,15 @@ export function createKit(opts: KitOptions): Kit {
   /** Keeps a send whose outcome receipt could not be written in today's total, for as long as this kit lives. */
   function countUnrecorded(record: IntentRecord): void {
     unrecorded.set(record.intent.intent_id, { usd: boundUsd(record), day: iso(clock()).slice(0, 10) });
+  }
+
+  /** The refusal of a stored intent this kit may not run: its modules do not allow the action, or its catalog of outside actions describes it. */
+  function notThisKits(action: string, params: unknown): Error | null {
+    const refused = gate?.executeRefusal(action, params);
+    if (refused) return refused;
+    // By the exact id: nobody typed this name, and an action that only reads like an entry is the developer's own.
+    const described = opts.outside?.refusal(action);
+    return described?.action === action ? described : null;
   }
 
   /** The time for the record of an execute; NaN when the clock cannot say, and then no line is written. */

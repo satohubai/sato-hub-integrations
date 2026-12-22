@@ -1,6 +1,6 @@
 // CLI builder owns this file.
 // runCli(argv, io) → exit code: 0 ok, 2 refused by policy, 1 error.
-// Commands: read | prepare | execute --intent <id> | payment --intent <id> | outcome --intent <id> | mcp [--toolsets] | doctor | stop | resume; all take --json.
+// Commands: read | prepare | execute --intent <id> | payment --intent <id> | outcome --intent <id> | mcp [--toolsets] | doctor | stop | resume | outside; all take --json.
 //
 // `resume` is the only way in this package to end a stop. The CLI cannot tell
 // who types it: an agent with a shell in the project's folder can too.
@@ -20,10 +20,12 @@ import type { SendErrorDetails } from "../send-errors.js";
 // modules.ts imports nothing.
 import { AUTOMATION_NOTE, hasGrant, moduleErrorDetails, moduleGate } from "../modules.js";
 import type { KitModule } from "../modules.js";
+// outside/errors.ts imports nothing.
+import { outsideErrorDetails } from "../outside/errors.js";
 // stop.ts imports nothing.
 import { stopErrorDetails, stoppedField } from "../stop.js";
 import type { StoppedField } from "../stop.js";
-import type { AnyAction } from "../types.js";
+import type { AnyAction, Kit } from "../types.js";
 
 export type CliIo = {
   stdout: (s: string) => void;
@@ -55,6 +57,7 @@ Usage:
   sato-kit mcp [--mode research|trade] [--toolsets default|all]  local MCP server over stdio
   sato-kit doctor                              check config, Sato Status and template drift
   sato-kit stop | resume                       stop this folder's kit; only its owner should resume it
+  sato-kit outside <file.json> [<id>]          what outside descriptors state; none of them can run
 
 <action> is an action id (swap.prepare) or a tool name (swap_prepare).
 mcp --mode: research reads and quotes only; trade also has the prepare tools and
@@ -65,18 +68,18 @@ execute. Without --mode it is trade when SATO_SIGNER is set, else research.
   payments    x402 payments, Solana transfers; with trading, bridges to another address
   identity    ERC-8004 registration
   automation  nothing to run yet
-SATO_MODULES holds every command but stop and resume; --modules can only name fewer. A flag holds only the command
+SATO_MODULES holds every command but stop, resume and outside; --modules can only name fewer. A flag holds only the command
 it is given to: with SATO_MODULES unset, execute without --modules runs any prepared intent.
 payment --ask-again <when> asks the seller for the resource once more, with the authorization
 already signed: if-settled only when the chain shows the payment settled; always also when that
 is not known, and the seller may then settle it.
 Options: --json  --policy <file>  --rpc <url>  --modules <list>  --help  --version
-Config: ./policy.json, ./.sato/, SATO_RPC_URL_<CHAIN>, SATO_SIGNER, SATO_MODULES. Fork network by default.
+Config: ./policy.json, ./.sato/, SATO_RPC_URL_<CHAIN>, SATO_SIGNER, SATO_MODULES, SATO_OUTSIDE_ACTIONS. Fork network by default.
 Exit: 0 ok, 2 refused by policy, 1 error.
 `;
 
-type Command = "read" | "prepare" | "execute" | "payment" | "outcome" | "mcp" | "doctor" | "stop" | "resume";
-const COMMANDS: readonly Command[] = ["read", "prepare", "execute", "payment", "outcome", "mcp", "doctor", "stop", "resume"];
+type Command = "read" | "prepare" | "execute" | "payment" | "outcome" | "mcp" | "doctor" | "stop" | "resume" | "outside";
+const COMMANDS: readonly Command[] = ["read", "prepare", "execute", "payment", "outcome", "mcp", "doctor", "stop", "resume", "outside"];
 
 /** Value flags each command accepts (--json is accepted everywhere). */
 const VALUE_FLAGS: Record<Command, readonly string[]> = {
@@ -91,6 +94,7 @@ const VALUE_FLAGS: Record<Command, readonly string[]> = {
   doctor: ["--policy", "--rpc", "--modules"],
   stop: [],
   resume: [],
+  outside: [],
 };
 
 type Refusal = { rule: string; limit: string; observed: string; message: string };
@@ -172,7 +176,7 @@ function toCliError(e: unknown): CliError {
   if (sent) return new CliError(sent.code, message, EXIT_ERROR, undefined, sent);
   const outside = moduleErrorDetails(e);
   if (outside) return new CliError(outside.code, message, EXIT_ERROR, undefined, undefined, outside.module);
-  const stopped = stopErrorDetails(e);
+  const stopped = stopErrorDetails(e) ?? outsideErrorDetails(e);
   if (stopped) return new CliError(stopped.code, message);
   const refusals = refusalsOf(e);
   if (refusals) return new CliError("refused", message, EXIT_REFUSED, refusals);
@@ -200,14 +204,14 @@ function noteAutomation(modules: readonly KitModule[] | undefined, io: CliIo): v
   if (modules?.includes("automation")) io.stderr(`sato-kit: ${AUTOMATION_NOTE}\n`);
 }
 
-async function resolveAction(loaded: { actions: readonly AnyAction[]; modules?: readonly KitModule[] }, name: string | undefined, want: "read" | "prepare") {
+async function resolveAction(loaded: { kit: Kit; actions: readonly AnyAction[]; modules?: readonly KitModule[] }, name: string | undefined, want: "read" | "prepare") {
   if (!name) throw new CliError("usage", `${want} needs an <action> (an action id like chain.read or a tool name like chain_read)`);
   const outside = loaded.modules && moduleGate(loaded.modules, loaded.actions).refusalForName(name);
   if (outside) throw outside;
   const { toolDefinitions, resolveTool } = await import("../surface/index.js");
   const defs = toolDefinitions({ actions: loaded.actions, toolsets: "all", modules: loaded.modules });
   const def = resolveTool(defs, name);
-  if (!def || !def.oda_id) throw new CliError("unknown_action", `unknown action "${name}"`);
+  if (!def || !def.oda_id) throw loaded.kit.outside?.refusal(name) ?? new CliError("unknown_action", `unknown action "${name}"`);
   if (def.kind !== want) {
     const other = def.kind === "prepare" ? "prepare" : "read";
     throw new CliError("wrong_command", `${def.oda_id} is a ${def.kind} action; use sato-kit ${other} ${def.name}`);
@@ -237,6 +241,13 @@ async function cmdPrepare(p: Parsed, io: CliIo): Promise<Out> {
     throw new CliError("refused", `${id}: the policy pre-flight refused intent ${intent.intent_id}: ${list}`, EXIT_REFUSED, intent.policy.refusals as Refusal[]);
   }
   return { action: id, intent };
+}
+
+async function cmdOutside(p: Parsed, io: CliIo): Promise<Out> {
+  const [file, id, extra] = p.positionals;
+  if (file === undefined || extra !== undefined) throw new CliError("usage", "outside takes a .json file of descriptors and, to see one of them, its id");
+  const { showOutside } = await import("./outside.js");
+  return showOutside(file, id, io.cwd);
 }
 
 async function cmdExecute(p: Parsed, io: CliIo): Promise<Out> {
@@ -362,8 +373,12 @@ async function cmdDoctor(p: Parsed, io: CliIo): Promise<Out> {
   let status: ReturnType<typeof buildStatus> | null = null;
   // Core actions only: the rows Sato Status checks nightly for this kit.
   const defs = toolDefinitions({ actions, toolsets: "all", modules }).filter((d) => d.kind === "read" || d.kind === "prepare");
+  const outside = await doctorOutside(io);
   try {
-    const loaded = await loadKit(p, io);
+    // Without the outside file, which has a line of its own: a wrong one says nothing about the policy or the network.
+    // Laid over the environment and not a copy of it: a copy would read every setting, a signer's key too.
+    const env = Object.create(io.env, { SATO_OUTSIDE_ACTIONS: { value: undefined } }) as CliIo["env"];
+    const loaded = await loadKit(p, { ...io, env });
     policy = { valid: true, path: loaded.policyPath, source: loaded.policyPath ? "file" : "default" };
     network = loaded.network;
     if (loaded.signer) signer = { configured: true, kind: loaded.signer.kind };
@@ -387,6 +402,7 @@ async function cmdDoctor(p: Parsed, io: CliIo): Promise<Out> {
       policy,
       network,
       signer,
+      ...(outside ? { outside } : {}),
       ...(modules ? { modules } : {}),
       status_url: s.url,
       status_source: s.doc ? "reachable" : "unreachable",
@@ -399,6 +415,26 @@ async function cmdDoctor(p: Parsed, io: CliIo): Promise<Out> {
       drift,
     },
   };
+}
+
+type DoctorOutside = { valid: true; entries: number } | { valid: false; error: string };
+
+/** The file SATO_OUTSIDE_ACTIONS names, or null when it is not set. */
+async function doctorOutside(io: CliIo): Promise<DoctorOutside | null> {
+  const file = io.env.SATO_OUTSIDE_ACTIONS;
+  if (file === undefined) return null;
+  const { outsideFrom } = await import("../config/index.js");
+  return outsideFrom(file, io.cwd).then(
+    (catalog) => ({ valid: true as const, entries: catalog.list().length }),
+    (e: unknown) => ({ valid: false as const, error: doorMessage(e) }),
+  );
+}
+
+function outsideLine(o: DoctorOutside | undefined): string[] {
+  if (!o) return [];
+  return [o.valid
+    ? `outside actions: ${o.entries} described, none of them can run`
+    : `outside actions: INVALID, so read, prepare, execute, payment, outcome and mcp do not start until the file is corrected or SATO_OUTSIDE_ACTIONS is unset — ${o.error}`];
 }
 
 /** `note` only when this user cannot look into the folder: a kit it runs counts as stopped, one that another user runs may not be. */
@@ -433,6 +469,7 @@ function human(command: Command, out: Out): string {
       `policy: ${pol.valid ? (pol.path ?? "default (no policy.json)") : `INVALID — ${pol.error}`}`,
       `network: ${r.network ?? "unknown"}`,
       `signer: ${sig.configured ? sig.kind : noSigner}`,
+      ...outsideLine(r.outside as DoctorOutside | undefined),
       `Sato Status: ${r.status_source}${r.status_reason ? ` — ${r.status_reason}` : ""}`,
     ];
     for (const a of r.actions) {
@@ -498,8 +535,10 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       : command === "outcome" ? await cmdOutcome(p, io)
       : command === "stop" ? await cmdStop(p, io)
       : command === "resume" ? await cmdResume(p, io)
+      : command === "outside" ? await cmdOutside(p, io)
       : await cmdDoctor(p, io);
-    io.stdout(json ? JSON.stringify({ ok: true, command, ...out }) + "\n" : human(command, out));
+    const shown = command === "outside" ? (await import("./outside.js")).outsideLines : (o: Out) => human(command!, o);
+    io.stdout(json ? JSON.stringify({ ok: true, command, ...out }) + "\n" : shown(out));
     return EXIT_OK;
   } catch (e) {
     const err = toCliError(e);

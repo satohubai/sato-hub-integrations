@@ -6,10 +6,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { outside } from "./outside-fixtures.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url)); // .test-build/test
 const MAIN = resolve(HERE, "../src/cli/main.js");
@@ -100,7 +102,12 @@ test("--help exits 0 in under 10 s, and is short", () => {
   assert.match(r.stdout, /sato-kit read <action>/);
   assert.match(r.stdout, /execute --intent <intent_id>/);
   assert.match(r.stdout, /payment --intent <intent_id>/);
-  assert.ok(r.stdout.split("\n").length <= 30, "help stays short");
+  assert.match(r.stdout, /outcome --intent <intent_id>/);
+  assert.match(r.stdout, /sato-kit outside <file\.json>/);
+  assert.ok(r.stdout.split("\n").length <= 31, "help stays short");
+  assert.match(r.stdout, /agent actions\n\nUsage:\n/);
+  assert.match(r.stdout, /SATO_MODULES holds every command but stop, resume and outside;/);
+  assert.match(r.stdout, /^Config: .*SATO_OUTSIDE_ACTIONS/m);
   assert.doesNotMatch(r.stdout, /\b(safe|secure|guaranteed|best)\b/i);
 });
 
@@ -230,6 +237,51 @@ test("doctor: an invalid policy.json is reported, not replaced by the default", 
   assert.equal(d.policy.valid, false);
   assert.match(d.policy.error, /not valid JSON/);
   assert.equal(d.network, null);
+});
+
+test("doctor: a wrong file of outside actions has a line of its own, and the policy and network are still reported", () => {
+  const cwd = mkdtempSync(join(TMP, "outside-"));
+  const write = (d: unknown) => writeFileSync(join(cwd, "outside.json"), JSON.stringify(d));
+  const env = { SATO_OUTSIDE_ACTIONS: "outside.json" };
+  write([outside(), outside({ id: "acme.other", signer: "x" })]);
+  const r = run(["doctor", "--json"], { cwd, env });
+  assert.equal(r.code, 0, r.stderr);
+  const d = json(r.stdout).result;
+  assert.deepEqual([d.policy.valid, d.network, d.outside.valid], [true, "fork", false]);
+  assert.match(d.outside.error, /SATO_OUTSIDE_ACTIONS: descriptor 2: .*"signer"/);
+  const human = run(["doctor"], { cwd, env }).stdout;
+  assert.match(human, /^policy: default/m);
+  assert.match(human, /^network: fork$/m);
+  assert.match(human, /^outside actions: INVALID, so read, prepare, execute, payment, outcome and mcp do not start until .* — SATO_OUTSIDE_ACTIONS: descriptor 2/m);
+  // The other way round too.
+  write(outside());
+  writeFileSync(join(cwd, "policy.json"), "{ not json");
+  const other = json(run(["doctor", "--json"], { cwd, env }).stdout).result;
+  assert.deepEqual([other.policy.valid, other.outside], [false, { valid: true, entries: 1 }]);
+  assert.match(run(["doctor"], { cwd, env }).stdout, /^outside actions: 1 described, none of them can run$/m);
+  assert.equal("outside" in json(run(["doctor", "--json"], { cwd }).stdout).result, false, "nothing is said when the variable is not set");
+});
+
+test("doctor: the signer and the network are the same with and without SATO_OUTSIDE_ACTIONS, whatever the file holds", () => {
+  const cwd = mkdtempSync(join(TMP, "outside-signer-"));
+  writeFileSync(join(cwd, "good.json"), JSON.stringify(outside()));
+  writeFileSync(join(cwd, "bad.json"), JSON.stringify(outside({ signer: "x" })));
+  const key = `0x${randomBytes(32).toString("hex")}`; // thrown away with the test
+  const env = { SATO_SIGNER: "viem-local-fork", SATO_FORK_PRIVATE_KEY: key, SATO_RPC_URL_BASE: "http://rpc.fixture/other" };
+  const doctor = (more: Record<string, string>) => {
+    const r = run(["doctor", "--json"], { cwd, env: { ...env, ...more } });
+    assert.equal(r.code, 0, "doctor answers");
+    assert.ok(!(r.stdout + r.stderr).includes(key.slice(2)), "the key is not printed");
+    const { outside: file, ...rest } = json(r.stdout).result;
+    return { file, rest };
+  };
+  const plain = doctor({});
+  assert.deepEqual([plain.rest.policy.valid, plain.rest.network, plain.rest.signer.configured, plain.file], [true, "fork", true, undefined]);
+  for (const [name, valid] of [["good.json", true], ["bad.json", false]] as const) {
+    const got = doctor({ SATO_OUTSIDE_ACTIONS: name });
+    assert.equal(got.file.valid, valid);
+    assert.deepEqual(got.rest, plain.rest);
+  }
 });
 
 function generatedRepo(): string {

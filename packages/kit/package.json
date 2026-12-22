@@ -17,6 +17,10 @@
       "types": "./dist/research.d.ts",
       "default": "./dist/research.js"
     },
+    "./outside": {
+      "types": "./dist/outside/index.d.ts",
+      "default": "./dist/outside/index.js"
+    },
     "./spec": {
       "types": "./dist/spec/index.d.ts",
       "default": "./dist/spec/index.js"

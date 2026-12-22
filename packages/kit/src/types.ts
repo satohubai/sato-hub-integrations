@@ -20,6 +20,7 @@ import type {
   UnsignedSolanaTx,
 } from "./spec/index.js";
 import type { KitModule } from "./modules.js";
+import type { OutsideCatalog } from "./outside/catalog.js";
 import type { StopCheck, StopState } from "./stop.js";
 import type { StepEntry } from "./outcome/steps.js";
 import type { ActionOutcome } from "./outcome/view.js";
@@ -479,9 +480,13 @@ export type CreateKitOptions = {
    * told a project folder. `loadKitFromEnv` and the CLI always pass it.
    */
   stop?: StopCheck;
+  /** OPTIONAL (additive): outside actions the owner's descriptors describe. The kit refuses each by name; none can be called. */
+  outside?: OutsideCatalog;
 };
 
 export type Kit = {
+  /** The outside actions this kit was told of, to list and describe. Absent when none were given. */
+  readonly outside?: OutsideCatalog;
   /** The chosen modules, research included. Absent when none were chosen. */
   readonly modules?: readonly KitModule[];
   /** Whether the owner's stop is on, asked now. Never throws. Absent on a kit without `stop`. */
