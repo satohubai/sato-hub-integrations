@@ -20,6 +20,7 @@ import type { KitOptions } from "../src/kit.js";
 import { humanApprove } from "../src/signers/index.js";
 import type { StopState } from "../src/stop.js";
 import type { IntentStore, Kit } from "../src/types.js";
+import { provesUnused } from "../src/x402/record.js";
 import type { PaymentState } from "../src/x402/record.js";
 import { T0 } from "./kit-fixtures.js";
 import { thrown } from "./spend-fixtures.js";
@@ -549,6 +550,15 @@ test("x402: asking again keeps to the stop, the modules and the policy of now", 
   await assert.rejects(kit.payment(intent_id, { ask_again: "yes" as never }), /ask_again must be/);
 });
 
+test("x402: an intent prepared for one account is not paid from another", async (t) => {
+  const w = await world(t);
+  const { intent_id } = await prep(kitOn(w), w);
+  const other = kitOn(w, { signer: countingSigner(newKey(), w.asked) });
+  assert.match((await thrown(other.execute({ intent_id }))).message, /account is now another one, so nothing was signed/);
+  assert.deepEqual([w.asked.length, w.seller.paid.length, records(w)], [0, 0, []]);
+  assert.equal(await countedUsd(w), 0);
+});
+
 test("x402: a declined approval signs nothing and frees the USD", async (t) => {
   const w = await world(t);
   let shown: unknown;
@@ -596,9 +606,13 @@ test("x402: a signature that is not the payer's is never sent, and stays counted
     ["text", async () => "signed!" as Hex],
   ];
   let last: { domain: never; message: never; primaryType: string } | null = null;
-  for (const [what, over] of wrong) {
+  // A signer that states nothing about its account is held to the same: its signature must be the payer's own too.
+  for (const states of [true, false]) for (const [name, over] of wrong) {
+    const what = `${name} (${states ? "a signer that states its account" : "a signer that states nothing"})`;
     const w = await world(t);
-    const { e } = await fails(w, { signer: countingSigner(w.key, w.asked, (sign) => { last = w.asked[0] as never; return over(sign); }) });
+    const signer = countingSigner(w.key, w.asked, (sign) => { last = w.asked[0] as never; return over(sign); });
+    if (!states) delete (signer as { signerDescription?: unknown }).signerDescription;
+    const { e } = await fails(w, { signer });
     assert.equal(e.send_state, "uncertain", what);
     assert.equal(w.seller.paid.length, 0, what);
     assert.deepEqual(facts(e.payment), ["unknown", "no", "unknown", "no", true], what);
@@ -684,6 +698,15 @@ test("x402: only an unused authorization that ended before a finalized block fre
   assert.equal(await countedUsd(w), 0);
   assert.match((await kitOn(w).payment(id, { ask_again: true })).next, /^Not asked again/);
   assert.equal(w.seller.paid.length, 1);
+});
+
+test("x402: a stored proof of `unused` must fit the authorization, and be of a block later than its end", () => {
+  const claim = { nonce: "0x01", chain_id: 84532, valid_before: "1000" } as never;
+  const proof = { type: "unused", nonce: "0x01", chain_id: 84532, block_timestamp: "1001" };
+  assert.equal(provesUnused(claim, proof as never), true);
+  for (const over of [{ block_timestamp: "1000" }, { block_timestamp: "999" }, { block_timestamp: "" }, { nonce: "0x02" }, { chain_id: 8453 }]) {
+    assert.equal(provesUnused(claim, { ...proof, ...over } as never), false, JSON.stringify(over));
+  }
 });
 
 test("x402: an authorization that was used is never freed, however late it is", async (t) => {
