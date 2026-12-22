@@ -58,7 +58,25 @@
 - **A returned Solana secret key is never repeated (stricter).** A secret key in base58 has the shape of a
   signature: 64 bytes. When a signer or an RPC returns one, the send is uncertain, the error says it
   "returned a key pair, not a signature", and the value is on no error, receipt or log. 0.1.1 wrote it on
-  the receipt as the signature.
+  the receipt as the signature in two cases: a signer that sends by itself (`sendSolanaTransaction`)
+  returned it, or the RPC answered a send with it. From a signer that only signs, 0.1.1 did not read the
+  `signature` it returned.
+- **A returned EVM private key is refused (stricter).** A private key has the shape of a transaction hash:
+  32 bytes. When 32 bytes come back as a hash or as a typed-data signature, `execute` works out the address
+  they give as a private key. If that is the intent's account, the account the signer states or its
+  `address()`, the send is uncertain, the error says the signer "returned its private key", and the value is
+  on no error, receipt or log. For a Safe proposal, nothing is sent to the Safe service. 0.1.1 wrote it on
+  the receipt as the hash or the signature, or, for a Safe proposal, posted it to that service. A real hash
+  gives another address, so it is not refused. `execute` now also reads the signer's account when a transaction's
+  `from` is null, and its `address()` when it states an account. Not covered: a key whose address is none of
+  those accounts, such as the owner key of a contract account when the signer gives only the contract's
+  address.
+- **An error that quotes a Solana secret key no longer repeats it (error texts change).** When a signer or an
+  RPC throws an error with a 64-byte secret key in base58 in its text, the message the kit gives reads
+  "[key removed]" there. A Solana signature in the text stays, so a payment can still be looked up. A 32-byte
+  hex value, with or without `0x`, was taken out already. Not recognised: a secret key written in base64 or as
+  a list of numbers, and a 32-byte Solana seed in base58, which looks like an address. An error's `cause` is
+  still the original.
 - **The payload's chain must be the one the action reports (stricter).** `prepare` and `execute` refuse a
   payload for one chain reported as another, and a payload that names two chains, with the rule
   `chain_allowlist`. Before, facts saying `base` let a Polygon payload pass `allow_chains: ["base"]`. This

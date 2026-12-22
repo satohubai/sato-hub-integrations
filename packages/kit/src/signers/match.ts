@@ -9,13 +9,15 @@
  * it makes to its payload is never read back here as what was asked for.
  */
 import { compactSignatureToSignature, hashTypedData, parseCompactSignature, recoverAddress, serializeSignature } from "viem";
+import { privateKeyToAddress } from "viem/accounts";
 import type { UnsignedEvmTx, UnsignedSolanaTx, UnsignedTypedData } from "../spec/index.js";
 import type { AnySigner, SignedSolanaTx, Signer } from "../types.js";
 import { base58Decode, base58Encode, fromBase64, isEd25519KeyPair, splitTransaction, verifySolanaSignature } from "../solana/codec.js";
 import { accountIsKey, statedAccount } from "./family.js";
 
 const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
-const TX_HASH_RE = /^0x[0-9a-fA-F]{64}$/;
+/** 32 bytes: a transaction hash, or a private key. */
+const BYTES_32_RE = /^0x[0-9a-fA-F]{64}$/;
 /** 65 bytes, or the 64-byte compact form (EIP-2098). */
 const TYPED_DATA_SIGNATURE_RE = /^0x(?:[0-9a-fA-F]{128}|[0-9a-fA-F]{130})$/;
 /** Any whole number of bytes: a contract account's signature (ERC-1271, ERC-6492), or a Safe owner's. */
@@ -54,17 +56,24 @@ export const lookupFields = (e: unknown): LookupFields => (e instanceof Unmatche
  * Refuses a transaction prepared for another account. A signer that states its
  * account is held to it. One that does not is asked for its `address`, and an
  * answer that is no address proves nothing, so it is let through as before.
+ *
+ * Returns every account known for the signer, for evmHash. All of them are read
+ * here, so that nothing is asked of the signer once a transaction is out.
  */
-export async function assertEvmAccount(signer: AnySigner, u: UnsignedEvmTx, intentId: string): Promise<void> {
-  if (u.from === null || u.from === undefined) return;
-  let account: unknown = await statedAccount(signer, "evm", u.chain as never);
-  if (account === null && typeof signer.address === "function") {
-    account = await Promise.resolve().then(() => signer.address!(u.chain as never)).catch(() => null);
-    if (typeof account !== "string" || !ADDRESS_RE.test(account)) return;
+export async function assertEvmAccount(signer: AnySigner, u: UnsignedEvmTx, intentId: string): Promise<string[]> {
+  const chain = u.chain as never;
+  const from = u.from ?? null;
+  const stated: unknown = await statedAccount(signer, "evm", chain).catch((e: unknown) => {
+    if (from === null) return null; // there is nothing to compare it with
+    throw e;
+  });
+  const own: unknown = typeof signer.address === "function" ? await Promise.resolve().then(() => signer.address!(chain)).catch(() => null) : null;
+  const ownAddress = typeof own === "string" && ADDRESS_RE.test(own) ? own : null;
+  const account = stated === null ? ownAddress : stated;
+  if (from !== null && account !== null && String(account).toLowerCase() !== from.toLowerCase()) {
+    throw new Error(`intent ${intentId} is for account ${from}, but the configured signer's account is ${String(account)}`);
   }
-  if (account !== null && String(account).toLowerCase() !== u.from.toLowerCase()) {
-    throw new Error(`intent ${intentId} is for account ${u.from}, but the configured signer's account is ${String(account)}`);
-  }
+  return [from, stated, ownAddress].filter((a) => typeof a === "string");
 }
 
 /** Refuses typed data that names another signer, by the signer's `address` and by the account it states. */
@@ -106,10 +115,30 @@ export function assertReadableTransaction(u: UnsignedSolanaTx, intentId: string)
 
 // ── after the signer has returned ───────────────────────────────────────────────
 
-/** The transaction hash. A hash alone cannot show which transaction it is for, so only its shape is checked. */
-export function evmHash(returned: unknown): string {
+/**
+ * Refuses 32 bytes that are the private key of one of `accounts`. What passes
+ * goes on a receipt or to the Safe service, and shape cannot tell a key from a
+ * hash. The address it gives can: no hash gives the signer's own.
+ */
+function assertNotPrivateKey(value: string, accounts: readonly string[], expected: string): void {
+  if (!BYTES_32_RE.test(value)) return;
+  let address: string;
+  try {
+    address = privateKeyToAddress(value as `0x${string}`).toLowerCase();
+  } catch {
+    return; // zero, or above the curve's order: nobody's key
+  }
+  if (accounts.some((a) => a.toLowerCase() === address)) throw new Error(`the signer returned its private key, not ${expected}`);
+}
+
+/**
+ * The transaction hash. A hash alone cannot show which transaction it is for, so
+ * only its shape is checked, and that it is no key of `accounts` (see assertEvmAccount).
+ */
+export function evmHash(returned: unknown, accounts: readonly string[]): string {
   const hash = field(returned, "tx_hash");
-  if (typeof hash !== "string" || !TX_HASH_RE.test(hash)) throw new Error("the signer returned no 32-byte transaction hash");
+  if (typeof hash !== "string" || !BYTES_32_RE.test(hash)) throw new Error("the signer returned no 32-byte transaction hash");
+  assertNotPrivateKey(hash, accounts, "a transaction hash");
   return hash;
 }
 
@@ -188,12 +217,15 @@ function agreedHash(u: UnsignedTypedData): `0x${string}` | null {
  * A typed-data signature. For a signer that states its account is its key, it is
  * 64 or 65 bytes (a Safe takes other lengths) and is also checked to recover to
  * `u.signer`. Any other signer's account may be a contract, whose signature has
- * no fixed length and recovers to nothing, so only whole bytes are asked for.
+ * no fixed length and recovers to nothing, so only whole bytes are asked for,
+ * and that they are not the account's own key. `u.signer` is every account known
+ * for the signer: assertTypedDataSigner refused any other.
  */
 export async function typedDataSignature(signer: AnySigner, u: UnsignedTypedData, returned: unknown): Promise<`0x${string}`> {
   const isKey = accountIsKey(signer);
   const shape = isKey && !u.submit ? TYPED_DATA_SIGNATURE_RE : BYTES_RE;
   if (typeof returned !== "string" || returned.length > MAX_SIGNATURE_CHARS || !shape.test(returned)) throw new Error("the signer returned no typed-data signature");
+  assertNotPrivateKey(returned, [u.signer], "a typed-data signature");
   const signature = returned as `0x${string}`;
   const hash = isKey ? agreedHash(u) : null;
   if (hash !== null) {

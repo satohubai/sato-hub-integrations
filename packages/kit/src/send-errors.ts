@@ -5,7 +5,8 @@
 //   SentNotRecordedError  the send succeeded, but its receipt was not written.
 // sendErrorDetails() is the one reader every door (CLI, MCP, adapters) uses.
 //
-// This file imports types only, so the CLI can load it without viem.
+// The CLI loads this file at its start, so it must not load viem. The Solana codec needs node:crypto only.
+import { base58Decode, isEd25519KeyPair } from "./solana/codec.js";
 import type { Receipt } from "./spec/index.js";
 
 /** What a send gives back; each kind of payload fills one field. */
@@ -22,9 +23,14 @@ const URL_RE = /(?<![a-z0-9+.-])([0-9+.-]*)([a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+)/gi
 const HEX_RUN_RE = /(?:0x)?[0-9a-f]{32,}/gi;
 const ADDRESS_RE = /^0x[0-9a-f]{40}$/i;
 const LONG_RUN_RE = /[A-Za-z0-9+/=_-]{100,}/g;
+/** A base58 run as long as 64 bytes are, standing alone: a Solana signature, or a secret key. */
+const BASE58_64_RE = /(?<![1-9A-HJ-NP-Za-km-z])[1-9A-HJ-NP-Za-km-z]{80,90}(?![1-9A-HJ-NP-Za-km-z])/g;
 
 const redactRuns = (text: string): string =>
-  text.replace(HEX_RUN_RE, (hex) => (ADDRESS_RE.test(hex) ? hex : "[hex removed]")).replace(LONG_RUN_RE, "[data removed]");
+  text
+    .replace(BASE58_64_RE, (run) => (isEd25519KeyPair(base58Decode(run)) ? "[key removed]" : run))
+    .replace(HEX_RUN_RE, (hex) => (ADDRESS_RE.test(hex) ? hex : "[hex removed]"))
+    .replace(LONG_RUN_RE, "[data removed]");
 
 const escaped = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -87,8 +93,10 @@ function ownText(e: unknown): string {
 /**
  * An error's message with what must not travel taken out: whole URLs (an RPC URL
  * often carries its API key in the path), hex runs of 32 characters or more
- * except a 20-byte address, and base64/base58 runs of 100 or more (a signed
- * transaction). viem's `shortMessage` is used when there is one, because its
+ * except a 20-byte address (so a 32-byte key goes, and a transaction hash with
+ * it), base64/base58 runs of 100 or more (a signed transaction), and a Solana
+ * secret key in base58. A Solana signature stays: it is what an owner looks a
+ * payment up by. viem's `shortMessage` is used when there is one, because its
  * full message repeats the RPC URL and the request body.
  */
 export function publicMessage(e: unknown): string {

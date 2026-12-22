@@ -999,12 +999,12 @@ export function createKit(opts: KitOptions): Kit {
       } else if (u.kind === "solana_tx") {
         ref = { signature: await executeSolana(id, u, signer, at) };
       } else if (u.kind === "evm_tx") {
-        await assertEvmAccount(signer, u, id);
+        const accounts = await assertEvmAccount(signer, u, id);
         const theirs = structuredClone(u);
         at("signer");
         const returned: unknown = await (signer as Signer).sendTransaction(theirs);
         at("after");
-        ref = { tx_hash: evmHash(returned) };
+        ref = { tx_hash: evmHash(returned, accounts) };
       } else {
         throw new Error(`intent ${id} is an ${u.kind}, which execute does not send`); // refused by assertExecutable already
       }

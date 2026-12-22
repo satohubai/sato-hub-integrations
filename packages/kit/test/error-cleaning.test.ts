@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { HttpRequestError, RpcRequestError } from "viem";
 import { parseBridgeInput } from "../src/actions/_bridge.js";
 import { UncertainSendError, doorMessage, redactText, sendErrorDetails, withReadable, withoutAddresses } from "../src/send-errors.js";
+import { base58Encode } from "../src/solana/codec.js";
 
 const KEY = "madeUpPathKey_ZzYyXxWw99";
 const RPC = `https://rpc.example/v2/${KEY}`;
@@ -31,6 +32,7 @@ test("300,000 characters of any shape are cleaned in under a second", () => {
     letters: "a", "scheme characters": "a1+.-", digits: "1", dots: ".", "a colon after each letter": "a:", "colons and slashes": "://", "empty URLs": "a:// ",
     "hex one short of a run": `${"0".repeat(31)}g`, "0x again and again": "0x", "data one short of a run": `${"Z".repeat(99)} `,
     "the address, one short": `${RPC.slice(0, -1)} `, "the host": "rpc.example", "the kept path, one short": "/made-up/policy.jso ", "percent codes": "%41",
+    "base58, 64 bytes each": `${base58Encode(new Uint8Array(64).fill(255))} `, "base58, one long run": "z", "base58, a little too long": `${"z".repeat(91)} `,
   };
   const kept = "/made-up/policy.json";
   for (const [name, shape] of Object.entries(shapes)) {

@@ -192,7 +192,8 @@ methods.
 - Before the signer is called: its account is the one the intent was prepared for, and a Solana
   transaction that the kit is to send is one it can read (legacy or v0). If not, nothing is signed and
   the USD is released.
-- After it returns: an EVM hash, a Solana signature, or a typed-data signature of the right shape. A
+- After it returns: an EVM hash, a Solana signature, or a typed-data signature of the right shape, and
+  not the account's own private key, which can have the same shape. A
   Solana transaction that the kit sends must be the one it asked for, with the fee payer's own
   signature. A typed-data signature must recover to the account when the signer states that its account
   is its key. Anything else is an uncertain send: the USD stay counted, the intent is not run again, and
@@ -209,7 +210,7 @@ The account is not compared when:
 - a Solana signer states no account. A signature from one that sends by itself is then checked for its
   shape only. What the kit sends must still carry the fee payer's signature.
 
-Only the shape is checked for:
+Apart from the private key check, only the shape is checked for:
 
 - an EVM hash, which cannot show which transaction it is for;
 - a signature from a Solana signer that sends by itself, when the kit cannot read the payload;
@@ -420,8 +421,9 @@ Also expect:
     another transaction: an uncertain send, where 0.1.1 wrote `executed`;
   - a signer or an approval callback that edits the payload it is given: it has a copy, so the edit
     changes neither what the kit checks and sends nor what is signed after an approval;
-  - a signer or an RPC that returns a Solana secret key where a signature belongs: an uncertain send, and
-    the error does not repeat the key. 0.1.1 wrote it on the receipt.
+  - a signer or an RPC that returns a Solana secret key where a signature belongs, or the account's EVM
+    private key where a hash or a typed-data signature belongs: an uncertain send, and the error does not
+    repeat the key. 0.1.1 wrote it on the receipt, except a Solana key from a signer that only signs.
 - **A `simulate` hook that edits the transaction in place no longer changes what is signed.** The hook gets
   a copy. If yours sets the gas or refreshes the blockhash, do it in the action's `build` instead.
 - **An `IntentStore` of your own must return plain objects.** One whose `get` returns class instances with

@@ -9,7 +9,7 @@ import { KIT_VERSION } from "../version.js";
 // drift.ts imports only node:fs and node:path, so it is cheap to load eagerly for its formatter.
 import { driftLines } from "./drift.js";
 import type { DriftReport } from "./drift.js";
-// send-errors.ts imports types only.
+// send-errors.ts loads only the Solana codec, which needs node:crypto and no package.
 import { doorMessage, redactText, sendErrorDetails } from "../send-errors.js";
 import type { SendErrorDetails } from "../send-errors.js";
 

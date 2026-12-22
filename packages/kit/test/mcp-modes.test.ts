@@ -117,6 +117,9 @@ const undo = (text: string, now: string, was: string) => {
 const SINCE = {
   "execute: the output schema takes every receipt (a null tx_hash, any chain) and names the other signatures": (t: Listed) => {
     const { description, properties, ...rest } = t.outputSchema;
+    // The undo below writes the root and these fields anew, so anything else in them must fail here first.
+    assert.deepEqual(Object.keys(t.outputSchema).sort(), ["description", "properties", "required", "type"]);
+    assert.deepEqual(Object.keys(properties.simulation), ["description"]);
     assert.match(description, /^The sato\.receipt\/v1 receipt\. It also has chain:/);
     assert.equal("chain" in properties, false);
     for (const k of ["tx_hash", "signature", "safe_tx_hash", "typed_data_signature"]) assert.deepEqual(Object.keys(properties[k]), ["description"], k);
@@ -126,7 +129,7 @@ const SINCE = {
       if (k === "params_digest") was.chain = { type: "string", enum: [...ODA_CHAINS] };
       was[k] = v;
     }
-    was.simulation = { description: "The simulation the intent was prepared with (object)." };
+    was.simulation = { description: undo(properties.simulation.description, ", or null when there was none, as for a message to sign", "") };
     was.tx_hash = { type: "string", pattern: "^0x[0-9a-fA-F]{64}$" };
     t.outputSchema = { type: rest.type, properties: was, required: rest.required };
   },
