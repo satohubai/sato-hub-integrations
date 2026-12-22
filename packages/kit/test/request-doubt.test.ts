@@ -160,6 +160,23 @@ each("B2: if the retirement cannot be recorded, the error does not offer a new r
   assert.equal((await prep(payKit(stores, { policy: MAINNET }), PAY)).request?.state, "uncertain");
 });
 
+// ── B3: what execute never sends ─────────────────────────────────────────────
+
+each("B3: a request_id for an x402 payment is refused and nothing is stored: execute never sends one", async (stores) => {
+  const act = payAction("test.pay", { count: 0 });
+  const x402: PrepareAction<typeof PAY> = {
+    ...act,
+    async build(input, ctx) {
+      return { ...(await act.build(input, ctx)), unsigned: { kind: "x402_payment", network: "base-sepolia", resource: "https://api.example/paid", pay_to: PAY.to as `0x${string}`, asset: PAY.to as `0x${string}`, amount: "10000" } };
+    },
+  };
+  const kit = createKit({ policy: capped, rpc, secret: new Uint8Array(32).fill(1), clock: () => T0, signer: stubSigner([]), actions: [x402], simulate: async () => okSim, ...stores });
+  const e = await thrown(prep(kit, PAY));
+  assert.match(e.message, /request_id[\s\S]*x402[\s\S]*cannot track/);
+  assert.equal((await stores.receipts.read()).length, 0);
+  assert.equal((await kit.prepare("test.pay", PAY)).policy.ok, true); // without a request_id, as before
+});
+
 // ── B4: a replay that cannot say what became of the intent ───────────────────
 
 const DOUBTS: Record<string, (dir: string, id: string) => Promise<Uint8Array | undefined>> = {
@@ -202,7 +219,7 @@ test("B4: a send that is on record is named in that error", () => inTemp(async (
   assert.doesNotMatch(e.message, NEW_ID);
 }));
 
-// ── the other findings ───────────────────────────────────────────────────────────────
+// ── N1, N2, N6 ───────────────────────────────────────────────────────────────
 
 each("N1: a conflict over other terms carries the earlier intent's state and warns a retry off a new id", async (stores) => {
   const kit = payKit(stores);
@@ -218,6 +235,18 @@ each("N1: a conflict over other terms carries the earlier intent's state and war
   await kit.execute({ intent_id: a.intent_id });
   assert.equal(await conflict(), "executed");
 });
+
+test("N2: a durable store with the random per-process secret refuses a request_id by name; memory accepts it", () => inTemp(async (dir) => {
+  const built = { count: 0 };
+  const open = (stores: Stores) =>
+    createKit({ policy: capped, rpc, clock: () => T0, signer: stubSigner([]), actions: [payAction("test.pay", built)], simulate: async () => okSim, ...stores });
+  const kit = open(STORE_KINDS["file store"]!(dir));
+  const e = await thrown(prep(kit, PAY));
+  assert.match(e.message, /request_id[\s\S]*`secret`[\s\S]*loadOrCreateIntentSecret/);
+  assert.equal(built.count, 0);
+  assert.equal((await kit.prepare("test.pay", PAY)).policy.ok, true);
+  assert.equal((await prep(open(STORE_KINDS["memory store"]!("")), PAY)).request?.state, "prepared");
+}));
 
 test("N6: an intent file that is not an intent is refused by name at execute", () => inTemp(async (dir) => {
   const kit = payKit(STORE_KINDS["file store"]!(dir));

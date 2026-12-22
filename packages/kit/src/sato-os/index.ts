@@ -16,8 +16,9 @@
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { payloadNetwork } from "../policy/payload-network.js";
-import type { PreparedIntent } from "../spec/index.js";
-import type { KitPreparedIntent, PreparedRequest } from "../types.js";
+import { CHECK_FIRST } from "../intent/request.js";
+import { canonicalJson, type PreparedIntent } from "../spec/index.js";
+import type { IntentStore, KitPreparedIntent, PreparedRequest } from "../types.js";
 import { KIT_USER_AGENT } from "../version.js";
 
 export const SATO_OS_CONFIG_FILE = "sato-os.json";
@@ -194,6 +195,15 @@ export type ProposeOptions = {
   fetch?: SatoOsFetch;
   timeoutMs?: number;
   clock?: () => number;
+  /**
+   * The kit's own intent store (createKit's `intents`). Required for an intent
+   * made with a request_id. The intent is marked as handed off there before
+   * anything leaves: from then on the kit's execute refuses it, its request_id
+   * reads `uncertain`, a second proposal of it is refused, and its USD value
+   * counts in the kit's daily total. That stays so when the call to Sato OS
+   * fails, because the proposal may have arrived.
+   */
+  intents?: IntentStore;
 };
 
 export type ProposeResult = {
@@ -238,12 +248,31 @@ export function proposalArguments(prepared: PreparedIntent, opts: { agentId?: st
 }
 
 /**
+ * Marks the intent as handed off, or throws when it cannot be. consume() is
+ * atomic and is the same step execute takes, so one intent goes one way only.
+ */
+async function markHandedOff(prepared: KitPreparedIntent, intents: IntentStore): Promise<void> {
+  const id = prepared.intent_id;
+  const record = await intents.get(id);
+  if (!record) throw new SatoOsError("refused_intent", `Not proposed: intent ${id} is not in the \`intents\` store given. Pass the store the kit prepared it with.`);
+  if (canonicalJson(record.intent) !== canonicalJson(prepared)) {
+    throw new SatoOsError("refused_intent", `Not proposed: intent ${id} differs from the one in the \`intents\` store.`);
+  }
+  if (!(await intents.consume(id))) {
+    throw new SatoOsError("refused_intent", `Not proposed: intent ${id} was already executed, proposed or retired, so an earlier send cannot be ruled out. ${CHECK_FIRST}`);
+  }
+}
+
+/**
  * Files a prepared intent as a Sato OS proposal. A refused intent
  * (policy.ok false) or an expired one is never sent, and neither is a payload
  * for a mainnet unless the intent records that it was prepared under a
  * `mainnet` policy: a `fork` intent carries a real mainnet chain name, which
  * Sato OS would act on. An intent that records no network counts as not
  * mainnet. This reads the object it is given and cannot check its HMAC.
+ * An intent made with a request_id needs `intents`, and is marked there before
+ * the call (see ProposeOptions); without `intents` the kit never learns that an
+ * intent was proposed, and its execute can still send it.
  * Nothing is signed here: approval and signing happen inside Sato OS.
  */
 export async function proposeIntent(prepared: KitPreparedIntent, opts: ProposeOptions): Promise<ProposeResult> {
@@ -251,6 +280,12 @@ export async function proposeIntent(prepared: KitPreparedIntent, opts: ProposeOp
   const { request, ...rest } = prepared as PreparedRequest;
   if (request && request.state !== "prepared") {
     throw new SatoOsError("refused_intent", `Not proposed: request_id ${request.request_id} already stands at "${request.state}" (intent ${prepared.intent_id}).`);
+  }
+  if (request && !opts.intents) {
+    throw new SatoOsError(
+      "refused_intent",
+      `Not proposed: intent ${prepared.intent_id} was made with request_id ${request.request_id}, and the kit must know that it was handed off. Pass the kit's intent store as \`intents\`.`,
+    );
   }
   prepared = rest;
   if (!prepared.policy.ok) {
@@ -274,12 +309,10 @@ export async function proposeIntent(prepared: KitPreparedIntent, opts: ProposeOp
     method: "tools/call",
     params: { name: SATO_OS_PROPOSAL_TOOL, arguments: proposalArguments(prepared, { agentId: opts.agentId, walletId: opts.walletId }) },
   };
-  const res = await f(`${base}${opts.mcpEndpoint ?? "/api/os/mcp"}`, {
-    method: "POST",
-    headers: headers(opts.token),
-    body: JSON.stringify(rpc),
-    signal: AbortSignal.timeout(opts.timeoutMs ?? DEFAULT_TIMEOUT_MS),
-  });
+  const url = `${base}${opts.mcpEndpoint ?? "/api/os/mcp"}`;
+  const init = { method: "POST", headers: headers(opts.token), body: JSON.stringify(rpc), signal: AbortSignal.timeout(opts.timeoutMs ?? DEFAULT_TIMEOUT_MS) };
+  if (opts.intents) await markHandedOff(prepared, opts.intents); // last: only the call itself can still fail
+  const res = await f(url, init);
   const json = (await res.json().catch(() => null)) as
     | { result?: { isError?: boolean; content?: { text?: string }[]; structuredContent?: Record<string, unknown> }; error?: { message?: string } }
     | null;

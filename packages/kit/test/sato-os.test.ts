@@ -12,8 +12,10 @@ import { attachToSatoOs, proposeIntent, readSatoOsConfig, proposalArguments, Sat
 import type { KitPreparedIntent } from "../src/types.js";
 import { KIT_USER_AGENT } from "../src/version.js";
 import { createKit } from "../src/kit.js";
-import type { PrepareAction } from "../src/types.js";
+import { memoryIntentStore } from "../src/intent/index.js";
+import type { IntentStore, PrepareAction, Signer } from "../src/types.js";
 import { SECRET, okSim, policy, rpc, sendAction } from "./kit-fixtures.js";
+import { stubSigner } from "./spend-fixtures.js";
 
 const TOKEN = "sato_os_testtoken_0123456789abcdef";
 type Seen = { path: string; headers: IncomingMessage["headers"]; body: any };
@@ -144,15 +146,77 @@ test("propose: long calldata keeps agentReason within Sato OS's 2000 chars; full
   assert.deepEqual(a.satoKitIntent, big);
 });
 
+/** A real prepared intent on a mainnet policy, its kit, and the store both read. */
+async function requested(over: { signer?: Signer } = {}) {
+  const act: PrepareAction<object> = {
+    ...sendAction,
+    async build() { return { ...(await sendAction.build({ amount: "1" }, {} as never)), unsigned: evm("base", 8453) }; },
+  };
+  const intents = memoryIntentStore();
+  const kit = createKit({ policy: { ...policy, network: "mainnet" }, rpc, secret: SECRET, clock: () => NOW, actions: [act], simulate: async () => okSim, intents, signer: over.signer ?? stubSigner([]) });
+  const ask = () => kit.prepare("test.send", {}, { request_id: "order-1" });
+  return { kit, intents, ask, prepared: await ask() };
+}
+const hand = (p: KitPreparedIntent, intents?: IntentStore, over: object = {}) =>
+  proposeIntent(p, { baseUrl: base, token: TOKEN, clock: () => NOW, ...(intents ? { intents } : {}), ...over } as Parameters<typeof proposeIntent>[1]);
+
 test("an intent given back for a repeated request_id is proposed only while it is still prepared", async () => {
-  const at = (state: string) => ({ ...intent(), request: { request_id: "order-1", replayed: true, state, receipt: null, durable: true } }) as KitPreparedIntent;
+  const { prepared, intents } = await requested();
+  const at = (state: string) => ({ ...prepared, request: { ...prepared.request, state } }) as KitPreparedIntent;
   const count = seen.length;
   for (const state of ["refused", "expired", "in_flight", "uncertain", "executed", "not_sent"]) {
-    await assert.rejects(proposeIntent(at(state), { baseUrl: base, token: TOKEN, clock: () => NOW }), (e: unknown) => e instanceof SatoOsError && e.code === "refused_intent", state);
+    await assert.rejects(hand(at(state), intents), (e: unknown) => e instanceof SatoOsError && e.code === "refused_intent", state);
   }
   assert.equal(seen.length, count);
-  await proposeIntent(at("prepared"), { baseUrl: base, token: TOKEN, clock: () => NOW });
+  await hand(at("prepared"), intents);
   assert.equal("request" in seen.at(-1)!.body.params.arguments.satoKitIntent, false);
+});
+
+test("B3: a proposed request is marked in the store before the network call: it then reads uncertain and execute refuses it", async () => {
+  const sent: string[] = [];
+  const { kit, intents, ask, prepared } = await requested({ signer: stubSigner(sent) });
+  let during: string | undefined;
+  const f = (async (...a: Parameters<typeof fetch>) => { during = (await ask()).request?.state; return fetch(...a); }) as typeof fetch;
+  assert.equal((await hand(prepared, intents, { fetch: f })).proposal_id, "int-42");
+  assert.equal(during, "uncertain");
+  await assert.rejects(kit.execute({ intent_id: prepared.intent_id }), /already used/);
+  assert.equal((await ask()).request?.state, "uncertain");
+  assert.equal(sent.length, 0);
+  // The object still says "prepared": the store, not the object, decides.
+  const n = seen.length;
+  await assert.rejects(hand(prepared, intents), (e: unknown) => e instanceof SatoOsError && e.code === "refused_intent" && /check the receipts and the chain/.test(e.message));
+  assert.equal(seen.length, n);
+});
+
+test("B3: a proposal that failed on the way stays uncertain: it may have arrived", async () => {
+  const { intents, ask, prepared } = await requested();
+  await assert.rejects(hand(prepared, intents, { fetch: async () => { throw new Error("socket hang up"); } }), /socket hang up/);
+  assert.equal((await ask()).request?.state, "uncertain");
+});
+
+test("B3: an executed request is not proposed, whatever the object says", async () => {
+  const { kit, intents, prepared } = await requested();
+  await kit.execute({ intent_id: prepared.intent_id });
+  const n = seen.length;
+  await assert.rejects(hand(prepared, intents), (e: unknown) => e instanceof SatoOsError && e.code === "refused_intent");
+  assert.equal(seen.length, n);
+});
+
+test("B3: proposeIntent refuses a request without the kit's store, or with a store that has another intent under that id", async () => {
+  const { ask, intents, prepared } = await requested();
+  const n = seen.length;
+  for (const [p, s] of [[prepared, undefined], [prepared, memoryIntentStore()], [{ ...prepared, unsigned: evm("base", 1) }, intents]] as const) {
+    await assert.rejects(hand(p, s), (e: unknown) => e instanceof SatoOsError && e.code === "refused_intent");
+  }
+  assert.equal(seen.length, n);
+  assert.equal((await ask()).request?.state, "prepared"); // none of them took it
+});
+
+test("B3: with `intents`, an intent without a request_id is marked too", async () => {
+  const { kit, intents } = await requested();
+  const p = await kit.prepare("test.send", {});
+  await hand(p, intents);
+  await assert.rejects(kit.execute({ intent_id: p.intent_id }), /already used/);
 });
 
 test("a refused intent is never proposed (no request leaves)", async () => {

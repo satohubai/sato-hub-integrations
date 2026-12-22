@@ -412,6 +412,12 @@ export function createKit(opts: KitOptions): Kit {
         }
         throw e;
       }
+      if (request && built.unsigned.kind === "x402_payment") {
+        throw new Error(
+          "a request_id does not work for an x402 payment: execute never sends one, so the kit cannot track that payment and could not tell a " +
+            "retry whether it was made. Nothing was stored or signed. Leave request_id out and keep your own record of the payment",
+        );
+      }
 
       // Simulate FIRST, then the pre-flight sees the result.
       let simulation: SimulationResult | null = null;
@@ -668,6 +674,13 @@ export function createKit(opts: KitOptions): Kit {
         "this intent store is kept in memory: it would forget the request_id when the process ends, and a retry could then send twice. Nothing " +
           "was prepared. Pass createKit a durable `intents` store (e.g. fileIntentStore(dir)). In memory, a request_id is accepted only with a " +
           "fork/testnet signer (`testOnly: true`)",
+      );
+    }
+    if (store.durable !== false && !(opts.secret ?? opts.intentSecret)) {
+      throw new Error(
+        "a request_id needs createKit's `secret` with a durable intent store: without one the kit makes a new random secret in every process, and " +
+          "after a restart it could not check the intent an earlier call made. Nothing was prepared. Pass the same secret every time " +
+          "(e.g. await loadOrCreateIntentSecret(dir))",
       );
     }
   }
