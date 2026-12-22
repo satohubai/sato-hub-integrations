@@ -31,6 +31,7 @@ const CHILD = join(dirname(fileURLToPath(import.meta.url)), "x402-child.js");
 const MAIN = resolve(dirname(fileURLToPath(import.meta.url)), "../src/cli/main.js");
 const RID = "x402-payment-0001";
 const T0_S = T0 / 1000;
+const MAY_BE_PAYING = /^This may still be being paid by another process, or the one that was paying it stopped\. Do not pay again: look again later/;
 
 async function world(t: TestContext, version: 1 | 2 = 2): Promise<World> {
   const dir = mkdtempSync(join(tmpdir(), "sato-kit-x402-"));
@@ -281,7 +282,7 @@ test("x402: ask_again true sends the same authorization when it is not known whe
 
 // ── crashes ──────────────────────────────────────────────────────────────────
 
-function child(w: World, over: { die?: string; now?: number } = {}) {
+function child(w: World, over: { die?: string; hold?: string; now?: number } = {}) {
   const p = spawn(process.execPath, [CHILD, JSON.stringify({ dir: w.dir, url: w.seller.url, now: w.now, request_id: RID, ...over })], {
     env: { PATH: process.env.PATH ?? "", HOME: w.dir, X402_TEST_KEY: w.key }, stdio: ["ignore", "pipe", "pipe"],
   });
@@ -298,8 +299,8 @@ function child(w: World, over: { die?: string; now?: number } = {}) {
 const signerCalls = (w: World) => (existsSync(join(w.dir, "signer-calls")) ? readFileSync(join(w.dir, "signer-calls"), "utf8").trim().split("\n").length : 0);
 
 const CRASHES: Array<[string, { die?: string }, unknown[]]> = [
-  ["before signing", { die: "before_signing" }, ["unknown", "no", "unknown", "no", true]],
-  ["between signing and sending", { die: "signed" }, ["yes", "no", "unknown", "no", true]],
+  ["before signing", { die: "before_signing" }, ["unknown", "unknown", "unknown", "unknown", true]],
+  ["between signing and sending", { die: "signature" }, ["yes", "unknown", "unknown", "unknown", true]],
   ["after sending", {}, ["yes", "unknown", "unknown", "unknown", true]],
 ];
 for (const [when, o, want] of CRASHES) {
@@ -319,16 +320,122 @@ for (const [when, o, want] of CRASHES) {
     await assert.rejects(kit.execute({ intent_id: id }), /already used/);
     const p = await kit.payment(id);
     assert.deepEqual(facts(p), want);
+    assert.match(p.next, when === "after sending" ? /not known whether this was paid. Do not pay again/ : MAY_BE_PAYING);
     assert.equal(await countedUsd(w), 60);
     if (when !== "after sending") assert.match((await thrown(kit.payment(id, { ask_again: true }))).message, /nothing to ask again with/);
     assert.deepEqual([w.asked.length, w.seller.paid.length], [0, when === "after sending" ? 1 : 0]);
 
     // The authorization ran out, by the chain's clock.
     w.chain.finalized = BigInt(p.valid_before! + 1);
-    assert.deepEqual(facts(await kit.payment(id))!.slice(2), ["no", want[3], false]);
+    const over = await kit.payment(id);
+    assert.deepEqual(facts(over), [want[0], want[1], "no", want[3], false]);
+    assert.match(over.next, /ran out unused, so nothing was paid with it/);
     assert.equal(await countedUsd(w), 0);
   });
 }
+
+// ── looking while it is being paid ───────────────────────────────────────────
+
+/** Every look a caller has: the payment itself, and a prepare repeated with the same request_id. */
+async function looks(kit: Kit, w: World, id: string): Promise<PaymentState[]> {
+  const again = await prep(kit, w, RID);
+  assert.equal(again.intent_id, id);
+  return [await kit.payment(id), again.request!.payment!];
+}
+
+const MOMENTS: Array<["before_signing" | "signature", unknown[]]> = [
+  ["before_signing", ["unknown", "unknown", "unknown", "unknown", true]],
+  ["signature", ["yes", "unknown", "unknown", "unknown", true]],
+];
+for (const [point, want] of MOMENTS) {
+  const when = point === "signature" ? "between signing and sending" : "while the signer is asked";
+  test(`x402: a look ${when} never says that nothing was sent, from this kit or another`, async (t) => {
+    const w = await world(t);
+    let go!: () => void;
+    let there!: () => void;
+    const held = new Promise<void>((ok) => { go = ok; });
+    const reached = new Promise<void>((ok) => { there = ok; });
+    const store = fileIntentStore(join(w.dir, "intents"));
+    const kit = kitOn(w, point === "signature"
+      ? { intents: { ...store, addPayment: async (i, e) => { await store.addPayment!(i, e); if (e.event.type === "signature") { there(); await held; } } } }
+      : { signer: countingSigner(w.key, w.asked, async (sign) => { there(); await held; return sign(); }) });
+    const { intent_id } = await prep(kit, w, RID);
+    const run = kit.execute({ intent_id });
+    await reached;
+    for (const p of await looks(kit, w, intent_id)) {
+      assert.deepEqual(facts(p), want, "the same kit");
+      assert.match(p.next, /^This is being paid right now. Do not pay again: look again later/);
+    }
+    for (const p of await looks(kitOn(w), w, intent_id)) {
+      assert.deepEqual(facts(p), want, "another kit on the same store");
+      assert.match(p.next, MAY_BE_PAYING);
+    }
+    assert.equal(await countedUsd(w), 60);
+    assert.equal(w.seller.paid.length, 0);
+    go();
+    assert.deepEqual(facts((await run).payment), ["yes", "yes", "yes", "yes", true]);
+    assert.deepEqual([w.asked.length, w.seller.paid.length], [1, 1]);
+  });
+
+  test(`x402: a look ${when} never says that nothing was sent, from another process`, async (t) => {
+    const w = await world(t);
+    const c = child(w, { hold: point });
+    for (let i = 0; i < 1000 && !existsSync(join(w.dir, "waiting")); i++) await new Promise((ok) => setTimeout(ok, 10));
+    assert.equal(readFileSync(join(w.dir, "waiting"), "utf8"), point);
+    const kit = kitOn(w);
+    const { intent_id } = await prep(kit, w, RID);
+    for (const p of await looks(kit, w, intent_id)) {
+      assert.deepEqual(facts(p), want);
+      assert.match(p.next, MAY_BE_PAYING);
+    }
+    assert.equal(w.seller.paid.length, 0);
+    writeFileSync(join(w.dir, "go"), "");
+    const { said, raw } = await c.done;
+    assert.equal(said[1]?.status, "executed", raw);
+    assert.deepEqual(facts(await kit.payment(intent_id)), ["yes", "yes", "yes", "yes", true]);
+    assert.deepEqual([signerCalls(w), w.asked.length, w.seller.paid.length], [1, 0, 1]);
+  });
+}
+
+test("x402: a look before the authorization is on record does not say that nothing was sent either", async (t) => {
+  const w = await world(t);
+  const store = fileIntentStore(join(w.dir, "intents"));
+  const seen: PaymentState[] = [];
+  const kit: Kit = kitOn(w, { intents: { ...store, claimPayment: async (id, e) => { seen.push(await kit.payment(id), await kitOn(w).payment(id)); return store.claimPayment!(id, e); } } });
+  await kit.execute({ intent_id: (await prep(kit, w)).intent_id });
+  for (const p of seen) assert.deepEqual(facts(p), ["unknown", "unknown", "unknown", "unknown", true]);
+  assert.equal(seen.length, 2);
+});
+
+test("x402: when the record that nothing was sent cannot be kept, a later look says `unknown`, not `no`", async (t) => {
+  const w = await world(t);
+  const store = fileIntentStore(join(w.dir, "intents"));
+  const intents: IntentStore = { ...store, addPayment: async (id, e) => { if (e.event.type === "unsent") throw new Error("disk full"); return store.addPayment!(id, e); } };
+  const { kit, id } = await fails(w, { intents, signer: countingSigner(w.key, w.asked, async () => "0x1234") });
+  for (const k of [kit, kitOn(w)]) assert.deepEqual(facts(await k.payment(id)), ["unknown", "unknown", "unknown", "unknown", true]);
+});
+
+test("x402: a payment record that lost a line never turns that into `no`", async (t) => {
+  const w = await world(t);
+  w.seller.answer = (_c, res) => { res.destroy(); };
+  const { kit, id } = await fails(w);
+  w.seller.answer = (_c, res) => { res.writeHead(500); res.end(); };
+  await kit.payment(id, { ask_again: true });
+  const file = join(w.dir, "intents", "x402", `${id}.jsonl`);
+  const lines = readFileSync(file, "utf8").split("\n").filter(Boolean);
+  assert.deepEqual(lines.map((l) => JSON.parse(l).event.type), ["claim", "signature", "sending", "sending", "answer"]);
+  const without = async (keep: (line: string, i: number) => boolean) => {
+    writeFileSync(file, `${lines.filter(keep).join("\n")}\n`);
+    return facts(await kitOn(w).payment(id));
+  };
+  assert.deepEqual(await without(() => true), ["yes", "yes", "unknown", "unknown", true]);
+  // Cut at the end, at each line: what is left never says that nothing was sent.
+  for (const n of [1, 2, 3, 4]) assert.equal((await without((_l, i) => i < n))![1], "unknown", `the first ${n}`);
+  // One from the middle: the next `sending` shows that it is gone, so the seller's 500 is not the whole story.
+  assert.deepEqual(await without((_l, i) => i !== 2), ["yes", "yes", "unknown", "unknown", true]);
+  assert.deepEqual(await without((_l, i) => i !== 1), ["unknown", "yes", "unknown", "unknown", true]);
+  assert.equal(await countedUsd(w), 60);
+});
 
 test("x402: two processes with the same request_id make one authorization and one paid request", async (t) => {
   const w = await world(t);
@@ -365,6 +472,30 @@ test("x402: an authorization already on record stops a second one, even when the
   assert.match(e.message, /already on record, so no second one was made/);
   assert.equal(e.send_state, "uncertain", "the first one may be out there");
   assert.equal(w.asked.length, 1);
+});
+
+test("x402: the receipt of an execute that lost the claim says nothing of the one at the signer", async (t) => {
+  const w = await world(t);
+  const store = fileIntentStore(join(w.dir, "intents"));
+  const forgetful: IntentStore = { ...store, consume: (id) => store.get(id), consumed: async () => false };
+  let go!: () => void;
+  let there!: () => void;
+  const held = new Promise<void>((ok) => { go = ok; });
+  const reached = new Promise<void>((ok) => { there = ok; });
+  const first = kitOn(w, { intents: forgetful, signer: countingSigner(w.key, w.asked, async (sign) => { there(); await held; return sign(); }) });
+  const { intent_id } = await prep(first, w);
+  const run = first.execute({ intent_id });
+  await reached;
+  const second = kitOn(w, { intents: forgetful });
+  const e = await thrown<PayError>(second.execute({ intent_id }));
+  assert.match(e.message, /already on record/);
+  assert.deepEqual(await statuses(second), ["prepared", "failed"], "an outcome receipt, with the first one still at its signer");
+  for (const p of [e.payment!, await second.payment(intent_id), await kitOn(w).payment(intent_id)]) {
+    assert.deepEqual(facts(p), ["unknown", "unknown", "unknown", "unknown", true]);
+  }
+  go();
+  assert.equal((await run).payment!.sent, "yes");
+  assert.deepEqual([w.asked.length, w.seller.paid.length], [1, 1]);
 });
 
 // ── what the seller can answer ───────────────────────────────────────────────

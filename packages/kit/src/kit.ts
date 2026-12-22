@@ -701,14 +701,18 @@ export function createKit(opts: KitOptions): Kit {
     return readPayment(secret, id, (await store.getPayment?.(id)) ?? null);
   }
 
-  /** What is known of a verified x402 intent's payment, from what is stored. */
-  async function paymentFacts(record: IntentRecord, p?: StoredPayment, note?: string): Promise<PaymentState> {
+  /**
+   * What is known of a verified x402 intent's payment, from what is stored.
+   * `over`: asked by the execute that pays it, once it sends nothing more.
+   */
+  async function paymentFacts(record: IntentRecord, p?: StoredPayment, note?: string, over = false): Promise<PaymentState> {
     const id = record.intent.intent_id;
     const { params, request } = record.params as BoundIntent;
     const terms = params as { url?: unknown; payer?: unknown };
     const u = record.unsigned as UnsignedX402Payment;
     // "Taken" is read first: an execute that takes the intent during these reads then shows in the later ones.
-    const taken = inFlight.has(id) || (store.consumed ? await store.consumed(id) : false);
+    const paying = inFlight.has(id); // read before the awaits: one that comes back during them may not be in `p`
+    const taken = paying || (store.consumed ? await store.consumed(id) : false);
     const stored = p ?? (await storedPayment(id));
     const past = (await receipts.read()).filter((r) => r.intent_id === id);
     const send = past.some((r) => isSend(r)) || unrecorded.has(id);
@@ -717,6 +721,7 @@ export function createKit(opts: KitOptions): Kit {
       refused: !send && past.some((r) => r.status === "refused"),
       // Without a request_id, an `expired` receipt does not say that nobody took it (see usdSpentToday).
       expired: !send && (request !== undefined || !taken) && past.some((r) => r.status === "expired"),
+      in_flight: !over && (paying || inFlight.has(id)),
     };
     const state = paymentState(
       {
@@ -751,7 +756,7 @@ export function createKit(opts: KitOptions): Kit {
   /** Sends the stored authorization once, keeps the answer, and reads the chain after it. Signs nothing. */
   async function askSeller(id: string, p: StoredPayment, beforeSending: () => Promise<void>) {
     const save = (e: PaymentEvent) => store.addPayment!(id, sealEvent(secret, id, e));
-    const out = await sendPaid(p.claim!, p.signature!, { fetch: ctx.fetch, userAgent: ctx.userAgent }, save, beforeSending);
+    const out = await sendPaid(p.claim!, p.signature!, p.sends.length + 1, { fetch: ctx.fetch, userAgent: ctx.userAgent }, save, beforeSending);
     // Not kept = "sent: unknown" later, which is still true. What came back must reach the caller.
     if (out.answer) await save(out.answer).catch(() => undefined);
     const { attempt } = out;
@@ -784,6 +789,7 @@ export function createKit(opts: KitOptions): Kit {
       go.returned(); // another authorization of this intent exists, and may be signed: this one's failure proves nothing about it
       throw new Error("a payment authorization for this intent is already on record, so no second one was made");
     }
+    go.claimed();
     go.signBy(signBefore(claim));
     await go.toSigner(theirs);
     const returned: unknown = await signer.signTypedData(theirs);
@@ -791,9 +797,9 @@ export function createKit(opts: KitOptions): Kit {
     const signature = await payerSignature(claim, await typedDataSignature(signer, u, returned));
     await store.addPayment!(id, sealEvent(secret, id, { type: "signature", signature }));
     if (clock() >= Number(claim.valid_before) * 1000) throw new Error("the signature came after the authorization's time was over, so it was not sent to the seller");
-    const p: StoredPayment = { claim, signature, sends: [], paid: null, unused: null, damaged: false };
+    const p: StoredPayment = { claim, signature, sends: [], unsent: null, paid: null, unused: null, damaged: false };
     const { what, resource, note } = await askSeller(id, p, go.beforeSending);
-    const state = await paymentFacts(record, p, note);
+    const state = await paymentFacts(record, p, note, true);
     return { payment: resource ? { ...state, resource } : state, what };
   }
 
@@ -1189,6 +1195,19 @@ export function createKit(opts: KitOptions): Kit {
     let stage: SendStage = "before";
     let sendAsked = false;
     let signBy = Infinity; // an x402 payment only
+    let claimed = false; // the same: this call made the authorization on record
+    /**
+     * Puts in the payment's record that this call sent nothing and is over. Only for the authorization
+     * it made itself: another one's says nothing here. Not kept = "sent: unknown" later, which is still true.
+     */
+    const noteUnsent = async (signed: "no" | "unknown"): Promise<void> => {
+      if (!claimed || sendAsked) return; // a request that was about to leave has its own lines
+      try {
+        await store.addPayment!(id, sealEvent(secret, id, { type: "unsent", signed }));
+      } catch {
+        // see above
+      }
+    };
     const under = (record.params as BoundIntent).request ? " under a new request_id" : "";
     const last: LastChecks = {
       async beforeSigning() {
@@ -1223,6 +1242,7 @@ export function createKit(opts: KitOptions): Kit {
       },
       returned() { stage = "after"; },
       beforeSending: last.beforeSending,
+      claimed() { claimed = true; },
       signBy(ms) { signBy = ms; },
     };
     let ref: SendReference;
@@ -1249,8 +1269,12 @@ export function createKit(opts: KitOptions): Kit {
       }
     } catch (e) {
       const reached = stage as SendStage;
-      if (reached === "before" || (reached === "signer" && !sendAsked && isProvenNotSent(e))) throw await released(e);
-      if (u.kind === "x402_payment") payment ??= await paymentFacts(record).catch(() => undefined);
+      if (reached === "before" || (reached === "signer" && !sendAsked && isProvenNotSent(e))) {
+        await noteUnsent("no");
+        throw await released(e);
+      }
+      await noteUnsent("unknown");
+      if (u.kind === "x402_payment") payment ??= await paymentFacts(record, undefined, undefined, true).catch(() => undefined);
       const more = { ...lookupFields(e), ...(payment ? { payment } : {}) };
       let failed: Receipt;
       try {
@@ -1289,6 +1313,8 @@ type Dispatch = {
   returned(): void;
   /** Before the kit itself sends what was signed. */
   beforeSending(): Promise<void>;
+  /** An x402 payment only: the authorization on record is this call's own. */
+  claimed(): void;
   /** From this time on (epoch ms) the last checks before signing refuse. */
   signBy(ms: number): void;
 };

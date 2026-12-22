@@ -300,13 +300,15 @@ export type PaidAnswer = {
 };
 
 /**
- * One paid request to the URL of the claim, and only there. `save` keeps
- * "sending" before the last check, and "held" when that check refuses. Nothing
- * is awaited between the check and the request. Never throws once it left.
+ * One paid request to the URL of the claim, and only there: the `nth` on record.
+ * `save` keeps "sending" before the last check, and "held" when that check
+ * refuses. Nothing is awaited between the check and the request. Never throws
+ * once it left.
  */
 export async function sendPaid(
   c: ClaimEvent,
   signature: string,
+  nth: number,
   ask: { fetch: KitFetch; userAgent: string },
   save: (e: PaymentEvent) => Promise<void>,
   beforeSending: () => Promise<void>,
@@ -314,7 +316,7 @@ export async function sendPaid(
   const attempt = randomUUID();
   const header = paymentHeader(c, signature);
   const scrub = scrubber(c, signature);
-  await save({ type: "sending", attempt });
+  await save({ type: "sending", attempt, nth });
   try {
     await beforeSending();
   } catch (e) {

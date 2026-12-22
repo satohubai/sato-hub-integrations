@@ -4,6 +4,7 @@
 //   claim      one authorization, written once, BEFORE the signer is asked;
 //   signature  what the signer returned, after it was checked;
 //   sending    a paid request is about to leave; `held`: it did not leave after all;
+//   unsent     the execute that made the claim ended before any request, and says so;
 //   answer     what the seller answered to it;
 //   paid       the kit read on chain that the payment settled;
 //   unused     the kit read on a finalized block that it can no longer settle.
@@ -11,8 +12,15 @@
 // `signature` is a bearer payment instruction: whoever has it can settle that one
 // payment. It stays in the store's file. Nothing here puts it in a result.
 //
+// Only `held` and `unsent` prove that nothing was sent. That there is no `sending`
+// line proves nothing: the execute that made the claim may be at its signer now.
+// Nor does a receipt: it does not say which execute wrote it, and on a store that
+// forgets who took an intent it can be another one's than the one at the signer.
+//
 // Each event carries an HMAC under the kit's intent secret. A line that fails it
-// is never used, and the facts it may have changed become "unknown".
+// is never used, and the facts it may have changed become "unknown". A line that
+// is gone leaves no such mark: one missing before a later `sending` shows in that
+// one's `nth`, and one missing at the end takes a proof away, never adds one.
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { canonicalJson } from "../spec/index.js";
 
@@ -50,7 +58,11 @@ export type UnusedEvent = { type: "unused"; nonce: string; chain_id: number; blo
 export type PaymentEvent =
   | ClaimEvent
   | { type: "signature"; signature: string }
-  | { type: "sending" | "held"; attempt: string }
+  /** `nth`: 1 for the first request, and so on. Two processes that ask at once can write the same one. */
+  | { type: "sending"; attempt: string; nth: number }
+  | { type: "held"; attempt: string }
+  /** Written once, by the execute that wrote the claim. `signed` "no": its signer signed nothing either. */
+  | { type: "unsent"; signed: "no" | "unknown" }
   | AnswerEvent
   | PaidEvent
   | UnusedEvent;
@@ -79,10 +91,12 @@ export type StoredPayment = {
   claim: ClaimEvent | null;
   signature: string | null;
   sends: Array<{ attempt: string; held: boolean; answer: AnswerEvent | null }>;
+  /** The execute that made the claim ended without a request. null = it did not say so. */
+  unsent: { signed: "no" | "unknown" } | null;
   paid: PaidEvent | null;
   /** Only one that fits the claim: same nonce and chain, on a block later than the authorization's end. */
   unused: UnusedEvent | null;
-  /** A line is missing its HMAC or cannot be read: whatever it said is not known. */
+  /** A line fails its HMAC, cannot be read, or is seen to be missing: whatever it said is not known. */
   damaged: boolean;
 };
 
@@ -93,7 +107,7 @@ export function provesUnused(c: ClaimEvent, u: UnusedEvent): boolean {
 
 /** `entries` is null when the store has no record of a payment for this intent. */
 export function readPayment(secret: Uint8Array, intent_id: string, entries: readonly PaymentEntry[] | null): StoredPayment {
-  const p: StoredPayment = { claim: null, signature: null, sends: [], paid: null, unused: null, damaged: false };
+  const p: StoredPayment = { claim: null, signature: null, sends: [], unsent: null, paid: null, unused: null, damaged: false };
   let unused: UnusedEvent | null = null;
   for (const [i, entry] of (entries ?? []).entries()) {
     if (!holds(secret, intent_id, entry)) {
@@ -105,7 +119,10 @@ export function readPayment(secret: Uint8Array, intent_id: string, entries: read
       if (i === 0) p.claim = e;
       else p.damaged = true; // claimPayment writes exactly one, first
     } else if (e.type === "signature") p.signature = e.signature;
-    else if (e.type === "sending") p.sends.push({ attempt: e.attempt, held: false, answer: null });
+    else if (e.type === "sending") {
+      if (!p.signature || !(e.nth <= p.sends.length + 1)) p.damaged = true; // a line before this one is gone
+      p.sends.push({ attempt: e.attempt, held: false, answer: null });
+    } else if (e.type === "unsent") p.unsent = { signed: e.signed };
     else if (e.type === "held" || e.type === "answer") {
       const send = p.sends.find((s) => s.attempt === e.attempt);
       if (!send) p.damaged = true;
@@ -139,7 +156,11 @@ export type PaymentState = {
   /** The paying account, when it is known. */
   payer: string | null;
   signed: YesNoUnknown;
-  /** Whether a paid request left this kit for the seller. */
+  /**
+   * Whether a paid request left the kit for the seller. "no" only when the
+   * execute that was to send it says that it did not, and is over. While one may
+   * still be at its signer, or stopped without saying, it is "unknown".
+   */
   sent: YesNoUnknown;
   settled: YesNoUnknown;
   delivered: YesNoUnknown;
@@ -167,6 +188,8 @@ export type IntentStanding = {
   refused: boolean;
   /** It ended unsent (expired). */
   expired: boolean;
+  /** This kit is paying it at this moment. Another process that is shows only in the record. */
+  in_flight: boolean;
 };
 
 export function paymentState(
@@ -175,9 +198,14 @@ export function paymentState(
   at: IntentStanding,
   chainNote?: string,
 ): PaymentState {
-  const never = at.refused || (!at.consumed && !p.claim) || (at.expired && !p.claim);
-  const known = (v: YesNoUnknown): YesNoUnknown => (p.damaged && v !== "yes" ? "unknown" : v);
+  const open = p.damaged || at.in_flight; // something is not known yet, or not any more
+  // Nothing was signed: no authorization was ever made, or the execute that made one says that nothing signed it.
+  const never = !open && (p.claim
+    ? p.unsent?.signed === "no" && !p.signature && p.sends.length === 0
+    : at.refused || at.expired || !at.consumed);
+  const known = (v: YesNoUnknown): YesNoUnknown => (open && v !== "yes" ? "unknown" : v);
   const live = p.sends.filter((s) => !s.held);
+  const held = p.unsent !== null || p.sends.length > live.length;
   const answers = live.flatMap((s) => (s.answer ? [s.answer] : []));
   const last = answers.at(-1) ?? null;
 
@@ -188,12 +216,13 @@ export function paymentState(
   if (never) signed = sent = settled = delivered = "no";
   else if (p.claim) {
     if (p.signature) signed = "yes";
-    sent = known(answers.length > 0 ? "yes" : live.length > 0 ? "unknown" : "no");
+    sent = known(answers.length > 0 ? "yes" : live.length === 0 && held ? "no" : "unknown");
     settled = p.paid ? "yes" : p.unused ? "no" : "unknown";
     const got = answers.map((a) => a.delivered);
-    delivered = known(got.includes("yes") ? "yes" : sent === "no" ? "no" : live.length > answers.length || got.includes("unknown") ? "unknown" : "no");
+    delivered = known(got.includes("yes") ? "yes" : sent === "no" ? "no" : live.length === 0 || live.length > answers.length || got.includes("unknown") ? "unknown" : "no");
   }
-  const counted = !never && !p.unused;
+  // As the daily total counts it (usdSpentToday in kit.ts).
+  const counted = at.in_flight || !(at.refused || (!p.claim && (at.expired || !at.consumed)) || p.unused);
   const { intent_id, url, network, asset, amount, pay_to } = intent;
   const claims = answers.flatMap((a) => (a.seller_claim ? [a.seller_claim] : []));
   return {
@@ -211,19 +240,25 @@ export function paymentState(
           ? `block ${p.unused.block} is finalized and later than the authorization's end, and shows it unused`
           : chainNote ?? "not read in this call",
     },
-    next: nextStep({ never, at, signed, sent, settled, delivered, askable: p.signature !== null && live.length > 0 }),
+    next: nextStep({ never, at, p, sent, settled, delivered, counted, live: live.length > 0 }),
   };
 }
 
-function nextStep(s: { never: boolean; at: IntentStanding; signed: YesNoUnknown; sent: YesNoUnknown; settled: YesNoUnknown; delivered: YesNoUnknown; askable: boolean }): string {
-  if (s.never) return s.at.refused || s.at.expired ? "Nothing was signed or sent. Prepare a new payment if it is still wanted." : "Nothing was signed yet: this intent has not been executed.";
+/** `live`: a request may have left, so there is something to ask again with. */
+function nextStep(s: { never: boolean; at: IntentStanding; p: StoredPayment; sent: YesNoUnknown; settled: YesNoUnknown; delivered: YesNoUnknown; counted: boolean; live: boolean }): string {
+  if (s.never) {
+    return s.at.consumed || s.at.refused || s.at.expired ? "Nothing was signed or sent. Prepare a new payment if it is still wanted."
+      : "Nothing was signed yet: this intent has not been executed.";
+  }
+  if (s.at.in_flight) return "This is being paid right now. Do not pay again: look again later.";
   if (s.delivered === "yes") {
     return s.settled === "yes" ? "Paid and delivered: nothing is left to do."
       : "Delivered. The payment is not confirmed on chain; look again later, and do not pay again.";
   }
-  if (s.settled === "no") return "The authorization ran out unused, so nothing was paid. Prepare a new payment if it is still wanted.";
-  const again = s.askable ? " The resource can be asked for again with the same authorization, which signs nothing new." : "";
-  if (s.settled === "yes") return `Paid, and the resource has not arrived. Do not pay again.${again}`;
-  if (s.sent === "no") return "The kit did not send what may have been signed, and does not send it later. Its USD stays counted until the chain shows that it ran out unused: look again after valid_before.";
-  return `It is not known whether this was paid. Do not pay again: look again later.${again}`;
+  if (s.settled === "no") return "The authorization ran out unused, so nothing was paid with it. Prepare a new payment if it is still wanted.";
+  const again = s.p.signature && s.live ? " The resource can be asked for again with the same authorization, which signs nothing new" : "";
+  if (s.settled === "yes") return `Paid, and the resource has not arrived. Do not pay again.${again && `${again}.`}`;
+  if (s.sent === "no") return `The kit did not send what may have been signed, and does not send it later.${s.counted ? " Its USD stays counted until the chain shows that it ran out unused: look again after valid_before." : ""}`;
+  if (!s.live) return "This may still be being paid by another process, or the one that was paying it stopped. Do not pay again: look again later.";
+  return `It is not known whether this was paid. Do not pay again: look again later.${again && `${again}, and can settle this payment if it has not settled.`}`;
 }
