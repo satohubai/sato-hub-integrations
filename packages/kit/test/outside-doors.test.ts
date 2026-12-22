@@ -257,15 +257,21 @@ test("CLI: read and prepare refuse an outside action with its code, and the MCP 
   assert.match(run(["mcp"], { env, input }).out, /outside_action_not_run/);
 });
 
-test("CLI: one refused descriptor stops read, prepare, execute and the MCP start; stop, resume and outside still work", () => {
+test("CLI: one refused descriptor stops read, prepare, execute, payment --ask-again and the MCP start; the commands that do not use the file still work", () => {
   const at = project([outside(), builder({ signer: "x" })]);
   const env = { SATO_OUTSIDE_ACTIONS: "outside.json" };
   // chain.read and a prepared intent have nothing to do with the refused entry.
-  for (const args of [["read", "chain.read", "--input", "{}"], ["prepare", "swap.prepare", "--input", "{}"], ["execute", "--intent", "int_none"], ["payment", "--intent", "int_none"], ["outcome", "--intent", "int_none"], ["mcp"]]) {
+  for (const args of [["read", "chain.read", "--input", "{}"], ["prepare", "swap.prepare", "--input", "{}"], ["execute", "--intent", "int_none"], ["payment", "--intent", "int_none", "--ask-again", "if-settled"], ["payment", "--intent", "int_none", "--ask-again", "always"], ["mcp"]]) {
     const r = run(args, { env, at });
     assert.equal(r.code, 1, args.join(" "));
-    assert.match(r.err, /SATO_OUTSIDE_ACTIONS: descriptor 2: .*"signer"/, args.join(" "));
+    assert.match(r.err, /SATO_OUTSIDE_ACTIONS: descriptor 2: .*"signer".*\. Correct the file or unset the variable/, args.join(" "));
     assert.equal(r.out, "", "no protocol message: status is not served either");
+  }
+  // These two never use the file, so they get as far as looking for the intent.
+  const none = `si_${"x".repeat(43)}`;
+  for (const cmd of ["payment", "outcome"]) {
+    const r = run([cmd, "--intent", none], { env, at });
+    assert.deepEqual([r.code, r.err], [1, `sato-kit: unknown intent_id ${none}\n`], cmd);
   }
   const say = (...args: string[]) => { const r = run([...args, "--json"], { env, at }); assert.equal(r.code, 0, r.out + r.err); return JSON.parse(r.out).result; };
   assert.equal(say("stop").stopped, true);
@@ -279,7 +285,7 @@ test("SATO_OUTSIDE_ACTIONS: a refused descriptor or an unreadable file stops the
   const load = (file: string, at = cwd) => loadKitFromEnv({ cwd: at, env: { SATO_OUTSIDE_ACTIONS: file }, mode: "research" });
   await assert.rejects(load("outside.json"), (e: Error) => e.name === "KitConfigError" && /descriptor 1: .*not one of its fields: "signer"/.test(e.message));
   await assert.rejects(load("none.json"), /SATO_OUTSIDE_ACTIONS: .*could not be read/);
-  await assert.rejects(load(""), /has no name/);
+  await assert.rejects(load(""), /SATO_OUTSIDE_ACTIONS: .* has no name\. Correct the file or unset the variable$/); // set but empty is an error, as for SATO_MODULES
   const good = project().cwd;
   const [plain, told] = [await loadKitFromEnv({ cwd: good, env: {}, mode: "research" }), await load("outside.json", good)];
   assert.equal(plain.kit.outside, undefined);

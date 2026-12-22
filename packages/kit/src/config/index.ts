@@ -230,7 +230,7 @@ export async function outsideFrom(path: string, cwd: string) {
     if (refused) throw new Error(refused);
     return catalog;
   } catch (e) {
-    throw withReadable(new KitConfigError(`SATO_OUTSIDE_ACTIONS: ${(e as Error).message}`), path);
+    throw withReadable(new KitConfigError(`SATO_OUTSIDE_ACTIONS: ${(e as Error).message}. Correct the file or unset the variable`), path);
   }
 }
 

@@ -81,6 +81,7 @@ const REFUSED: [string, unknown, RegExp, boolean][] = [
   ["an id outside the author's own names", outside({ id: "other.pool.read" }), /^id must start with author\.id/, false],
   ["an author id in capitals", outside({ author: { id: "Acme", name: "A" } }), /^author\.id must be lowercase/, true],
   ["an author id we use", outside({ id: "swap.pool", author: { id: "swap", name: "A" } }), /^author\.id "swap" reads like "swap"/, false],
+  ["the author id outcome", outside({ id: "outcome.read", author: { id: "outcome", name: "A" } }), /^author\.id "outcome" reads like "outcome", a name this package uses itself$/, false],
   ["an author id that reads like one we use", outside({ id: "sw_ap.pool", author: { id: "sw_ap", name: "A" } }), /^author\.id "sw_ap" reads like "swap"/, false],
   ["an author id that reads like ours", outside({ id: "sat0_hub.pool", author: { id: "sat0_hub", name: "A" } }), /^author\.id "sat0_hub" reads like "sato"/, false],
   ...[["verified", "verified"], ["acme_official", "official"], ["acme_0fficial", "official"], ["aud_ited", "audited"]].map(([id, word]): [string, unknown, RegExp, boolean] =>

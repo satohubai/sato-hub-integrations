@@ -242,13 +242,15 @@ sato-kit outcome --intent <intent_id>        what happened to an intent, from th
 sato-kit mcp [--mode research|trade] [--toolsets default|all]  local MCP server over stdio
 sato-kit doctor                              check config, Sato Status and template drift
 sato-kit stop | resume                       stop this folder's kit; only its owner should resume it
+sato-kit outside <file.json> [<id>]          what outside descriptors state; none of them can run
 ```
 
 Config comes from the working directory: `policy.json` (absent means the default policy, network
-`fork`), `.sato/` (intents, intent secret, receipts), `SATO_RPC_URL_<CHAIN>` per chain, and
-`SATO_SIGNER=viem-local-fork` (fork network only) for a local signer. Every command but `stop` and
-`resume` takes `--modules`, which holds that one command; `SATO_MODULES` holds them all. `stop` and
-`resume` run no action, and neither setting holds them.
+`fork`), `.sato/` (intents, intent secret, receipts), `SATO_RPC_URL_<CHAIN>` per chain,
+`SATO_SIGNER=viem-local-fork` (fork network only) for a local signer, and `SATO_OUTSIDE_ACTIONS` for a
+file of outside descriptors ([docs/outside-actions.md](docs/outside-actions.md)). Every command but
+`stop`, `resume` and `outside` takes `--modules`, which holds that one command; `SATO_MODULES` holds
+every command but those three. They run no action, and neither setting holds them.
 
 ### Stopping the kit
 
@@ -637,8 +639,8 @@ nothing new, and the amount and the payee cannot change. "Settled" is read from 
 still be replaced, and from your RPC, which can be wrong. In such a case the seller could still settle the
 authorization, once. With `ask_again: true` it also asks when it is not known whether it settled, and the seller
 can then settle it, also once. x402 does not say what a seller must do with a repeated payment, so a seller may
-refuse it. `kit.payment` asks for no new approval. The stop, the modules and the current policy hold it, without
-the daily total, in which the payment is counted already.
+refuse it. `kit.payment` asks for no new approval. The stop, the modules, the owner's catalog of outside actions
+and the current policy hold it, without the daily total, in which the payment is counted already.
 
 The `payment` tool (MCP, adapters) takes the `intent_id`, and `ask_again: true`, which there always means
 `if_settled`. It is offered with `x402_prepare` only, so never in research mode or without the payments module.

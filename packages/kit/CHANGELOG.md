@@ -49,7 +49,8 @@
   `sato.outside-action/v1` descriptor, its validator, a catalog that lists and describes entries, and a check of
   a result you bring against a descriptor's fixtures. `sato-kit outside <file.json> [<id>]` shows what a file
   states. Give a kit the catalog (`createKit({ outside })`, or `SATO_OUTSIDE_ACTIONS` for the CLI and the MCP
-  server) and it refuses each entry by name with `OutsideActionError` (code `outside_action_not_run`). No
+  server) and it refuses each entry by name with `OutsideActionError` (code `outside_action_not_run`). A
+  stored intent whose action id is listed is refused at `execute`, and its payment is not asked for again. No
   setting runs outside code. See `docs/outside-actions.md`.
 - **Stop a project's kit with one command (additive).** `sato-kit stop` writes `.sato/stop.json`. Every process
   that uses that folder with this version then refuses to prepare and execute, also an intent prepared and

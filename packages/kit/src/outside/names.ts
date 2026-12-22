@@ -35,7 +35,7 @@ export function lookAlike(name: string): string {
 const OWN_NAMES: readonly string[] = [...Object.keys(ACTION_MODULES), ...META_TOOL_NAMES];
 const OWN_FAMILIES: readonly string[] = [
   ...Object.keys(ACTION_MODULES).map((id) => id.split(".")[0]!), ...META_TOOL_NAMES, ...KIT_MODULES,
-  "action", "actions", "builtin", "built_in", "core", "kit", "mcp", "outside", "payment", "policy", "receipt", "reviewed", "signer", "wallet",
+  "action", "actions", "builtin", "built_in", "core", "kit", "mcp", "outcome", "outside", "payment", "policy", "receipt", "reviewed", "signer", "wallet",
 ];
 
 const NAMES = new Map(OWN_NAMES.map((n) => [lookAlike(n), n]));

@@ -94,7 +94,8 @@ import { MAX_WINDOW_S, newClaim, payableTerms, payerSignature, sameTerms, sendPa
 import { hasRecord, paymentState, readPayment, releasesUsd, sealEvent } from "./x402/record.js";
 import type { IntentStanding, PaidResource, PaymentEvent, PaymentState, StoredPayment } from "./x402/record.js";
 import { readSide } from "./read-side.js";
-import { hasGrant } from "./modules.js";
+import { ModuleNotEnabledError, hasGrant } from "./modules.js";
+import { OutsideActionError } from "./outside/errors.js";
 import { KIT_USER_AGENT } from "./version.js";
 
 /** simulateTx(unsigned, ctx) as exported by actions/tx_simulate.ts. */
@@ -903,8 +904,8 @@ export function createKit(opts: KitOptions): Kit {
     if (p.unused) return { ...state, next: `Not asked again. ${state.next}` };
     if (ask === "if_settled" && !p.paid) return { ...state, next: `Not asked again: the chain does not show that this payment settled, and asking could settle it. ${state.next}` };
     // Every control but the day's total, in which this payment is counted already, and the approval, which it has.
-    const outside = notThisKits(record.intent.action, bound.params);
-    if (outside) throw outside;
+    const refused = notThisKits(record.intent.action, bound.params);
+    if (refused) throw notAskedAgain(id, refused, state.next);
     assertPolicyNetwork(id, bound);
     const now = judge(bound.unsigned, bound.facts, bound.simulation, null, 0, bound.ttl_s);
     if (!now.ok) {
@@ -1388,12 +1389,29 @@ export function createKit(opts: KitOptions): Kit {
   }
 
   /** The refusal of a stored intent this kit may not run: its modules do not allow the action, or its catalog of outside actions describes it. */
-  function notThisKits(action: string, params: unknown): Error | null {
+  function notThisKits(action: string, params: unknown): ModuleNotEnabledError | OutsideActionError | null {
     const refused = gate?.executeRefusal(action, params);
     if (refused) return refused;
     // By the exact id: nobody typed this name, and an action that only reads like an entry is the developer's own.
     const described = opts.outside?.refusal(action);
     return described?.action === action ? described : null;
+  }
+
+  /**
+   * That refusal, with the same code, for a payment the seller may have been paid
+   * with already. Its own text is made for `execute`: "nothing was signed" is not
+   * true here, and "look for another action" would pay twice. `standing` is what
+   * the payment's own state says can be done.
+   */
+  function notAskedAgain(id: string, refused: ModuleNotEnabledError | OutsideActionError, standing: string): Error {
+    const text = (why: string, next: string) => `the resource of intent ${id} was not asked for again: ${why}. Nothing was sent to the seller by this call. ${next}`;
+    const { action } = refused;
+    if (refused instanceof OutsideActionError) {
+      const next = `The owner can take the entry out of the catalog; until then the kit does not ask again. ${standing}`;
+      return new OutsideActionError(action, { message: text(`the owner's catalog of outside actions describes "${action}"`, next), next });
+    }
+    const why = refused.module ? `"${action}" needs the ${refused.module} module, which is not on` : `the modules that are on do not allow "${action}"`;
+    return new ModuleNotEnabledError(text(why, `Only the owner can change the modules, when the kit is started; until then the kit does not ask again. ${standing}`), action, refused.module);
   }
 
   /** The time for the record of an execute; NaN when the clock cannot say, and then no line is written. */

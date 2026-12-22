@@ -822,6 +822,11 @@ test("x402: a stop set between signing and sending sends nothing, and the USD st
   }
 });
 
+/** How a refused ask ends for a payment that settled without its resource: for the modules, then for the catalog. */
+const PAID_NEXT = "Paid, and the resource has not arrived. Do not pay again. The resource can be asked for again with the same authorization, which signs nothing new.";
+const OUT_ALREADY = `Nothing was sent to the seller by this call. Only the owner can change the modules, when the kit is started; until then the kit does not ask again. ${PAID_NEXT}`.replace(/\./g, "\\.");
+const ENTRY_NEXT = `The owner can take the entry out of the catalog; until then the kit does not ask again. ${PAID_NEXT}`;
+
 test("x402: asking again keeps to the stop, the modules and the policy of now", async (t) => {
   const w = await world(t);
   w.seller.answer = (call, res) => { w.chain.settle(call.auth); res.writeHead(500); res.end(); };
@@ -832,7 +837,7 @@ test("x402: asking again keeps to the stop, the modules and the policy of now", 
   s.on = true;
   const refused: Array<[string, Partial<KitOptions>, RegExp]> = [
     ["stop", { stop: s.stop }, /was not asked for again: .*Nothing was sent/],
-    ["modules", { modules: ["research", "trading"] }, /payments/],
+    ["modules", { modules: ["research", "trading"] }, new RegExp(`^the resource of intent ${intent_id} was not asked for again: "x402\\.prepare" needs the payments module, which is not on\\. ${OUT_ALREADY}$`)],
     ["chain", { policy: { ...pays, allow_chains: ["base"] } }, /current policy refuses it/],
     ["amount", { policy: { ...pays, max_usd_per_trade: 10 } }, /current policy refuses it/],
   ];
@@ -854,9 +859,61 @@ test("x402: a payment whose action is now an outside entry is not asked for agai
   const { intent_id } = await kit.prepare("acme.pool.join", paidInput(w));
   assert.equal((await kit.execute({ intent_id })).status, "executed");
   const told = kitOn(w, { actions: [], outside: outsideCatalog(builder()) });
-  assert.equal(((await thrown(told.payment(intent_id, { ask_again: true }))) as { code?: string }).code, "outside_action_not_run");
+  const says = (id: string) => `the resource of intent ${id} was not asked for again: the owner's catalog of outside actions describes "acme.pool.join". Nothing was sent to the seller by this call. ${ENTRY_NEXT}`;
+  type Told = Error & { code?: string; next?: string };
+  for (const ask_again of [true, "if_settled"] as const) {
+    const e = await thrown<Told>(told.payment(intent_id, { ask_again })) as Told;
+    assert.deepEqual([e.name, e.code, e.message, e.next], ["OutsideActionError", "outside_action_not_run", says(intent_id), ENTRY_NEXT]);
+  }
+  // The payment tool, for an adapter and an MCP client.
+  for (const [door, open] of Object.entries(PAYMENT_DOORS)) {
+    const d = await open(told);
+    t.after(() => d.close());
+    const r = await d.payment({ intent_id, ask_again: true }) as Env & { text?: string };
+    assert.equal(r.ok, false, door);
+    const text = door === "MCP" ? { error: says(intent_id) } : { message: says(intent_id) };
+    assert.deepEqual(r.error, { code: "outside_action_not_run", action: "acme.pool.join", next: ENTRY_NEXT, ...text }, door);
+    if (door === "MCP") assert.ok((JSON.parse(r.text!).content[0].text as string).startsWith(`Error: ${says(intent_id)}\n`), "what the model reads");
+  }
   assert.equal(w.seller.paid.length, 1);
   assert.deepEqual(facts(await told.payment(intent_id)), ["yes", "yes", "yes", "no", true]);
+  // With modules chosen, an action the kit no longer has is refused before the catalog is asked: with the same care.
+  const held = await thrown<Told>(kitOn(w, { actions: [], modules: ["payments"] }).payment(intent_id, { ask_again: true })) as Told;
+  assert.equal(held.code, "module_not_enabled");
+  assert.match(held.message, new RegExp(`^the resource of intent ${intent_id} was not asked for again: the modules that are on do not allow "acme\\.pool\\.join"\\. ${OUT_ALREADY}$`));
+  // execute keeps its own text: there nothing was signed.
+  const fresh = (await kit.prepare("acme.pool.join", paidInput(w))).intent_id;
+  assert.match((await thrown(told.execute({ intent_id: fresh }))).message, /Nothing was loaded, run or signed\. Look for a built-in action/);
+  assert.equal(w.seller.paid.length, 1);
+
+  // The CLI, on a folder of its own, with the entry in the file its owner names.
+  const c = await world(t);
+  const sato = join(c.dir, ".sato");
+  c.seller.answer = (call, res) => { c.chain.settle(call.auth); res.writeHead(500); res.end(); };
+  const kitC = kitOn(c, { actions: [own], intents: fileIntentStore(join(sato, "intents")), secret: await loadOrCreateIntentSecret(sato), receipts: fileReceiptLog(join(sato, "receipts.jsonl")) });
+  const { intent_id: id } = await kitC.prepare("acme.pool.join", paidInput(c));
+  assert.equal((await kitC.execute({ intent_id: id })).status, "executed");
+  writeFileSync(join(c.dir, "policy.json"), JSON.stringify(pays));
+  writeFileSync(join(c.dir, "outside.json"), JSON.stringify(builder()));
+  const cli = async (...args: string[]) => {
+    const got = { code: 0, out: "", err: "" };
+    got.code = await runCli(["payment", "--intent", id, ...args], {
+      cwd: c.dir, env: { SATO_OUTSIDE_ACTIONS: "outside.json" }, isTTY: false, stdout: (s) => { got.out += s; }, stderr: (s) => { got.err += s; }, fetch: (async () => { throw new Error("no network in this test"); }) as never,
+    });
+    return got;
+  };
+  for (const when of ["if-settled", "always"]) {
+    assert.deepEqual(await cli("--ask-again", when), { code: 1, out: "", err: `sato-kit: ${says(id)}\n` });
+    const j = await cli("--ask-again", when, "--json");
+    assert.deepEqual([j.code, j.err, JSON.parse(j.out)], [1, "", { ok: false, command: "payment", error: { code: "outside_action_not_run", message: says(id) } }]);
+  }
+  assert.equal(c.seller.paid.length, 1);
+  // A look at it needs no catalog, so a broken file does not stop one; asking again does need it.
+  writeFileSync(join(c.dir, "outside.json"), "{ not json");
+  const look = await cli("--json");
+  assert.deepEqual([look.code, facts(JSON.parse(look.out).payment)], [0, ["yes", "yes", "yes", "no", true]]);
+  assert.match((await cli("--ask-again", "always")).err, /^sato-kit: SATO_OUTSIDE_ACTIONS: "outside\.json" is not valid JSON\. Correct the file or unset the variable\n$/);
+  assert.equal(c.seller.paid.length, 1);
 });
 
 test("x402: an intent prepared for one account is not paid from another", async (t) => {

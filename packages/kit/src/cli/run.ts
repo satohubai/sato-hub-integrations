@@ -200,6 +200,14 @@ async function loadKit(p: Parsed, io: CliIo) {
   return loaded;
 }
 
+/**
+ * For a command that does not use the file of outside actions, so that a wrong one does not stop it.
+ * Laid over the environment and not a copy of it: a copy would read every setting, a signer's key too.
+ */
+function withoutOutside(io: CliIo): CliIo {
+  return { ...io, env: Object.create(io.env, { SATO_OUTSIDE_ACTIONS: { value: undefined } }) as CliIo["env"] };
+}
+
 function noteAutomation(modules: readonly KitModule[] | undefined, io: CliIo): void {
   if (modules?.includes("automation")) io.stderr(`sato-kit: ${AUTOMATION_NOTE}\n`);
 }
@@ -265,7 +273,7 @@ async function cmdPayment(p: Parsed, io: CliIo): Promise<Out> {
   if (!id) throw new CliError("usage", "payment needs --intent <intent_id>");
   const when = p.flags.get("--ask-again");
   if (when !== undefined && when !== "if-settled" && when !== "always") throw new CliError("usage", "--ask-again must be if-settled or always");
-  const loaded = await loadKit(p, io);
+  const loaded = await loadKit(p, when === undefined ? withoutOutside(io) : io); // the catalog can refuse only the asking
   return { payment: await loaded.kit.payment(id, when === undefined ? {} : { ask_again: when === "always" ? true : "if_settled" }) };
 }
 
@@ -273,7 +281,7 @@ async function cmdOutcome(p: Parsed, io: CliIo): Promise<Out> {
   if (p.positionals.length > 0) throw new CliError("usage", `unexpected argument "${p.positionals[0]}"; outcome takes only --intent <intent_id> and --modules`);
   const id = p.flags.get("--intent");
   if (!id) throw new CliError("usage", "outcome needs --intent <intent_id>");
-  const loaded = await loadKit(p, io);
+  const loaded = await loadKit(p, withoutOutside(io));
   return { outcome: await loaded.kit.outcome(id) };
 }
 
@@ -376,9 +384,7 @@ async function cmdDoctor(p: Parsed, io: CliIo): Promise<Out> {
   const outside = await doctorOutside(io);
   try {
     // Without the outside file, which has a line of its own: a wrong one says nothing about the policy or the network.
-    // Laid over the environment and not a copy of it: a copy would read every setting, a signer's key too.
-    const env = Object.create(io.env, { SATO_OUTSIDE_ACTIONS: { value: undefined } }) as CliIo["env"];
-    const loaded = await loadKit(p, { ...io, env });
+    const loaded = await loadKit(p, withoutOutside(io));
     policy = { valid: true, path: loaded.policyPath, source: loaded.policyPath ? "file" : "default" };
     network = loaded.network;
     if (loaded.signer) signer = { configured: true, kind: loaded.signer.kind };
@@ -434,7 +440,7 @@ function outsideLine(o: DoctorOutside | undefined): string[] {
   if (!o) return [];
   return [o.valid
     ? `outside actions: ${o.entries} described, none of them can run`
-    : `outside actions: INVALID, so read, prepare, execute, payment, outcome and mcp do not start until the file is corrected or SATO_OUTSIDE_ACTIONS is unset — ${o.error}`];
+    : `outside actions: INVALID, so read, prepare, execute, payment --ask-again and mcp do not start — ${o.error}`];
 }
 
 /** `note` only when this user cannot look into the folder: a kit it runs counts as stopped, one that another user runs may not be. */

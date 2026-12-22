@@ -252,7 +252,7 @@ test("doctor: a wrong file of outside actions has a line of its own, and the pol
   const human = run(["doctor"], { cwd, env }).stdout;
   assert.match(human, /^policy: default/m);
   assert.match(human, /^network: fork$/m);
-  assert.match(human, /^outside actions: INVALID, so read, prepare, execute, payment, outcome and mcp do not start until .* — SATO_OUTSIDE_ACTIONS: descriptor 2/m);
+  assert.match(human, /^outside actions: INVALID, so read, prepare, execute, payment --ask-again and mcp do not start — SATO_OUTSIDE_ACTIONS: descriptor 2: .*\. Correct the file or unset the variable$/m);
   // The other way round too.
   write(outside());
   writeFileSync(join(cwd, "policy.json"), "{ not json");
