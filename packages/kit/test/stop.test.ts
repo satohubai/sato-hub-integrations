@@ -18,7 +18,7 @@ import { stopState } from "../src/stop.js";
 import type { StopCheck } from "../src/stop.js";
 import { UncertainSendError } from "../src/send-errors.js";
 import { humanApprove, owsSigner, solanaLocalSigner, viemLocalSigner } from "../src/signers/index.js";
-import type { Receipt, UnsignedPayload } from "../src/spec/index.js";
+import type { Receipt, UnsignedEvmTx, UnsignedPayload } from "../src/spec/index.js";
 import type { AnySigner, Kit, PrepareAction, RpcProvider, SolanaRpc } from "../src/types.js";
 import { SECRET, T0, descriptor, okSim, rpc } from "./kit-fixtures.js";
 import { PAY, RID, payAction, prep } from "./request-fixtures.js";
@@ -90,6 +90,24 @@ test("prepare is refused while stopped, before the build, and stores nothing; a 
       await endStop(dir);
     }
     assert.deepEqual(await readdir(dir), [], "no intent, no request, no receipt");
+  });
+});
+
+test("with a request_id, a stop set while prepare waits for the lock is seen before the intent is stored", async () => {
+  await inTemp(async (dir) => {
+    const stores = fileStores(dir);
+    let reads = 0;
+    let stopOnRead = 0;
+    // prepare looks the id up at its start and again under the lock.
+    const intents = { ...stores.intents, getRequest: async (id: string) => { const r = await stores.intents.getRequest!(id); if (++reads === stopOnRead) await setStop(dir); return r; } };
+    const kit = () => kitOn({ ...stores, intents }, stubSigner([]), { actions: [payAction("test.pay", { count: 0 })], stop: fileStop(dir) });
+    stopOnRead = 2;
+    isStopped(await thrown(prep(kit(), PAY)));
+    assert.equal(reads, 2);
+    assert.deepEqual(await stores.receipts.read(), []);
+    assert.equal(await stores.intents.getRequest!(RID), null);
+    await endStop(dir);
+    assert.equal((await prep(kit(), PAY)).request?.replayed, false, "the request_id can be tried again");
   });
 });
 
@@ -291,6 +309,50 @@ test("viem-local and OWS: a stop found at the broadcast is final for that send, 
       assert.equal(caught.sent, false, name);
       assert.ok(caught.result instanceof UncertainSendError);
       isStopped(caught.result.cause as Coded);
+    });
+  }
+});
+
+test("a caller's signer that sends again after a timeout: a refusal of the second try leaves the send uncertain and counted", async () => {
+  for (const what of ["stop", "expiry", "rpc"] as const) {
+    await inTemp(async (dir) => {
+      let now = T0;
+      let down = false;
+      const m = mockEvm("eth_sendRawTransaction", async () => { throw new Error("timeout"); });
+      const inner = viemLocalSigner({ privateKey: TEST_KEY, rpc: ((chain: never) => {
+        if (down) throw new Error("rpc down");
+        return m.rpc(chain);
+      }) as RpcProvider });
+      const second: Coded[] = [];
+      const again: AnySigner = {
+        ...inner,
+        async sendTransaction(tx: UnsignedEvmTx) {
+          try {
+            return await inner.sendTransaction(tx);
+          } catch {
+            if (what === "stop") await setStop(dir);
+            else if (what === "expiry") now = T0 + TTL_MS;
+            else down = true;
+            return inner.sendTransaction(tx).catch((e: Coded) => { second.push(e); throw e; });
+          }
+        },
+      };
+      const kit = kitOn(fileStores(dir), again, { stop: fileStop(dir), clock: () => now });
+      const { intent_id } = await kit.prepare("test.spend_evm_tx", { n: 1 });
+      const e = (await thrown(kit.execute({ intent_id }))) as UncertainSendError;
+      assert.ok(m.calls.includes("eth_sendRawTransaction"), "the first try reached the broadcast");
+      assert.ok(e instanceof UncertainSendError, `${what}: ${e.message}`);
+      assert.deepEqual([second.length, e.cause === second[0]], [1, true]);
+      if (what !== "rpc") { // the kit's own refusals; the signer's own error only speaks for the second call
+        assert.equal(second[0]?.notSent, false);
+        assert.match(e.message, /not signed again.*may have been sent/);
+        assert.doesNotMatch(e.message, /nothing was signed/i);
+      }
+      if (what === "stop") isStopped(e.cause as Coded);
+      assert.deepEqual(await statuses(kit), ["prepared", "failed"], what);
+      await endStop(dir);
+      now = T0;
+      assert.equal(await spentToday(kit), 60);
     });
   }
 });

@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -180,6 +180,55 @@ test("CLI: a stop that failed to write is an error with exit 1", { skip: process
   assert.match(r.body().error.message, /NOT stopped/);
 }));
 
+test("CLI: in a .sato/ this user cannot look into, stop, resume and doctor claim nothing, with a stop there or without", { skip: process.getuid?.() === 0 }, () => inDir(async (cwd) => {
+  const sato = join(cwd, ".sato");
+  for (const there of [false, true]) {
+    mkdirSync(sato, { recursive: true });
+    if (there) await setStop(sato);
+    chmodSync(sato, 0o000);
+    try {
+      const s = cli(cwd, ["stop", "--json"]);
+      assert.deepEqual([s.code, s.body().ok, s.body().error.code], [1, false, "stop_failed"]);
+      assert.match(s.body().error.message, /no stop was written: this user cannot look into .*may still be running/);
+      const plain = cli(cwd, ["stop"]);
+      assert.deepEqual([plain.code, plain.stdout], [1, ""]);
+      const r = cli(cwd, ["resume", "--json"]);
+      assert.deepEqual([r.code, r.body().error.code], [1, "stop_not_ended"]);
+      assert.match(r.body().error.message, /ended no stop: this user cannot look into .*not known/);
+      const io = { stderr: () => {}, env: {}, cwd, isTTY: false, fetch: (async () => { throw new Error("offline"); }) as never };
+      let [text, json] = ["", ""];
+      await runCli(["doctor"], { ...io, stdout: (x) => { text += x; } });
+      await runCli(["doctor", "--json"], { ...io, stdout: (x) => { json += x; } });
+      assert.match(text, /STOP NOT KNOWN: this user cannot look into .*may still be running/);
+      assert.doesNotMatch(text, /STOPPED/);
+      const { stopped } = JSON.parse(json).result;
+      assert.equal(stopped.reason, "unreadable");
+      assert.match(stopped.note, /may still be running/);
+    } finally {
+      chmodSync(sato, 0o700);
+    }
+    assert.deepEqual(readdirSync(sato), there ? ["stop.json"] : [], "nothing was written or removed");
+  }
+}));
+
+test("CLI: a stop.json that is there counts as stopped, also damaged, as a folder or as a link to nowhere", () => inDir((cwd) => {
+  const at = join(cwd, ".sato", "stop.json");
+  const put: Record<string, () => void> = {
+    damaged: () => writeFileSync(at, "{"),
+    "a folder": () => mkdirSync(at),
+    "a link to nowhere": () => symlinkSync(join(cwd, "gone"), at),
+  };
+  for (const [name, make] of Object.entries(put)) {
+    mkdirSync(join(cwd, ".sato"), { recursive: true });
+    make();
+    const r = cli(cwd, ["stop", "--json"]);
+    assert.equal(r.code, 0, name);
+    const { stopped, was_stopped, reason } = r.body().result;
+    assert.deepEqual([stopped, was_stopped, reason], [true, true, "unreadable"], name);
+    rmSync(join(cwd, ".sato"), { recursive: true });
+  }
+}));
+
 test("CLI: stop and resume take no arguments, and the help says who ends a stop", () => inDir((cwd) => {
   for (const args of [["stop", "x"], ["resume", "x"], ["resume", "--intent", "si_x"], ["stop", "--policy", "p"]]) {
     const r = cli(cwd, [...args, "--json"]);
@@ -297,4 +346,16 @@ test("Sato OS: with the kit's stop, nothing is filed and the intent is not marke
   await assert.rejects(proposeIntent(p, { ...opts, stop: fileStop(sato) }), isStopped);
   assert.deepEqual([filed, await intents.consumed!(p.intent_id)], [0, false]);
   assert.equal((await proposeIntent(p, opts)).proposal_id, "int-1");
+}));
+
+test("Sato OS: a stop set while the store is read is seen before the intent is marked", () => inDir(async (cwd) => {
+  const sato = join(cwd, ".sato");
+  const intents = fileIntentStore(join(sato, "intents"));
+  const kit = createKit({ policy, rpc, secret: SECRET, actions, simulate: async () => okSim, intents, receipts: fileReceiptLog(join(sato, "receipts.jsonl")) });
+  const p = await kit.prepare("test.send", { amount: "1" });
+  const slow = { ...intents, get: async (id: string) => { const r = await intents.get(id); await setStop(sato); return r; } };
+  let filed = 0;
+  const fetch = (async () => { filed += 1; return new Response("{}", { status: 200 }); }) as typeof globalThis.fetch;
+  await assert.rejects(proposeIntent(p, { baseUrl: "http://127.0.0.1:9", token: "t", fetch, intents: slow, stop: fileStop(sato) }), isStopped);
+  assert.deepEqual([filed, await intents.consumed!(p.intent_id)], [0, false]);
 }));

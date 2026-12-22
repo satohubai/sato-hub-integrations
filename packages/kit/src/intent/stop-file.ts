@@ -38,6 +38,20 @@ export async function readStop(dir: string): Promise<StopState> {
   }
 }
 
+/**
+ * Whether the stop's name is in `dir`, for the CLI's own answers. readStop takes
+ * a folder it cannot look into for stopped, which holds the process that asked
+ * and proves nothing about a kit another user runs: "unseen" here.
+ */
+export async function stopEntry(dir: string): Promise<"there" | "absent" | "unseen"> {
+  try {
+    await lstat(join(dir, STOP_FILE));
+    return "there";
+  } catch (e) {
+    return missing(e) ? "absent" : "unseen";
+  }
+}
+
 /** The `stop` option of createKit for a project's .sato/ folder. */
 export function fileStop(dir: string): StopCheck {
   if (typeof dir !== "string" || dir === "") throw new Error("fileStop needs the path of the project's .sato folder");
@@ -66,7 +80,7 @@ export async function setStop(dir: string, now: number = Date.now()): Promise<St
 
 /**
  * Ends the stop in `dir`, a damaged one too, and returns what it was. For the
- * CLI's `resume` only: the package does not export it, and no tool calls it.
+ * CLI's `resume` only: the package does not export it by itself, and no tool calls it.
  */
 export async function endStop(dir: string): Promise<StopState> {
   const was = await readStop(dir);

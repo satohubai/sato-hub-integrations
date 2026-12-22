@@ -66,14 +66,15 @@ export function isProvenNotSent(e: unknown): boolean {
 /**
  * Runs the checks a signer makes BEFORE its signing call. Any error in here
  * proves nothing was signed, so it leaves as a SignerNotSentError (its message
- * redacted, the original on `cause`). Never put the signing call itself, or
- * anything after it, inside.
+ * redacted, the original on `cause`). One that says `notSent: false` leaves as it
+ * came: the kit throws it when an earlier try of the same payload may have been
+ * sent. Never put the signing call itself, or anything after it, inside.
  */
 export async function beforeSigning<T>(checks: () => T | Promise<T>): Promise<T> {
   try {
     return await checks();
   } catch (e) {
-    if (isProvenNotSent(e)) throw e;
+    if (isProvenNotSent(e) || (e as { notSent?: unknown } | null | undefined)?.notSent === false) throw e;
     throw new SignerNotSentError(publicMessage(e), { cause: e });
   }
 }
@@ -102,7 +103,7 @@ export async function afterSigning<T>(send: () => Promise<T>): Promise<T> {
  * elsewhere sees nothing new. A wrapper that hands on a copy loses them.
  */
 export type LastChecks = {
-  /** Throws a "not sent" proof. */
+  /** Throws a "not sent" proof, or once beforeSending was asked for this payload an error that is not one. */
   beforeSigning(): Promise<void>;
   /** Throws an error that is not one: a signature exists. */
   beforeSending(): Promise<void>;

@@ -543,6 +543,7 @@ export function createKit(opts: KitOptions): Kit {
       const { held, receipt } = await spendLock(async () => {
         const earlier = await requestRecord(claim.request_id);
         if (earlier) return { held: earlier, receipt: null };
+        await notStopped(); // again: another process can hold the lock for a while
         await store.put(record);
         const receipt = await writeReceipt(record, status, null, "none");
         return { held: checkedRequest(claim.request_id, await store.claimRequest!(claim)), receipt };
@@ -987,18 +988,32 @@ export function createKit(opts: KitOptions): Kit {
     // (`refused`): a failure before that point, and a "not sent" proof thrown by
     // the signer call itself. Once that call has returned, no later error (a
     // return that does not match the payload, the Safe POST, the RPC send) can
-    // prove it. Nothing here ever resends.
+    // prove it. Nothing here ever resends, but a caller's own signer can: once
+    // a send was about to start inside the call, a "not sent" proof covers only
+    // the later try, not the earlier one, so it counts for nothing.
     let stage: SendStage = "before";
+    let sendAsked = false;
     const under = (record.params as BoundIntent).request ? " under a new request_id" : "";
     const last: LastChecks = {
       async beforeSigning() {
+        if (sendAsked) {
+          const again = `intent ${id} was not signed again`;
+          await assertNotStopped(opts.stop, (why) => `${again}: ${why}. What was signed before may have been sent`, false);
+          if (!(clock() < Date.parse(record.intent.expires_at))) {
+            throw Object.assign(new Error(`${again}: it expired at ${record.intent.expires_at}. What was signed before may have been sent`), { notSent: false });
+          }
+          return;
+        }
         await assertNotStopped(opts.stop, (why) => `intent ${id} was not signed: ${why}. Nothing was signed or sent. This intent is out of use; once the stop has ended, prepare a new one${under}.`);
         if (!(clock() < Date.parse(record.intent.expires_at))) {
           throw new SignerNotSentError(`intent ${id} expired at ${record.intent.expires_at}, before it was signed; nothing was signed or sent; prepare a new intent${under}`);
         }
       },
       // Only the stop: a signature made in time is not held back by the intent's expiry.
-      beforeSending: () => assertNotStopped(opts.stop, (why) => `the kit did not send what was signed: ${why}`, false),
+      beforeSending: () => {
+        sendAsked = true;
+        return assertNotStopped(opts.stop, (why) => `the kit did not send what was signed: ${why}`, false);
+      },
     };
     const go: Dispatch = {
       async toSigner(theirs) {
@@ -1028,7 +1043,7 @@ export function createKit(opts: KitOptions): Kit {
       }
     } catch (e) {
       const reached = stage as SendStage;
-      if (reached === "before" || (reached === "signer" && isProvenNotSent(e))) throw await released(e);
+      if (reached === "before" || (reached === "signer" && !sendAsked && isProvenNotSent(e))) throw await released(e);
       let failed: Receipt;
       try {
         failed = await writeReceipt(record, "failed", null, approval);

@@ -8,7 +8,7 @@
   before it calls the signer, and before it sends what was signed. Reads, quotes, `status`, `doctor` and
   receipts keep working, and an uncertain send stays uncertain and counted. A stop file that is damaged or
   cannot be read counts as stopped. `sato-kit resume` ends it; no tool does, but the CLI cannot tell who types
-  it. What was already handed to a signer or sent cannot be called back. **0.1.1 ignores the file.** A kit
+  it. A user who cannot look into `.sato/` gets `stop_failed` or `stop_not_ended`, not a false "done". What was already handed to a signer or sent cannot be called back. **0.1.1 ignores the file.** A kit
   built with `createKit` has a stop only if you pass one: `stop: fileStop(".sato")`. `proposeIntent` takes the
   same option. New exports: `fileStop`, `readStop`, `setStop`, `STOP_FILE`, `KitStoppedError`,
   `stopErrorDetails`. See "Stopping the kit" in the README.

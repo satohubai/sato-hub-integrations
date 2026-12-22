@@ -250,20 +250,25 @@ const satoDirOf = (io: CliIo) => join(io.cwd, ".sato");
 
 async function cmdStop(p: Parsed, io: CliIo): Promise<Out> {
   if (p.positionals.length > 0) throw new CliError("usage", `unexpected argument "${p.positionals[0]}"; stop takes none`);
-  const { STOP_FILE, readStop, setStop } = await import("../intent/stop-file.js");
+  const { STOP_FILE, readStop, setStop, stopEntry } = await import("../intent/stop-file.js");
   const dir = satoDirOf(io);
   const newHere = !existsSync(dir);
-  const was = await readStop(dir);
+  // Only a stop this command can see counts, before and after: readStop alone also says stopped where this user cannot look.
+  const was = (await stopEntry(dir)) === "there";
   let failed: unknown = null;
-  if (!was.stopped) await setStop(dir).catch((e: unknown) => { failed = e; });
+  if (!was) await setStop(dir).catch((e: unknown) => { failed = e; });
   const now = await readStop(dir); // what the kits in this folder will read
-  if (!now.stopped) {
-    throw new CliError("stop_failed", `this folder's kit is NOT stopped: the stop could not be written${failed ? ` (${doorMessage(failed)})` : ""}. ` +
-      "Close the programs that use the kit, or take its signer away, until it can be.");
+  const seen = await stopEntry(dir);
+  if (!now.stopped || seen !== "there") {
+    const why = failed ? ` (${doorMessage(failed)})` : "";
+    throw new CliError("stop_failed", (seen === "unseen"
+      ? `no stop was written: this user cannot look into ${dir}${why}. A kit that another user runs there may still be running. Run stop as the user who runs the kit. If you cannot, close`
+      : `this folder's kit is NOT stopped: the stop could not be written${why}. Close`) +
+      " the programs that use the kit, or take its signer away, until it can be.");
   }
   return {
     result: {
-      ...stoppedResult(was.stopped, true, io),
+      ...stoppedResult(was, true, io),
       reason: now.reason,
       ...(now.since ? { since: now.since } : {}),
       file: join(dir, STOP_FILE),
@@ -274,12 +279,15 @@ async function cmdStop(p: Parsed, io: CliIo): Promise<Out> {
 
 async function cmdResume(p: Parsed, io: CliIo): Promise<Out> {
   if (p.positionals.length > 0) throw new CliError("usage", `unexpected argument "${p.positionals[0]}"; resume takes none`);
-  const { STOP_FILE, endStop, readStop } = await import("../intent/stop-file.js");
+  const { STOP_FILE, endStop, readStop, stopEntry } = await import("../intent/stop-file.js");
   const dir = satoDirOf(io);
   let failed: unknown = null;
   const was = await endStop(dir).catch((e: unknown) => { failed = e; return null; });
   if (was === null || (await readStop(dir)).stopped) {
-    throw new CliError("stop_not_ended", `this folder's kit is still stopped: ${failed ? `the stop could not be removed (${doorMessage(failed)})` : "it was stopped again at the same moment"}. See ${join(dir, STOP_FILE)}.`);
+    const why = failed ? ` (${doorMessage(failed)})` : "";
+    throw new CliError("stop_not_ended", (await stopEntry(dir)) === "unseen"
+      ? `this command ended no stop: this user cannot look into ${dir}${why}, so whether one is set there is not known. A kit that cannot look there either is still stopped. Run resume as the user who runs the kit.`
+      : `this folder's kit is still stopped: ${failed ? `the stop could not be removed${why}` : "it was stopped again at the same moment"}. See ${join(dir, STOP_FILE)}.`);
   }
   return { result: stoppedResult(was.stopped, false, io) };
 }
@@ -335,7 +343,7 @@ async function cmdDoctor(p: Parsed, io: CliIo): Promise<Out> {
     policy = { valid: false, error: doorMessage(e) };
   }
   // Read here, not from the kit: it also counts when the policy above did not load. A research process does not look in .sato/.
-  const stop = modules && !hasGrant(modules) ? undefined : await (await import("../intent/stop-file.js")).readStop(satoDirOf(io));
+  const stop = modules && !hasGrant(modules) ? {} : await doctorStop(satoDirOf(io));
   const s = await statusP;
   const drift = await driftP;
   const rows = status
@@ -345,7 +353,7 @@ async function cmdDoctor(p: Parsed, io: CliIo): Promise<Out> {
     result: {
       kit_version: KIT_VERSION,
       node_version: process.versions.node,
-      ...stoppedField(stop),
+      ...stop,
       policy,
       network,
       signer,
@@ -363,8 +371,20 @@ async function cmdDoctor(p: Parsed, io: CliIo): Promise<Out> {
   };
 }
 
-function stopLine(s: StoppedField["stopped"]): string[] {
+/** `note` only when this user cannot look into the folder: a kit it runs counts as stopped, one that another user runs may not be. */
+type DoctorStop = { stopped?: NonNullable<StoppedField["stopped"]> & { note?: string } };
+
+async function doctorStop(dir: string): Promise<DoctorStop> {
+  const { readStop, stopEntry } = await import("../intent/stop-file.js");
+  const { stopped } = stoppedField(await readStop(dir));
+  if (!stopped) return {};
+  if (stopped.reason === "owner" || (await stopEntry(dir)) !== "unseen") return { stopped };
+  return { stopped: { ...stopped, note: `this user cannot look into ${dir}, so whether a stop is set there is not known. A kit this user runs refuses to prepare and execute; one that another user runs may still be running` } };
+}
+
+function stopLine(s: DoctorStop["stopped"]): string[] {
   if (!s) return [];
+  if (s.note) return [`STOP NOT KNOWN: ${s.note}.`];
   const why = s.reason === "owner" ? ` since ${s.since}` : ": the stop file cannot be read or is not what the kit writes, which counts as stopped";
   return [`STOPPED${why}. prepare and execute refuse; reads work. Only the owner should end it (sato-kit resume).`];
 }
@@ -378,7 +398,7 @@ function human(command: Command, out: Out): string {
     const noSigner = modules && !hasGrant(modules) ? "not looked for (no enabled module prepares anything)" : "none configured (prepare works; execute refuses)";
     const lines = [
       `sato-kit ${r.kit_version} on node ${r.node_version}`,
-      ...stopLine(r.stopped as StoppedField["stopped"]),
+      ...stopLine(r.stopped as DoctorStop["stopped"]),
       ...(modules ? [`modules: ${modules.join(", ")}`] : []),
       `policy: ${pol.valid ? (pol.path ?? "default (no policy.json)") : `INVALID — ${pol.error}`}`,
       `network: ${r.network ?? "unknown"}`,

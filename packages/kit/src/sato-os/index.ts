@@ -288,14 +288,17 @@ async function assertNotEnded(id: string, receipts: Pick<ReceiptLog, "read">): P
 /**
  * Marks the intent as handed off, or throws when it cannot be. consume() is
  * atomic and is the same step execute takes, so one intent goes one way only.
+ * The stop is asked just before it and not again after it: the mark cannot be
+ * taken back, so a refusal then would leave an intent marked that was never filed.
  */
-async function markHandedOff(prepared: KitPreparedIntent, intents: IntentStore): Promise<void> {
+async function markHandedOff(prepared: KitPreparedIntent, intents: IntentStore, notStopped: () => Promise<void>): Promise<void> {
   const id = prepared.intent_id;
   const record = await intents.get(id);
   if (!record) throw new SatoOsError("refused_intent", `Not proposed: intent ${id} is not in the \`intents\` store given. Pass the store the kit prepared it with.`);
   if (canonicalJson(record.intent) !== canonicalJson(prepared)) {
     throw new SatoOsError("refused_intent", `Not proposed: intent ${id} differs from the one in the \`intents\` store.`);
   }
+  await notStopped();
   if (!(await intents.consume(id))) {
     throw new SatoOsError("refused_intent", `Not proposed: intent ${id} was already executed, proposed or retired, so an earlier send cannot be ruled out. ${CHECK_FIRST}`);
   }
@@ -355,8 +358,9 @@ export async function proposeIntent(prepared: KitPreparedIntent, opts: ProposeOp
   const url = `${base}${opts.mcpEndpoint ?? "/api/os/mcp"}`;
   const init = { method: "POST", headers: headers(opts.token), body: JSON.stringify(rpc), signal: AbortSignal.timeout(opts.timeoutMs ?? DEFAULT_TIMEOUT_MS) };
   if (opts.receipts) await assertNotEnded(prepared.intent_id, opts.receipts);
-  await assertNotStopped(opts.stop, (why) => `Intent ${prepared.intent_id} was not proposed: ${why}. Nothing was filed or signed.`);
-  if (opts.intents) await markHandedOff(prepared, opts.intents); // last: only the call itself can still fail
+  const notStopped = () => assertNotStopped(opts.stop, (why) => `Intent ${prepared.intent_id} was not proposed: ${why}. Nothing was filed or signed.`);
+  await notStopped();
+  if (opts.intents) await markHandedOff(prepared, opts.intents, notStopped); // last: only the call itself can still fail
   const res = await f(url, init);
   const json = (await res.json().catch(() => null)) as
     | { result?: { isError?: boolean; content?: { text?: string }[]; structuredContent?: Record<string, unknown> }; error?: { message?: string } }
