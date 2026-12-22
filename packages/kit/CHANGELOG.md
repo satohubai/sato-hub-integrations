@@ -14,6 +14,9 @@
   - **Tokens the kit has an address for.** With a cap on `base:USDC`, a trade that named USDC by its address, and the
     reverse. The README lists these tokens, under "Honest limits". A symbol that is not in that list still covers only an
     action that reports the same symbol, so write a token's address.
+  - **A chain reported by an id.** With a cap on `base:ETH`, an action of your own that reported the chain as
+    `eip155:8453` or `8453`, with a payload for Base. The kit took these for Base when it checked the payload, but not
+    when it looked up the cap. The same for every chain the kit knows, Solana's network ids included.
 
   When several caps name one asset, the smallest applies, and a malformed one refuses the trade. ETH and WETH stay two
   assets. Unchanged: `allow_tokens` still wants the spelling the action reports, and an intent, a receipt and a
@@ -21,9 +24,17 @@
 - **Policies compiled for Privy, Turnkey and Coinbase follow the same rule (fix).** A cap on the coin written as an
   address now limits the native value. In Privy and Turnkey policies, a cap on a symbol the kit has an address for is
   now a deny rule on that token; before, it was listed in `not_compiled`. Compile and upload the policy again to get
-  this. The Privy note that said its address check is case-sensitive is gone: Privy's documentation says it is not.
+  this. The Privy note that said its address check is case-sensitive is gone: for `ethereum_transaction.to`, Privy's
+  documentation says a checksummed and a lowercase address are interchangeable. We did not test that against Privy.
+- **Privy rule names fit Privy's limit of 50 characters (fix).** A cap on a token on `base-sepolia`, `arbitrum-sepolia`
+  or `optimism-sepolia` got a longer name. Every cap rule now has the chain id in its name, as in
+  `sato-cap-84532-036cbd53-eth_signTransaction`, and two tokens whose addresses start alike get different names.
 - **A key written twice in `policy.json` is refused (fix).** `{"base:USDC": "5", "base:USDC": "500"}` was read as 500.
-  `sato-kit` and its MCP server now stop with an error that names the key, wherever in the file it is.
+  `sato-kit` and its MCP server now stop with an error, wherever in the file the key is. The error names a key of up to
+  24 plain characters. It does not repeat any other key, because that could be a URL with a secret in it.
+- **An empty `allow_chains` leaves out BNB Chain however it is spelled (fix).** The kit's pre-flight check missed it
+  when an action reported the chain as `bsc`, `56` or `eip155:56`. The kit itself already refused a payload for BNB
+  Chain there; code that calls `evaluatePreflight` on its own now gets the refusal too.
 - **`swap.prepare` and `bridge.prepare` refuse another chain's coin (fix).** They took `ETH` on Polygon, and `POL` or
   `MATIC` elsewhere, as the chain's own coin, so a cap could not tell what was sold. They now refuse these before they
   ask a venue. Name the coin by the chain's own symbol, or by the zero address or `0xeeee…eeee`.

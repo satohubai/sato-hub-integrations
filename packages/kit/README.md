@@ -93,7 +93,11 @@ if you use its subpath.
   - `solana:SOL` and the wrapped SOL mint, on `solana-devnet` too.
   - A symbol and its address, for these tokens only: USDC, USDT and DAI on `ethereum`, `base`, `arbitrum`,
     `optimism` and `polygon`; WETH on `base`; USDC on `base-sepolia`; USDC and USDT on `solana`; USDC on
-    `solana-devnet`.
+    `solana-devnet`. USDC here is only the native USDC at the address the kit lists. A cap on `"polygon:USDC"` does
+    not cover bridged USDC.e, which needs its own cap, by its address.
+
+  An action may also report the chain by an id: `eip155:8453` and `8453` meet a cap on `base`. In the policy, write
+  the chain's name.
 
   **For any other token, write its address.** The kit does not guess which contract a symbol means, so a cap on
   `"base:AERO"` applies only when the action also reports `AERO`, and nothing warns you. On EVM chains the wrapped

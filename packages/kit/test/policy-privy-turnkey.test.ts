@@ -71,10 +71,10 @@ test("privy snapshot", () => {
   assert.deepEqual(r.document.rules.map((x) => [x.name, x.action]), [
     ["sato-allow-84532-0-eth_signTransaction", "ALLOW"],
     ["sato-allow-84532-0-eth_sendTransaction", "ALLOW"],
-    ["sato-cap-base-sepolia-0x33333333-eth_signTransaction", "DENY"],
-    ["sato-cap-base-sepolia-0x33333333-eth_sendTransaction", "DENY"],
-    ["sato-cap-base-sepolia-0x036cbd53-eth_signTransaction", "DENY"],
-    ["sato-cap-base-sepolia-0x036cbd53-eth_sendTransaction", "DENY"],
+    ["sato-cap-84532-33333333-eth_signTransaction", "DENY"],
+    ["sato-cap-84532-33333333-eth_sendTransaction", "DENY"],
+    ["sato-cap-84532-036cbd53-eth_signTransaction", "DENY"],
+    ["sato-cap-84532-036cbd53-eth_sendTransaction", "DENY"],
   ]);
   assert.deepEqual(r.document.rules[0]!.conditions, base);
   assert.deepEqual(r.document.rules[2]!.conditions.map((c) => [c.field, c.operator, c.value]), [

@@ -48,7 +48,6 @@ import { POLICY_NETWORKS, POLICY_SCHEMA_ID, parsePolicyFile } from "../spec/inde
 import type { OdaChain, PolicyNetwork, SatoPolicy } from "../spec/index.js";
 import type { AnyAction, Clock, FixtureSource, Kit, KitFetch, RpcProvider, Signer } from "../types.js";
 import { loadModuleActions, loadResearchModeActions } from "../actions/modules/load.js";
-import { clean } from "../hub/bounded.js";
 import { hasGrant, moduleGate, parseKitModules } from "../modules.js";
 import type { KitModule } from "../modules.js";
 import { createReadOnlyKit } from "../read-only-kit.js";
@@ -140,6 +139,9 @@ export function chosenModules(option: string | readonly KitModule[] | undefined,
   return asked;
 }
 
+/** A name an error may repeat, the rule src/spec/policy.ts has for the same reason: a longer or stranger one can be a URL with a secret in it. */
+const PLAIN_RE = /^[\w.:-]{1,24}$/;
+
 async function readPolicy(path: string, explicit: boolean): Promise<{ policy: SatoPolicy; path: string | null }> {
   let text: string;
   try {
@@ -159,7 +161,7 @@ async function readPolicy(path: string, explicit: boolean): Promise<{ policy: Sa
     throw withReadable(new KitConfigError(`${path} is not valid JSON: ${(e as Error).message}`), path);
   }
   const twice = repeatedKey(text);
-  if (twice !== null) throw withReadable(new KitConfigError(`${path}: ${JSON.stringify(clean(twice, 80))} is written twice in the same object, and only the last one would count. Keep one.`), path);
+  if (twice !== null) throw withReadable(new KitConfigError(`${path}: ${PLAIN_RE.test(twice) ? JSON.stringify(twice) : "a key (its name is long or has other characters, so it is not repeated)"} is written twice in the same object, and only the last one would count. Keep one.`), path);
   const parsed = parsePolicyFile(json);
   if (!parsed.ok) throw withReadable(new KitConfigError(`${path}: ${parsed.error}`), path);
   return { policy: parsed.policy, path };

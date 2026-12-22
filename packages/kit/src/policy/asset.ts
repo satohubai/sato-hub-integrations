@@ -1,7 +1,8 @@
 /**
  * Which asset a "<chain>:<token>" names. The one place that decides it for
  * max_per_trade: the pre-flight and the signer-policy compilers all ask here, so
- * a cap holds however the policy, the caller or an action spells the asset.
+ * a cap holds however the policy, the caller or an action spells the asset and
+ * its chain.
  *
  * It knows the chains' own coins and the tokens in actions/_stablecoins.ts. Any
  * other symbol is only ever itself: nothing here guesses which contract it means.
@@ -15,6 +16,7 @@
  */
 import { BASE_WETH, SOLANA_STABLECOINS, STABLECOINS } from "../actions/_stablecoins.js";
 import { WSOL_MINT } from "../solana/wsol.js";
+import { knownChain } from "./known-chain.js";
 
 /** The symbols of each EVM chain's own coin. A chain missing here has none the kit knows, so a new chain must be added. */
 const NATIVE_SYMBOLS: Record<string, readonly string[]> = {
@@ -65,13 +67,25 @@ const SAME: ReadonlyMap<string, string> = new Map([
   [`polygon:${POLYGON_NATIVE_CONTRACT}`, `polygon:${NATIVE_ID}`],
 ].map(([a, b]) => [fold(a!), fold(b!)] as const));
 
-/** The asset a "<chain>:<token>" names, as one text: equal for two entries exactly when they name one asset. */
+/**
+ * The asset a chain and a token name, as one text: equal for two pairs exactly
+ * when they name one asset. The chain can be written in any way that
+ * known-chain.ts reads (base, eip155:8453, 8453); any other stays as it is
+ * written. It is asked before it is folded, because Solana's network ids have
+ * capitals, and once more after.
+ */
+export function assetOn(chain: unknown, token: unknown): string {
+  const folded = fold(String(chain));
+  const c = knownChain(chain) ?? knownChain(folded) ?? folded;
+  const t = fold(String(token));
+  const s = `${c}:${t}`;
+  return isNativeSpelling(c, t) ? `${c}:${NATIVE_ID}` : SAME.get(s) ?? s;
+}
+
+/** The asset a policy key "<chain>:<token>" names. */
 export function assetOf(entry: string): string {
-  const s = fold(entry);
-  const i = s.indexOf(":");
-  if (i < 0) return s;
-  const chain = s.slice(0, i);
-  return isNativeSpelling(chain, s.slice(i + 1)) ? `${chain}:${NATIVE_ID}` : SAME.get(s) ?? s;
+  const i = entry.indexOf(":");
+  return i < 0 ? fold(entry) : assetOn(entry.slice(0, i), entry.slice(i + 1));
 }
 
 /** Whether an asset from assetOf is an EVM chain's own coin. */

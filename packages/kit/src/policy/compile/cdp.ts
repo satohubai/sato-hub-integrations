@@ -24,7 +24,7 @@
  * rejected. Pure: no clock, no I/O.
  */
 import type { OdaChain, SatoPolicy } from "../../spec/index.js";
-import { isNativeSpelling } from "../asset.js";
+import { assetOf, isNativeAsset } from "../asset.js";
 import { chainLabel } from "../chain-network.js";
 import { checkedPolicy, commonNotCompiled, EVM_CHAIN_IDS, plan, sortNot } from "./shared.js";
 
@@ -73,8 +73,8 @@ export function compileCdpPolicy(
   const pl = plan(policy, "CDP", opts.network);
   // plan's ERC-20 cap wording describes Privy/Turnkey; CDP compiles no token caps.
   const not: NotCompiled[] = pl.not.filter((x) => !(x.field === "max_per_trade" && x.reason.startsWith("ERC-20 caps")));
-  // A placeholder address for the chain's own coin is no token, and ethValue does cap that coin.
-  const tokenCaps = pl.tokenCaps.filter((t) => !isNativeSpelling(t.chain, t.token));
+  // An address that stands for the chain's own coin is not left out: ethValue caps that coin.
+  const tokenCaps = pl.tokenCaps.filter((t) => !isNativeAsset(assetOf(`${t.chain}:${t.token}`)));
   if (tokenCaps.length) {
     not.push({ field: "max_per_trade", reason: `ethValue caps native value only; token caps not compiled: ${tokenCaps.map((t) => `${t.chain}:${t.token}`).join(", ")}.` });
   }

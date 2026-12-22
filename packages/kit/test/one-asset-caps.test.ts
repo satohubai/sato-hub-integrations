@@ -2,12 +2,15 @@
 // caller, or by the action that reports it. Offline, no key.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import fc from "fast-check";
 import { encodeFunctionData, erc20Abi } from "viem";
 import { SOLANA_STABLECOINS, STABLECOINS } from "../src/actions/_stablecoins.js";
 import { EVM_CHAIN_IDS, NATIVE_SYMBOL } from "../src/actions/_util.js";
 import type { EvmChain } from "../src/actions/_util.js";
-import { assetOf, isNativeAsset, isNativeSpelling, nativeSymbols } from "../src/policy/asset.js";
+import { assetOf, assetOn, isNativeAsset, isNativeSpelling, nativeSymbols } from "../src/policy/asset.js";
+import { knownChain } from "../src/policy/known-chain.js";
+import { createKit } from "../src/kit.js";
 import { buildBridgePrepare, buildSwapPrepare, buildX402Prepare } from "../src/actions/index.js";
 import { buildSolanaSwapPrepare, buildSolanaTransfer } from "../src/actions/solana.js";
 import { factsFromTx } from "../src/adapters/_consume.js";
@@ -15,8 +18,11 @@ import { compileCdpPolicy, compilePrivyPolicy, compileTurnkeyPolicy, evaluatePre
 import { buildSafePropose } from "../src/safe/actions.js";
 import { ODA_CHAINS, POLICY_DEFAULTS, parsePolicyFile } from "../src/spec/index.js";
 import type { SatoPolicy, UnsignedEvmTx } from "../src/spec/index.js";
-import type { PreflightFacts, PrepareBuild } from "../src/types.js";
+import type { PreflightFacts, PrepareAction, PrepareBuild } from "../src/types.js";
 import { ctxWith, fakeClient, fakeFetch, fixture } from "./fixtures/actions-harness.js";
+import { SECRET, T0, descriptor, okSim, rpc } from "./kit-fixtures.js";
+import { evmTx } from "./signer-conformance.js";
+import { stubSigner } from "./spend-fixtures.js";
 
 const ZERO = "0x0000000000000000000000000000000000000000";
 const EEEE = "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE";
@@ -101,6 +107,103 @@ test("cap: tokens that are not one asset stay apart, and no symbol is guessed", 
   // One chain's cap is never another's, and a made-up name still binds the same made-up name.
   assert.deepEqual(capped({ "base:ETH": "5" }, "ethereum", "ETH", "6"), []);
   assert.deepEqual(capped({ "base:MadeUp": "5" }, "base", "madeup", "6"), ["max_per_trade 5 6"]);
+});
+
+/** Every way to write a chain that the kit takes for that chain in a payload. */
+const CHAIN_SPELLINGS: Array<[chain: string, spellings: unknown[]]> = [
+  ...Object.entries(EVM_CHAIN_IDS).map(([c, id]): [string, unknown[]] =>
+    [c, [c, c.toUpperCase(), `eip155:${id}`, `EIP155:${id}`, String(id), id, `0x${id.toString(16)}`, ` ${id} `, ...(c === "bnb" ? ["bsc", "BSC"] : [])]]),
+  ["solana", ["solana", "SOLANA", "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"]],
+  ["solana-devnet", ["solana-devnet", "Solana-Devnet", "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"]],
+];
+
+test("cap: it holds however the action spells the chain", () => {
+  assert.deepEqual(CHAIN_SPELLINGS.map(([c]) => c).sort(), [...ODA_CHAINS].sort(), "every chain is here");
+  for (const [chain, spellings] of CHAIN_SPELLINGS) {
+    const coin = chain.startsWith("solana") ? "SOL" : nativeSymbols(chain)[0]!;
+    for (const reported of spellings) {
+      assert.equal(knownChain(reported), chain, String(reported));
+      // An empty allow_chains, so that only the cap (and BNB Chain, which it does not include) can refuse.
+      const over = (max_per_trade: Record<string, unknown>, token: string, amount: string) =>
+        evaluatePreflight({ ...policy(max_per_trade), allow_chains: [] }, facts(reported as string, token, amount)).refusals.filter((r) => r.rule !== "chain_allowlist").map((r) => `${r.rule} ${r.limit} ${r.observed}`);
+      const refused = (token: string, amount: string) => over({ [`${chain}:${coin}`]: "5", [`${chain}:MADEUP`]: "7" }, token, amount);
+      assert.deepEqual(refused(coin, "6"), ["max_per_trade 5 6"], `${chain} as ${reported}`);
+      assert.deepEqual(refused(coin, "5"), [], `${chain} as ${reported}`);
+      assert.deepEqual(refused("madeup", "8"), ["max_per_trade 7 8"], `${chain} as ${reported}`);
+      // Another chain's cap is still not this one's.
+      const elsewhere = chain === "base" ? "optimism" : "base";
+      assert.deepEqual(over({ [`${elsewhere}:${coin}`]: "5" }, coin, "6"), []);
+    }
+  }
+  // A chain nobody knows stays as it is written.
+  for (const chain of ["gnosis", "eip155:100", "100", "solana:unknown"]) assert.equal(assetOn(chain, "ETH"), `${chain}:eth`);
+  assert.deepEqual(capped({ "gnosis:XDAI": "5" }, "Gnosis", "xdai", "6").filter((r) => r.startsWith("max_per_trade")), ["max_per_trade 5 6"]);
+});
+
+test("cap: a key in code that names BNB Chain as bsc counts, and one with a chain id refuses the trade", () => {
+  for (const [key, token] of [["bsc:BNB", "BNB"], ["BSC:BNB", ZERO], [`bsc:${OTHER}`, OTHER]] as const) assert.deepEqual(capped({ [key]: "5" }, "bnb", token, "6"), ["max_per_trade 5 6"], key);
+  for (const key of ["eip155:8453:ETH", "8453:ETH", "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp:SOL"]) {
+    for (const chain of ["base", "eip155:8453"]) assert.ok(capped({ [key]: "5" }, chain, "ETH", "1").some((r) => r.startsWith("unknown_verdict max_per_trade must be")), key);
+    for (const compile of [privy, turnkey, cdp]) assert.throws(() => compile(policy({ [key]: "5" })), /max_per_trade is an object with a key in another form/, key);
+  }
+  // The compilers: not left out without a word.
+  for (const allow_chains of [["bnb"], ["bnb", "base"]]) {
+    const p = { ...policy({ "bsc:BNB": "7", [`bsc:${OTHER}`]: "9" }), allow_chains } as SatoPolicy;
+    const allow = privy(p).document.rules.filter((r) => r.action === "ALLOW" && r.conditions.some((c) => c.field === "chain_id" && c.value === "56"));
+    assert.ok(allow.length > 0 && allow.every((r) => r.conditions.some((c) => c.field === "value" && c.value === "7")));
+    assert.equal(privy(p).document.rules.filter((r) => r.action === "DENY").length, 2);
+    assert.ok(turnkey(p).document.policies.some((r) => /chain_id == 56 .*value <= 7$/.test(r.condition)));
+  }
+  assert.match(why(privy({ ...policy({ "bsc:BNB": "7" }), allow_chains: [] } as SatoPolicy), "allow_chains"), /entries for it are not compiled: bsc:BNB\./);
+});
+
+test("an empty allow_chains does not include BNB Chain, however the action spells it", () => {
+  for (const chain of ["bnb", "BNB", "bsc", "eip155:56", "56", "0x38"]) {
+    const r = evaluatePreflight({ ...policy({}), allow_chains: [] }, facts(chain, "BNB", "1")).refusals;
+    assert.deepEqual(r.map((x) => [x.rule, x.limit, x.observed]), [["chain_allowlist", "any except bnb", chain]], chain);
+    assert.match(r[0]!.message, /list "bnb" in allow_chains/);
+  }
+  // A list that is not empty compares as before.
+  for (const chain of ["bsc", "eip155:56"]) assert.deepEqual(evaluatePreflight({ ...policy({}), allow_chains: ["bnb"] }, facts(chain, "BNB", "1")).refusals.map((r) => r.rule), ["chain_allowlist"]);
+});
+
+test("cap: through a kit, an action that reports Base as eip155:8453 is refused over the cap", async () => {
+  const sent: string[] = [];
+  for (const chain of ["eip155:8453", "8453", "BASE", "base"]) {
+    const act: PrepareAction<object> = {
+      descriptor: descriptor("test.own", ["sign", "broadcast"]),
+      async build() {
+        return {
+          params: {}, unsigned: evmTx(null, { chain: "base", chain_id: 8453, value: "1000000000000000000" }), summary: "Own", fee_disclosure: null,
+          facts: { action: "test.own", chain: chain as never, network: "mainnet", token: "ETH", token_amount_base_units: "1000000000000000000", usd_value: null, usd_spent_today: 0 },
+        };
+      },
+    };
+    const kit = createKit({
+      policy: { ...policy({ "base:ETH": "1" }), allow_chains: [] }, rpc, secret: SECRET, clock: () => T0, signer: stubSigner(sent), actions: [act], simulate: async () => okSim,
+    });
+    const p = await kit.prepare("test.own", {});
+    assert.deepEqual([p.policy.ok, p.policy.refusals.map((r) => [r.rule, r.limit, r.observed])], [false, [["max_per_trade", "1", "1000000000000000000"]]], chain);
+    await assert.rejects(kit.execute({ intent_id: p.intent_id }));
+  }
+  assert.deepEqual(sent, []);
+});
+
+test("the policy check loads no action: of src/actions only the token tables, and no import runs in a circle", () => {
+  const root = new URL("../src/", import.meta.url);
+  const done = new Set<string>();
+  const visit = (url: URL, path: string[]): void => {
+    assert.ok(!path.includes(url.href), `a circle: ${[...path, url.href].map((f) => f.slice(root.href.length)).join(" > ")}`);
+    if (done.has(url.href)) return;
+    for (const [, from] of readFileSync(url, "utf8").matchAll(/^(?:import|export) (?:[^;]*? from )?"([^"]+)";/gm)) {
+      if (from!.startsWith(".")) visit(new URL(from!, url), [...path, url.href]);
+    }
+    done.add(url.href);
+  };
+  visit(new URL("policy/preflight.js", root), []);
+  const names = [...done].map((f) => f.slice(root.href.length));
+  assert.ok(names.includes("policy/known-chain.js"), names.join());
+  assert.deepEqual(names.filter((f) => f.startsWith("actions/")), ["actions/_stablecoins.js"]);
 });
 
 test("cap: allow_tokens still reads the spelling as it is written", () => {
@@ -235,7 +338,7 @@ test("assetOf: every EVM chain's own coin is known, and one symbol names one tok
 test("assetOf: two entries that the checks took for one before are still one", () => {
   // The pre-flight lower-cased both, the compilers upper-cased the native symbols.
   const chars = [..."basepolygonETHMATICeth0x:Kkſıİß"];
-  const text = fc.oneof(fc.constantFrom("base:ETH", "polygon:MATIC", `base:${USDC_BASE}`, "solana:SOL", `solana:${WSOL}`), fc.array(fc.constantFrom(...chars), { maxLength: 12 }).map((a) => a.join("")));
+  const text = fc.oneof(fc.constantFrom("base:ETH", "polygon:MATIC", "bsc:BNB", "arbitrum:ETH", `base:${USDC_BASE}`, "solana:SOL", `solana:${WSOL}`), fc.array(fc.constantFrom(...chars), { maxLength: 12 }).map((a) => a.join("")));
   fc.assert(fc.property(text, fc.func(fc.nat(2)), (s, how) => {
     const other = [...s].map((c, i) => [c, c.toLowerCase(), c.toUpperCase()][how(i)]).join("");
     if (other.toLowerCase() === s.toLowerCase()) assert.equal(assetOf(other), assetOf(s));
@@ -267,7 +370,7 @@ test("compilers: every spelling of a chain's own coin compiles as the native cap
         assert.match(turnkey(p).document.policies.find((r) => r.effect === "EFFECT_ALLOW")!.condition, /eth\.tx\.value <= 7$/, at);
         assert.ok(turnkey(p).document.policies[0]!.condition.includes(`chain_id == ${id}`));
         if (chain !== "bnb") assert.deepEqual(cdp(p).document.rules.flatMap((r) => r.criteria.filter((c) => c.type === "ethValue")), [{ type: "ethValue", ethValue: "7", operator: "<=" }], at);
-        assert.doesNotMatch(why(cdp(p)), /0x(0{40}|e{40})/i, "a native cap is not reported as left out");
+        assert.doesNotMatch(why(cdp(p)), /not compiled/, `${at}: a native cap is not reported as left out`);
       }
     }
   }
@@ -277,11 +380,31 @@ test("compilers: a symbol the kit holds an address for compiles as that token's 
   const p = file({ allow_chains: ["base", "bnb"], max_per_trade: { "base:USDC": "9", "base:MADEUP": "1", "bnb:USDT": "1" } });
   assert.deepEqual(privy(p).document.rules.filter((r) => r.action === "DENY").map((r) => r.conditions.map((c) => c.value)), Array(2).fill(["8453", USDC_BASE.toLowerCase(), "0x9"]));
   assert.equal(turnkey(p).document.policies.filter((r) => r.effect === "EFFECT_DENY").length, 1);
-  for (const r of [privy(p), turnkey(p), cdp(p)]) assert.match(why(r), /not compiled: base:MADEUP, bnb:USDT\./);
+  for (const r of [privy(p), turnkey(p), cdp(p)]) {
+    assert.match(why(r), /not compiled: base:MADEUP, bnb:USDT\./);
+    assert.doesNotMatch(why(r), /needs the token's 0x address/, "an address does not help with Coinbase");
+  }
   assert.match(why(cdp(p)), new RegExp(`token caps not compiled: base:${USDC_BASE.toLowerCase()}\\.`));
   // The symbol and the address in one file: one rule, the smaller cap.
   const both = file({ allow_chains: ["base"], max_per_trade: { "base:USDC": "9", [`base:${USDC_BASE}`]: "8" } });
   assert.deepEqual(privy(both).document.rules.filter((r) => r.action === "DENY").map((r) => r.conditions.at(-1)!.value), ["0x8", "0x8"]);
+});
+
+test("privy: every rule name has at most 50 characters, no two are the same, and a second compile gives the same names", () => {
+  const tokens = [USDC_BASE, OTHER, ...Array.from({ length: 12 }, (_, i) => `0x55555555${String(i).padStart(32, "0")}`)]; // 13 start alike
+  const chains = Object.keys(EVM_CHAIN_IDS);
+  for (const scope of [...chains.map((c) => [c]), chains, []]) {
+    const p = file({
+      allow_chains: scope, allow_contracts: (scope.length ? scope : chains).map((c) => `${c}:${OTHER}`),
+      max_per_trade: Object.fromEntries((scope.length ? scope : chains).flatMap((c) => tokens.map((t) => [`${c}:${t}`, "5"]))),
+    });
+    const names = privy(p).document.rules.map((r) => r.name);
+    const caps = privy(p).document.rules.filter((r) => r.action === "DENY");
+    assert.equal(caps.length, (scope.length || chains.length - 1) * tokens.length * 2, "a rule for every token and method");
+    for (const n of names) assert.ok(n.length >= 1 && n.length <= 50, `${n}: ${n.length}`);
+    assert.equal(new Set(names).size, names.length, names.join());
+    assert.deepEqual(privy(p).document.rules.map((r) => r.name), names);
+  }
 });
 
 test("privy: no note says its address comparison is case-sensitive, because for EVM addresses it is not", () => {

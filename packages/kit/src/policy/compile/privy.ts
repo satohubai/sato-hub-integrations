@@ -6,12 +6,18 @@
  * Sources (read when this file was written):
  *   https://docs.privy.io/controls/policies/overview
  *   https://docs.privy.io/controls/policies/example-policies/ethereum
+ *   https://docs.privy.io/api-reference/policies/rules/create
  *
  * The signer enforces this document; the kit's pre-flight only explains.
  * Privy semantics this compiler relies on: a request no rule resolves is
- * DENIED, and a matching DENY rule wins over any ALLOW rule. Addresses are
- * written lowercase here, and Privy compares ethereum_transaction.to without
- * case (its docs, read 2026-12-22: exact text is for non-EVM values).
+ * DENIED, and a matching DENY rule wins over any ALLOW rule.
+ *
+ * Addresses are written lowercase here. For the case of ethereum_transaction.to
+ * this relies on https://docs.privy.io/llms-full.txt, "Condition sets
+ * evaluation" (read 2026-12-22): "For these, a checksummed and a lowercase
+ * address are interchangeable", where "these" names ethereum_transaction.to. The
+ * policies overview says of all operators that string comparisons are
+ * case-sensitive. Not tried against Privy itself.
  *
  * What maps (chain_type "ethereum", methods eth_signTransaction + eth_sendTransaction):
  *   - allow_chains              -> one ALLOW rule per chain, ethereum_transaction.chain_id "eq"
@@ -86,10 +92,16 @@ export function compilePrivyPolicy(
   });
   if (tooMany) not.push({ field: "allow_contracts", reason: `Privy "in" takes at most ${PRIVY_IN_MAX} values; a chain whose address list is longer got no ALLOW rule.` });
 
+  // Privy takes 1 to 50 characters in a rule name. The longest here has 46, which leaves room for the count of tokens that start alike.
+  const alike = new Map<string, number>();
   for (const cap of p.tokenCaps) {
+    const start = `${cap.chain_id}-${cap.token.slice(2, 10)}`;
+    const nth = (alike.get(start) ?? 0) + 1;
+    alike.set(start, nth);
+    const tag = nth === 1 ? start : `${start}-${nth}`;
     for (const m of METHODS) {
       rules.push({
-        name: `sato-cap-${cap.chain}-${cap.token.slice(0, 10)}-${m}`,
+        name: `sato-cap-${tag}-${m}`,
         method: m,
         conditions: [
           { field_source: "ethereum_transaction", field: "chain_id", operator: "eq", value: String(cap.chain_id) },

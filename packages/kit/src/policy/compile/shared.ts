@@ -82,8 +82,11 @@ export function plan(policy: CheckedPolicy, signer: string, network?: string): P
   const inScope = (c: string) => (chains.length === 0 ? !OPT_IN_CHAINS.has(c) : chains.includes(c));
   if (chains.length === 0) {
     // An entry in another field does not name the chain in allow_chains, so it admits nothing.
-    const entries = [...policy.allow_contracts, ...policy.allow_recipients, ...Object.keys(policy.max_per_trade).sort()].filter((e) => OPT_IN_CHAINS.has(split(e)[0]));
-    if (entries.length) not.push({ field: "allow_chains", reason: `allow_chains is empty, which does not include ${[...new Set(entries.map((e) => chainLabel(split(e)[0])))].join(", ")}; entries for it are not compiled: ${entries.join(", ")}.` });
+    const entries = [
+      ...[...policy.allow_contracts, ...policy.allow_recipients].map((e) => [split(e)[0], e] as const),
+      ...Object.keys(policy.max_per_trade).sort().map((k) => [split(assetOf(k))[0], k] as const),
+    ].filter(([c]) => OPT_IN_CHAINS.has(c));
+    if (entries.length) not.push({ field: "allow_chains", reason: `allow_chains is empty, which does not include ${[...new Set(entries.map(([c]) => chainLabel(c)))].join(", ")}; entries for it are not compiled: ${entries.map(([, e]) => e).join(", ")}.` });
   }
   const scopeIds = [...new Set(chains.map((c) => EVM_CHAIN_IDS[c]).filter((x): x is number => x !== undefined))].sort((a, b) => a - b);
 
@@ -115,11 +118,12 @@ export function plan(policy: CheckedPolicy, signer: string, network?: string): P
   const symbolCaps: string[] = [];
   const unscopedCaps: string[] = [];
   for (const k of Object.keys(policy.max_per_trade).sort()) {
-    const [c, t] = split(k);
+    const t = split(k)[1];
+    const asset = assetOf(k);
+    const c = split(asset)[0]; // the kit's name for the chain, also when the key says bsc
     if (!inScope(c)) continue;
     const v = BigInt(policy.max_per_trade[k]!);
     const id = EVM_CHAIN_IDS[c];
-    const asset = assetOf(k);
     const native = id !== undefined && isNativeAsset(asset);
     if (native) {
       const prev = nativeCaps.get(id);
@@ -136,7 +140,7 @@ export function plan(policy: CheckedPolicy, signer: string, network?: string): P
       else if (v < prev.max) prev.max = v;
     } else if (!native) symbolCaps.push(k);
   }
-  if (symbolCaps.length) not.push({ field: "max_per_trade", reason: `A cap needs the token's 0x address on an EVM chain, or a symbol this kit knows there; not compiled: ${symbolCaps.join(", ")}.` });
+  if (symbolCaps.length) not.push({ field: "max_per_trade", reason: `The chain is not an EVM chain this kit knows, or the token is neither a 0x address nor a symbol this kit knows there; not compiled: ${symbolCaps.join(", ")}.` });
   if (tokenCaps.length) not.push({ field: "max_per_trade", reason: "ERC-20 caps cover transfer(recipient, amount) only; transferFrom, approve and swaps through a router are not capped by this document." });
   const minCap = nativeCaps.size ? [...nativeCaps.values()].reduce((m, v) => (v < m ? v : m)) : null;
 

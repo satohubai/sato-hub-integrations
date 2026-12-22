@@ -66,6 +66,7 @@ import type {
 import { sendSignedSolanaTx, simulateSolanaTx } from "./solana/index.js";
 import { proposeToSafeTxService } from "./safe/index.js";
 import { resolveSafeTxService, safeApiKeyFor } from "./safe/service.js";
+import { OPT_IN_LIMIT } from "./policy/chain-network.js";
 import { knownNetwork, networkName } from "./policy/fields.js";
 import { evaluatePreflight } from "./policy/preflight.js";
 import { bnbPayloadRefusal, chainMismatchRefusal, payloadNetwork, unknownKindReason } from "./policy/payload-network.js";
@@ -469,9 +470,9 @@ export function createKit(opts: KitOptions): Kit {
       }
     }
     // BNB Chain is constant too, and read from the payload: the evaluator only sees the chain the action
-    // reports. Not listed twice when the evaluator refused bnb itself.
+    // reports. Not listed twice when the evaluator refused bnb itself, however the action spelled it.
     const bnb = bnbPayloadRefusal(policy, facts.chain, unsigned);
-    if (bnb && !refusals.some((r) => r.rule === "chain_allowlist" && r.observed.toLowerCase() === "bnb")) refusals.push(readRefusal(bnb));
+    if (bnb && !refusals.some((r) => r.rule === "chain_allowlist" && (r.observed.toLowerCase() === "bnb" || r.limit === OPT_IN_LIMIT))) refusals.push(readRefusal(bnb));
     // Constant for every other chain as well: the limits above were read under the chain the action reports.
     const mismatch = bnb ? null : chainMismatchRefusal(facts.chain, unsigned);
     if (mismatch) refusals.push(readRefusal(mismatch));

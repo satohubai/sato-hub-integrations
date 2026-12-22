@@ -22,6 +22,7 @@ import type { ActionDescriptor, OdaChain, Refusal, SatoPolicy, UnsignedX402Payme
 import type { ActionContext, PrepareAction, PrepareBuild } from "../types.js";
 import { chainLabel, chainNetwork } from "../policy/chain-network.js";
 import { malformed, readList } from "../policy/fields.js";
+import { BNB_NETWORKS, X402_CHAINS, x402Chain } from "../policy/known-chain.js";
 import { withReadable } from "../send-errors.js";
 import { clean } from "../hub/bounded.js";
 import { STABLECOINS } from "./_stablecoins.js";
@@ -29,38 +30,7 @@ import { ActionInputError, ActionRefusedError, baseUnits, http, obj } from "./_u
 
 const ID = "x402.prepare";
 
-/** x402 network ids → ODA chains. v1 used names; v2 uses CAIP-2. */
-const NETWORKS: Record<string, OdaChain> = {
-  base: "base",
-  "base-sepolia": "base-sepolia",
-  "eip155:8453": "base",
-  "eip155:84532": "base-sepolia",
-  ethereum: "ethereum",
-  "eip155:1": "ethereum",
-  "eip155:11155111": "sepolia",
-  sepolia: "sepolia",
-  polygon: "polygon",
-  "eip155:137": "polygon",
-  arbitrum: "arbitrum",
-  "eip155:42161": "arbitrum",
-  optimism: "optimism",
-  "eip155:10": "optimism",
-  solana: "solana",
-  "solana-devnet": "solana-devnet",
-  "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp": "solana",
-  "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1": "solana-devnet",
-};
-
-/** The ODA chain an x402 network id names, or null when the kit does not know the id. */
-export function x402Chain(network: string): OdaChain | null {
-  return Object.hasOwn(NETWORKS, network) ? NETWORKS[network]! : null;
-}
-
-/** The chains the kit prepares an x402 payment on. */
-const WORKS_ON = [...new Set(Object.values(NETWORKS))].join(", ");
-
-/** Network ids a seller may use for BNB Chain. The kit prepares no x402 payment there: the installed x402 packages list no asset for it. */
-export const BNB_NETWORKS:ReadonlySet<string> = new Set(["eip155:56", "bsc", "bnb"]);
+const WORKS_ON = X402_CHAINS.join(", ");
 
 /** Why an x402 network id is not usable, or null when the kit knows it. */
 function notUsable(network: string): string | null {

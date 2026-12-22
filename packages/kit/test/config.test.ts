@@ -55,7 +55,6 @@ test("a key written twice in policy.json is refused at any level, and the error 
     [`{"schema":"sato.policy/v1","schema":"sato.policy/v1"}`, "schema"],
     // Brackets, commas, colons and quotes inside a text are not structure.
     [file(`"allow_venues":["}","]","{\\"a\\":1,","\\\\"],"max_per_trade":{"base:USDC":"5","base:USDC":"500"}`), "base:USDC"],
-    [file(`"max_per_trade":{"base:}":"5","base:}":"500"}`), "base:}"],
     // Under a property the policy does not have, and inside an array.
     [file(`"allow_venues":[{"a":[{"b":1,"b":2}]}]`), "b"],
     [file(`"__proto__":1,"__proto__":2`), "__proto__"],
@@ -69,9 +68,17 @@ test("a key written twice in policy.json is refused at any level, and the error 
   }
 });
 
-test("a very long key written twice is cut in the error", async () => {
-  const key = "k".repeat(5_000);
-  await assert.rejects(loadText(`{"${key}":1,"${key}":2}`), (e: Error) => e instanceof KitConfigError && /written twice/.test(e.message) && !e.message.includes("k".repeat(200)));
+test("a key written twice that is long or not plain is refused without being repeated", async () => {
+  // As in src/spec/policy.ts: up to 24 letters, digits, "_", ".", ":" and "-" are shown.
+  const token = "base:0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
+  for (const key of ["https://rpc.example/v2/madeUpKey", "rpc.example/madeUpKey", "k".repeat(5_000), "k".repeat(25), "base:}", "a b", "", token]) {
+    await assert.rejects(loadText(`{"${key}":1,"${key}":2}`), (e: Error) => {
+      assert.ok(e instanceof KitConfigError, key);
+      assert.ok(e.message.endsWith("policy.json: a key (its name is long or has other characters, so it is not repeated) is written twice in the same object, and only the last one would count. Keep one."), e.message);
+      return true;
+    }, key);
+  }
+  await assert.rejects(loadText(`{"${"k".repeat(24)}":1,"${"k".repeat(24)}":2}`), /policy\.json: "k{24}" is written twice/);
 });
 
 test("a key that comes up in two different objects, or only as a value, is not written twice", async () => {

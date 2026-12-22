@@ -4,10 +4,9 @@
  */
 import { allowlistPermits } from "../spec/index.js";
 import type { Refusal, SatoPolicy, UnsignedPayload } from "../spec/index.js";
-import { BNB_NETWORKS, x402Chain } from "../actions/x402_prepare.js";
 import { TEST_CHAIN_IDS, boundTypedDataChainId } from "../signers/shared.js";
-import { EVM_CHAIN_IDS } from "../actions/_util.js";
-import { OPT_IN_LIMIT, chainLabel, chainNetwork, isChainName, optInMessage } from "./chain-network.js";
+import { OPT_IN_LIMIT, chainLabel, chainNetwork, optInMessage } from "./chain-network.js";
+import { BNB, BNB_ID, chainId, isBnbName, knownChain, writtenId, x402Chain } from "./known-chain.js";
 
 /**
  * The network a payload is for. execute asks this just before it hands a
@@ -36,20 +35,7 @@ export function payloadNetwork(u: UnsignedPayload): "mainnet" | "testnet" {
   }
 }
 
-const BNB = "bnb";
-const BNB_ID = 56n;
 const FORK_ID = 31337n;
-
-/** A chain id written as a number, a bigint, or a decimal or hex string; null when it is none of these. */
-function chainId(v: unknown): bigint | null {
-  try {
-    return BigInt(v as string);
-  } catch {
-    return null;
-  }
-}
-
-const isBnbName = (v: unknown): boolean => BNB_NETWORKS.has(String(v).toLowerCase()) || chainId(v) === BNB_ID;
 
 /** Every chain name and chain id a payload carries, each as it is written there. */
 function chainsNamed(u: UnsignedPayload): { names: unknown[]; ids: unknown[] } {
@@ -96,21 +82,6 @@ export function bnbPayloadRefusal(policy: Pick<SatoPolicy, "allow_chains">, repo
   }
   return null;
 }
-
-const CHAIN_BY_ID: ReadonlyMap<bigint, string> = new Map(Object.entries(EVM_CHAIN_IDS).map(([chain, id]) => [BigInt(id), chain]));
-
-/** The kit's own name for a chain written as a name, an x402 network id or a chain id; null when the kit does not know it. */
-function knownChain(v: unknown): string | null {
-  const written = String(v);
-  const name = written.toLowerCase();
-  if (isChainName(name)) return name;
-  if (isBnbName(v)) return BNB;
-  const id = writtenId(v);
-  return (id === null ? undefined : CHAIN_BY_ID.get(id)) ?? x402Chain(written) ?? x402Chain(name);
-}
-
-/** The chain id a value is, also when it is written as an x402 network id (eip155:8453). */
-const writtenId = (v: unknown): bigint | null => chainId(/^eip155:(\d+)$/.exec(String(v).toLowerCase())?.[1] ?? v);
 
 /**
  * The refusal for a payload that names a chain other than the one the action

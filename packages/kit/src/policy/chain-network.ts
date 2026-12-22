@@ -24,6 +24,20 @@ const CHAIN_NETWORKS = {
   bnb: "mainnet",
 } as const satisfies Record<OdaChain, "mainnet" | "testnet">;
 
+/** The EVM chains the core actions touch, with their chain ids. */
+export const EVM_CHAIN_IDS = {
+  ethereum: 1,
+  sepolia: 11155111,
+  base: 8453,
+  "base-sepolia": 84532,
+  arbitrum: 42161,
+  "arbitrum-sepolia": 421614,
+  optimism: 10,
+  "optimism-sepolia": 11155420,
+  polygon: 137,
+  bnb: 56,
+} as const satisfies Partial<Record<OdaChain, number>>;
+
 /**
  * Chains added to the kit after a release in which an empty `allow_chains`
  * already meant any chain. Such a policy never named them, so an empty list

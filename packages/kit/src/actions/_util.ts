@@ -3,22 +3,10 @@
 // user-agent rides on every request, and tests replay through ctx.fetch).
 import type { OdaChain, Refusal } from "../spec/index.js";
 import type { ActionContext } from "../types.js";
-import { chainLabel } from "../policy/chain-network.js";
+import { EVM_CHAIN_IDS, chainLabel } from "../policy/chain-network.js";
 import { redactFrom } from "../send-errors.js";
 
-/** The EVM chains the core actions touch, with their chain ids. */
-export const EVM_CHAIN_IDS = {
-  ethereum: 1,
-  sepolia: 11155111,
-  base: 8453,
-  "base-sepolia": 84532,
-  arbitrum: 42161,
-  "arbitrum-sepolia": 421614,
-  optimism: 10,
-  "optimism-sepolia": 11155420,
-  polygon: 137,
-  bnb: 56,
-} as const satisfies Partial<Record<OdaChain, number>>;
+export { EVM_CHAIN_IDS };
 export type EvmChain = keyof typeof EVM_CHAIN_IDS;
 export const EVM_CHAINS = Object.keys(EVM_CHAIN_IDS) as EvmChain[];
 

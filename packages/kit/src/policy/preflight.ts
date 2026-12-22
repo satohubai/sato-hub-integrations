@@ -24,9 +24,10 @@
 import { allowlistPermits, BASE_UNITS_RE } from "../spec/index.js";
 import type { PolicyRuleId, Refusal } from "../spec/index.js";
 import type { EvaluatePreflight, PreflightFacts, PreflightResult } from "../types.js";
-import { assetOf } from "./asset.js";
+import { assetOf, assetOn } from "./asset.js";
 import { OPT_IN_CHAINS, OPT_IN_LIMIT, optInMessage } from "./chain-network.js";
 import { isUsd, malformed, NEEDS, networkName, readList, tokenCapKeys, whatIs } from "./fields.js";
+import { knownChain } from "./known-chain.js";
 
 const UNKNOWN = "unknown";
 
@@ -73,8 +74,8 @@ export const evaluatePreflight: EvaluatePreflight = (policy, facts: PreflightFac
       `The intent targets mainnet and the policy's network is ${named}.`));
   }
 
-  // allowlists
-  const chain = String(facts.chain).toLowerCase();
+  // allowlists. `chain` only decides whether an empty allow_chains includes it; a list is held to the text as reported.
+  const chain = knownChain(facts.chain) ?? String(facts.chain).toLowerCase();
   const chains = list("allow_chains", allow_chains);
   if (chains) {
     if (chains.length === 0 && OPT_IN_CHAINS.has(chain)) {
@@ -148,8 +149,9 @@ export const evaluatePreflight: EvaluatePreflight = (policy, facts: PreflightFac
     // A policy can cap one asset under more than one spelling (base:ETH and
     // base:0xeeee...). Every cap that names the asset holds, so the smallest
     // decides. Solana addresses are compared without case too: a cap can then
-    // bind a token it does not name, never miss the one it names.
-    const asset = assetOf(key);
+    // bind a token it does not name, never miss the one it names. The chain is
+    // read as the payload check reads it, so eip155:8453 meets a cap for base.
+    const asset = assetOn(facts.chain, facts.token);
     const same = "keys" in found ? found.keys.filter((k) => assetOf(k) === asset) : [];
     const caps = same.sort().map((k) => {
       const written: unknown = max_per_trade[k]; // once: it can be a getter
