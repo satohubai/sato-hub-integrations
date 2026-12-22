@@ -53,23 +53,23 @@ const safe = (chain: string, chain_id: number, domain: Record<string, unknown>):
  * An action whose facts carry `factNetwork`, whatever the payload is for. The
  * default (the policy's own network) is what the kit recorded before the fix.
  */
-function action(unsigned: UnsignedPayload, factNetwork: PolicyNetwork): PrepareAction<object> {
+function action(unsigned: UnsignedPayload, factNetwork: PolicyNetwork, chain: "base-sepolia" | "bnb" = "base-sepolia"): PrepareAction<object> {
   return {
     descriptor: descriptor("test.act", ["sign", "broadcast"], "Act"),
     async build() {
       return {
         params: {}, unsigned,
-        facts: { action: "test.act", chain: "base-sepolia", network: factNetwork, usd_value: 1, usd_spent_today: 0 },
+        facts: { action: "test.act", chain, network: factNetwork, usd_value: 1, usd_spent_today: 0 },
         summary: "Act once", fee_disclosure: null,
       };
     },
   };
 }
 
-function kitFor(dir: string, network: PolicyNetwork, unsigned: UnsignedPayload, signer: Signer, o: { factNetwork?: PolicyNetwork; fetch?: typeof fetch } = {}) {
+function kitFor(dir: string, network: PolicyNetwork, unsigned: UnsignedPayload, signer: Signer, o: { factNetwork?: PolicyNetwork; fetch?: typeof fetch; onBnb?: boolean } = {}) {
   return createKit({
-    policy: { ...policy, network }, rpc, secret: SECRET, clock: () => T0, signer,
-    actions: [action(unsigned, o.factNetwork ?? network)],
+    policy: { ...policy, network, ...(o.onBnb ? { allow_chains: ["bnb"] } : {}) }, rpc, secret: SECRET, clock: () => T0, signer,
+    actions: [action(unsigned, o.factNetwork ?? network, o.onBnb ? "bnb" : undefined)],
     intents: fileIntentStore(join(dir, "intents")), receipts: fileReceiptLog(join(dir, "receipts.jsonl")),
     simulate: async () => okSim, simulateSolana: async () => okSim,
     fetch: o.fetch ?? ((async () => { throw new Error("no network in tests"); }) as typeof fetch),
@@ -91,10 +91,10 @@ function assertNetworkRefusal(e: Error & { refusals?: Refusal[] }, network: Poli
   assert.equal(r.observed, "mainnet");
 }
 
+const BNB_LISTED = "EVM: bnb / 56, with bnb in allow_chains";
 const MAINNET: Record<string, UnsignedPayload> = {
   "EVM: base / 8453": evm("base", 8453),
-  "EVM: bnb / 56": evm("bnb", 56),
-  "EVM: testnet name, BNB Chain id": evm("base-sepolia", 56),
+  [BNB_LISTED]: evm("bnb", 56), // under a policy that lists bnb; without that it stops at prepare (bnb-chain.test.ts)
   "EVM: a chain id the kit does not know": evm("gnosis", 100),
   "EVM: testnet name, mainnet id": evm("base-sepolia", 8453),
   "EVM: mainnet name, testnet id": evm("base", 84532),
@@ -126,7 +126,8 @@ for (const network of ["fork", "testnet"] as const) {
     test(`${network} policy: ${name} is refused at execute, unsigned and unconsumed`, () => inTemp(async (dir) => {
       const log: string[] = [];
       // The bound fact says `fork`/`testnet`, as an intent prepared before the fix does.
-      const kit = kitFor(dir, network, unsigned, realSigner(log), { fetch: safeService });
+      const o = { fetch: safeService, onBnb: name === BNB_LISTED };
+      const kit = kitFor(dir, network, unsigned, realSigner(log), o);
       const p = await kit.prepare("test.act", {});
       assert.equal(p.policy.ok, true, "the hand-written fact must reach execute");
       assertNetworkRefusal(await thrown(kit.execute({ intent_id: p.intent_id })), network);
@@ -134,7 +135,7 @@ for (const network of ["fork", "testnet"] as const) {
       assert.deepEqual((await kit.receipts.read()).map((r) => r.status), ["prepared"]);
 
       // Still unconsumed: the same intent runs once the policy says mainnet.
-      const main = kitFor(dir, "mainnet", unsigned, realSigner(log), { fetch: safeService });
+      const main = kitFor(dir, "mainnet", unsigned, realSigner(log), o);
       const r = await main.execute({ intent_id: p.intent_id });
       assert.equal(r.status, "executed");
       assert.deepEqual(log, [unsigned.kind]);

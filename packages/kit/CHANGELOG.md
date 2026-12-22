@@ -247,6 +247,14 @@
   not include `bnb`, so no existing policy starts to allow it. `evaluatePreflight` and the policy
   compilers follow the same rule. A compiled document with no chain and no address condition still has
   no chain condition, as before; `not_compiled` now says that this covers chain id 56 too.
+  - `prepare` and `execute` read this from the payload: its chain name, its chain id, the chain id in a
+    typed-data domain, or the x402 network. The chain an action reports, and an `evaluate` of your own,
+    do not change it.
+  - With `bnb` listed, a BNB Chain payload is still refused when the action reports another chain or the
+    payload names a second one, because the other limits are looked up by the reported chain.
+- **`owsSigner` refuses a chain name and `chain_id` that disagree (stricter),** for the EVM chains the
+  kit knows, before it signs. It signed for the `chain_id`. A local fork (31337) may keep the name of the
+  chain it forks.
 - **Amounts need known decimals (stricter).** Converting base units to a dollar figure refuses a token
   whose decimals are missing or not a whole number. USDT and USDC have 18 decimals on BNB Chain, and
   no dollar rule in the kit is chosen by symbol.

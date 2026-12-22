@@ -93,7 +93,7 @@ test("cleaning that fails gives a fixed sentence, never an error with an address
 test("a key the server repeats decoded is taken out too, and malformed percent codes do not throw", () => {
   const says = (url: string, text: string) => withoutAddresses(text, [url]);
   assert.equal(says("https://rpc.example/v2/madeUp%2FKey%2B0123456789", "bad madeUp/Key+0123456789 and madeUp%2FKey%2B0123456789"), "bad [rpc address removed] and [rpc address removed]");
-  assert.equal(says("https://user:made%40Up%3APass@rpc.example/", "bad made@Up:Pass"), "bad [rpc address removed]");
+  assert.equal(says("https://user:made%40Up%3APass!@rpc.example/", "bad made@Up:Pass!"),"bad [rpc address removed]");
   assert.equal(says("https://rpc.example/v2/madeUp%zzKey%2F0123456789%", "bad madeUp%zzKey/0123456789%, madeUp%zzKey%2F0123456789%"), "bad [rpc address removed], [rpc address removed]");
   assert.equal(says("https://rpc.example/v2/%E0%A4%A_madeUpKey01234", "fine"), "fine");
 });

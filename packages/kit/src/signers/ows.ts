@@ -15,7 +15,8 @@
 import { createWalletClient, custom, defineChain } from "viem";
 import type { OdaChain, UnsignedEvmTx } from "../spec/index.js";
 import type { RpcProvider, Signer, TypedDataInput } from "../types.js";
-import { nativeCurrency } from "../actions/_util.js";
+import { EVM_CHAIN_IDS, nativeCurrency } from "../actions/_util.js";
+import type { EvmChain } from "../actions/_util.js";
 import { assertFromMatches, assertUnsignedEvmTx, beforeSigning } from "./shared.js";
 
 /** The subset of a viem LocalAccount an OWS-backed account provides. */
@@ -56,6 +57,12 @@ export function owsSigner(opts: OwsSignerOptions): Signer {
       const { wallet, chain } = await beforeSigning(() => {
         assertUnsignedEvmTx(tx);
         assertFromMatches(tx, account.address);
+        // The transaction is signed for chain_id, and viem does not ask the RPC for its id with a local account.
+        // 31337 is a local fork, which keeps the forked chain's name.
+        const known = Object.hasOwn(EVM_CHAIN_IDS, tx.chain) ? EVM_CHAIN_IDS[tx.chain as EvmChain] : null;
+        if (known !== null && tx.chain_id !== known && tx.chain_id !== 31337) {
+          throw new Error(`owsSigner: the transaction names ${tx.chain}, whose chain id is ${known}, and has chain_id ${tx.chain_id}`);
+        }
         if (!opts.rpc) throw new Error("owsSigner: `rpc` is required to send a transaction");
         const client = opts.rpc(tx.chain as OdaChain);
         const chain = defineChain({

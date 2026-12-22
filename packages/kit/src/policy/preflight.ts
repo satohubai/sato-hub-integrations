@@ -20,7 +20,7 @@
 import { allowlistPermits, BASE_UNITS_RE } from "../spec/index.js";
 import type { PolicyRuleId, Refusal } from "../spec/index.js";
 import type { EvaluatePreflight, PreflightFacts, PreflightResult } from "../types.js";
-import { OPT_IN_CHAINS, chainLabel } from "./chain-network.js";
+import { OPT_IN_CHAINS, OPT_IN_LIMIT, optInMessage } from "./chain-network.js";
 
 const UNKNOWN = "unknown";
 
@@ -63,8 +63,7 @@ export const evaluatePreflight: EvaluatePreflight = (policy, facts: PreflightFac
   // allowlists
   const chain = String(facts.chain).toLowerCase();
   if (policy.allow_chains.length === 0 && OPT_IN_CHAINS.has(chain)) {
-    out.push(refusal("chain_allowlist", `any except ${[...OPT_IN_CHAINS].join(",")}`, facts.chain,
-      `allow_chains is empty, which does not include ${chainLabel(chain)}. To allow it, list "${chain}" in allow_chains with every other chain you use; a list that is not empty allows only the chains on it.`));
+    out.push(refusal("chain_allowlist", OPT_IN_LIMIT, facts.chain, optInMessage(chain)));
   } else if (!allowlistPermits(policy.allow_chains, facts.chain)) {
     out.push(refusal("chain_allowlist", listLimit(policy.allow_chains), facts.chain,
       `Chain ${facts.chain} is not in allow_chains.`));

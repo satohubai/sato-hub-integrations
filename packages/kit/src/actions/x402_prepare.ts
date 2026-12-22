@@ -56,7 +56,7 @@ export function x402Chain(network: string): OdaChain | null {
 const WORKS_ON = [...new Set(Object.values(NETWORKS))].join(", ");
 
 /** Network ids a seller may use for BNB Chain. The kit prepares no x402 payment there: the installed x402 packages list no asset for it. */
-const BNB_NETWORKS: ReadonlySet<string> = new Set(["eip155:56", "bsc", "bnb"]);
+export const BNB_NETWORKS:ReadonlySet<string> = new Set(["eip155:56", "bsc", "bnb"]);
 
 /** Why an x402 network id is not usable, or null when the kit knows it. */
 function notUsable(network: string): string | null {

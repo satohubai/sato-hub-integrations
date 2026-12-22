@@ -27,13 +27,15 @@ import { createKit } from "../src/kit.js";
 import { createKitMcpServer } from "../src/mcp/server.js";
 import { OPT_IN_CHAINS, chainNetwork, networkFact } from "../src/policy/chain-network.js";
 import { CDP_NETWORKS, EVM_CHAIN_IDS as POLICY_CHAIN_IDS, compileCdpPolicy, compilePrivyPolicy, compileTurnkeyPolicy, evaluatePreflight } from "../src/policy/index.js";
-import { payloadNetwork } from "../src/policy/payload-network.js";
-import { MAINNET_CHAIN_IDS, TEST_CHAIN_IDS, cdpSigner, isMainnetChainId, owsSigner, viemLocalSigner } from "../src/signers/index.js";
+import { bnbPayloadRefusal, payloadNetwork } from "../src/policy/payload-network.js";
+import { memoryReceiptLog } from "../src/receipts/index.js";
+import { computeIntentId, memoryIntentStore, newNonce, paramsDigest } from "../src/intent/index.js";
+import { MAINNET_CHAIN_IDS, TEST_CHAIN_IDS, cdpSigner, isMainnetChainId, isProvenNotSent, owsSigner, viemLocalSigner } from "../src/signers/index.js";
 import { ODA_CHAINS, parsePolicyFile } from "../src/spec/index.js";
-import type { PreparedIntent, SatoPolicy, UnsignedEvmTx } from "../src/spec/index.js";
-import type { AnyAction, Kit, PreflightFacts, RpcProvider } from "../src/types.js";
+import type { PreparedIntent, Refusal, SatoPolicy, UnsignedEvmTx, UnsignedPayload, UnsignedTypedData } from "../src/spec/index.js";
+import type { AnyAction, EvaluatePreflight, IntentStore, Kit, PreflightFacts, PrepareAction, RpcProvider } from "../src/types.js";
 import { FIXED_NOW, PKG_ROOT, ctxWith, fakeClient, fakeFetch } from "./fixtures/actions-harness.js";
-import { SECRET, fakeSigner, okSim } from "./kit-fixtures.js";
+import { SECRET, descriptor, fakeSigner, okSim } from "./kit-fixtures.js";
 
 const ME = "0x0000000000000000000000000000000000000001" as const;
 const DEST = "0x2222222222222222222222222222222222222222" as const;
@@ -442,6 +444,197 @@ test("research mode offers reads on bnb and nothing that prepares or sends there
     await c.close();
     await server.close();
   }
+});
+
+// ── 6b. the payload decides, not the chain an action reports ────────────────────
+
+const evmOn = (chain: string, chain_id: number): UnsignedEvmTx => ({ kind: "evm_tx", chain, chain_id, from: null, to: DEST, data: "0x", value: "1" });
+const DOMAIN_TYPE = [{ name: "name", type: "string" }, { name: "chainId", type: "uint256" }];
+const typedOn = (chain: string, chain_id: number, chainId: unknown, declared = false): UnsignedTypedData => ({
+  kind: "typed_data", chain, chain_id, signer: ME, domain: { name: "x", ...(chainId === undefined ? {} : { chainId }) },
+  types: { Note: [{ name: "n", type: "uint256" }], ...(declared ? { EIP712Domain: DOMAIN_TYPE } : {}) }, primaryType: "Note", message: { n: "1" }, submit: null,
+});
+const x402On = (network: string): UnsignedPayload => ({ kind: "x402_payment", network, resource: "https://shop.example/x", pay_to: DEST, asset: USDT_BNB, amount: "1" });
+
+/** A kit whose only action is the caller's own: it returns `unsigned` and reports `chain`, whatever the payload is for. */
+function ownAction(policy: SatoPolicy, unsigned: UnsignedPayload, chain: string, o: { evaluate?: EvaluatePreflight; intents?: IntentStore } = {}) {
+  const calls: string[] = [];
+  const intents = o.intents ?? memoryIntentStore();
+  const receipts = memoryReceiptLog();
+  const act: PrepareAction<object> = {
+    descriptor: descriptor("test.own", ["sign", "broadcast"]),
+    async build() {
+      return { params: {}, unsigned, facts: { action: "test.own", chain: chain as PreflightFacts["chain"], network: "mainnet", usd_value: 1, usd_spent_today: 0 }, summary: "Own", fee_disclosure: null };
+    },
+  };
+  const signer = {
+    ...fakeSigner([]),
+    async sendTransaction() { calls.push("tx"); return { tx_hash: `0x${"1".repeat(64)}` as const }; },
+    async signTypedData() { calls.push("typed"); return `0x${"1".repeat(130)}` as const; },
+  };
+  const { client } = fakeClient({});
+  const kit = createKit({ policy, rpc: () => client, secret: SECRET, clock: () => FIXED_NOW, signer, actions: [act] as AnyAction[], intents, receipts, simulate: async () => okSim, ...(o.evaluate ? { evaluate: o.evaluate } : {}) });
+  return { kit, calls, intents, receipts };
+}
+const chainRefusals = (list: readonly Refusal[]) => list.filter((r) => r.rule === "chain_allowlist");
+const allOk: EvaluatePreflight = () => ({ ok: true, refusals: [] });
+
+/** Prepare refuses, execute refuses, the signer is never called and the intent is not consumed. */
+async function refusedBothWays(t: ReturnType<typeof ownAction>, what: string): Promise<Refusal[]> {
+  const p = await t.kit.prepare("test.own", {});
+  assert.equal(p.policy.ok, false, `${what}: prepare allowed it`);
+  assert.ok(chainRefusals(p.policy.refusals).length > 0, `${what}: ${JSON.stringify(p.policy.refusals)}`);
+  await executeRefused(t, p.intent_id, what);
+  // An intent with this payload whose stored verdict says ok, as one prepared before this check would.
+  await executeRefused(t, await storedAsAllowed(t.intents, p.intent_id), `${what}, allowed at prepare`);
+  return p.policy.refusals;
+}
+
+async function executeRefused(t: ReturnType<typeof ownAction>, id: string, what: string): Promise<void> {
+  const e = await t.kit.execute({ intent_id: id }).then(() => null, (x: unknown) => x as Error & { refusals?: Refusal[] });
+  assert.ok(e, `${what}: execute allowed it`);
+  // execute never sends an x402 payment, and says so before it reads the policy again.
+  if (!/x402 payments/.test(e.message)) assert.ok(chainRefusals(e.refusals ?? []).length > 0, `${what}: ${e.message}`);
+  assert.deepEqual(t.calls, [], `${what}: the signer was called`);
+  assert.equal(await t.intents.consumed!(id), false, `${what}: consumed`);
+  assert.ok((await t.receipts.read()).every((r) => r.status === "refused"), `${what}: a receipt says it was sent`);
+}
+
+async function storedAsAllowed(intents: IntentStore, id: string): Promise<string> {
+  const r = (await intents.get(id))!;
+  const policy = { ok: true, refusals: [] };
+  const params = { ...(r.params as object), verdict: policy };
+  const params_digest = paramsDigest(params);
+  const nonce = newNonce();
+  const intent_id = computeIntentId(SECRET, { action: r.intent.action, params_digest, expires_at: r.intent.expires_at, nonce });
+  await intents.put({ ...r, intent: { ...r.intent, intent_id, policy }, params, params_digest, nonce });
+  return intent_id;
+}
+
+const FALSE_NAMES = ["base", "bsc", "eip155:56", "56"];
+const LISTS = [[], ["base"], ["bnb"]];
+
+test("a payload for BNB Chain is refused under another reported chain, at prepare and at execute", async () => {
+  const payloads: Array<[string, UnsignedPayload]> = [
+    ["bnb/56", evmOn("bnb", 56)],
+    ["base/56", evmOn("base", 56)],
+    ["typed data, all 56", typedOn("bnb", 56, 56)],
+    ["typed data, domain 56", typedOn("base", 8453, 56)],
+    ["typed data, domain \"56\"", typedOn("base", 8453, "56", true)],
+    ["typed data, domain \"0x38\"", typedOn("base", 8453, "0x38", true)],
+    ["typed data, domain \"56\" left out of the signature", typedOn("base", 8453, "56")],
+    ["x402 eip155:56", x402On("eip155:56")],
+    ["x402 bsc", x402On("bsc")],
+    ["x402 BNB", x402On("BNB")],
+  ];
+  for (const [name, unsigned] of payloads) {
+    for (const chain of FALSE_NAMES) {
+      for (const allow_chains of LISTS) {
+        const what = `${name}, facts ${chain}, allow_chains [${allow_chains}]`;
+        const refusals = await refusedBothWays(ownAction(pol({ network: "mainnet", allow_chains }), unsigned, chain), what);
+        const named = chainRefusals(refusals).filter((r) => /BNB Chain \(bnb\)/.test(r.message));
+        assert.equal(named.length, 1, `${what}: ${JSON.stringify(refusals)}`);
+      }
+    }
+  }
+});
+
+test("a fork or testnet policy that does not list bnb refuses the payload at prepare too", async () => {
+  for (const network of ["fork", "testnet"]) {
+    for (const u of [evmOn("bnb", 56), evmOn("base-sepolia", 56)]) await refusedBothWays(ownAction(pol({ network }), u, "base-sepolia"), `${network} ${u.chain}`);
+  }
+});
+
+test("a custom evaluate cannot drop the BNB Chain rule", async () => {
+  for (const chain of ["bnb", ...FALSE_NAMES]) {
+    for (const allow_chains of LISTS) {
+      if (chain === "bnb" && allow_chains[0] === "bnb") continue; // the honest path, below
+      const r = await refusedBothWays(ownAction(pol({ network: "mainnet", allow_chains }), evmOn("bnb", 56), chain, { evaluate: allOk }), `${chain} [${allow_chains}]`);
+      assert.equal(r.length, 1);
+    }
+  }
+});
+
+test("a payload that names BNB Chain and another chain is refused also when bnb is listed and reported", async () => {
+  // A signer that goes by the name sends on Base; one that goes by the id sends on BNB Chain.
+  for (const u of [evmOn("base", 56), evmOn("bnb", 8453), typedOn("base", 8453, 56), typedOn("bnb", 56, 1), typedOn("bnb", 56, "x")]) {
+    const r = await refusedBothWays(ownAction(pol(MAINNET_BNB), u, "bnb"), JSON.stringify(u));
+    assert.equal(r.length, 1);
+    assert.match(r[0]!.message, /more than one chain/);
+  }
+});
+
+test("a policy tightened after prepare is applied to the payload at execute", async () => {
+  for (const evaluate of [undefined, allOk]) {
+    for (const allow_chains of [[], ["base"]]) {
+      const a = ownAction(pol(MAINNET_BNB), evmOn("bnb", 56), "bnb");
+      const p = await a.kit.prepare("test.own", {});
+      assert.equal(p.policy.ok, true, JSON.stringify(p.policy));
+      const b = ownAction(pol({ network: "mainnet", allow_chains }), evmOn("bnb", 56), "bnb", { intents: a.intents, ...(evaluate ? { evaluate } : {}) });
+      await executeRefused(b, p.intent_id, `tightened to [${allow_chains}]`);
+      // Nothing was consumed: under the first policy it still runs.
+      assert.equal((await a.kit.execute({ intent_id: p.intent_id })).status, "executed");
+      assert.deepEqual(a.calls, ["tx"]);
+    }
+  }
+});
+
+test("the same chain refusal is not listed twice, and an honest bnb payload still runs", async () => {
+  for (const allow_chains of [[], ["base"]]) {
+    const p = await ownAction(pol({ network: "mainnet", allow_chains }), evmOn("bnb", 56), "bnb").kit.prepare("test.own", {});
+    assert.deepEqual(rules(p), ["chain_allowlist"]);
+  }
+  for (const [u, call] of [[evmOn("bnb", 56), "tx"], [typedOn("bnb", 56, 56), "typed"], [typedOn("bnb", 56, "56", true), "typed"]] as const) {
+    for (const evaluate of [undefined, allOk]) {
+      const t = ownAction(pol(MAINNET_BNB), u, "bnb", evaluate ? { evaluate } : {});
+      const p = await t.kit.prepare("test.own", {});
+      assert.equal(p.policy.ok, true, JSON.stringify(p.policy));
+      assert.equal((await t.kit.execute({ intent_id: p.intent_id })).status, "executed");
+      assert.deepEqual(t.calls, [call]);
+    }
+  }
+  // A local fork (31337) of BNB Chain is still BNB Chain by name.
+  assert.equal(bnbPayloadRefusal(pol(MAINNET_BNB), "bnb", evmOn("bnb", 31337)), null);
+  assert.equal(bnbPayloadRefusal(pol(), "bnb", evmOn("bnb", 31337))?.rule, "chain_allowlist");
+});
+
+test("a bigint domain chain id is read too, and the kit stores no intent that holds one", async () => {
+  assert.equal(bnbPayloadRefusal(pol({ network: "mainnet" }), "base", typedOn("base", 8453, 56n))?.rule, "chain_allowlist");
+  const t = ownAction(pol({ network: "mainnet" }), typedOn("base", 8453, 56n), "base");
+  await assert.rejects(t.kit.prepare("test.own", {}));
+  assert.deepEqual(t.calls, []);
+});
+
+test("the rule adds nothing to a payload that does not name BNB Chain", () => {
+  const p = pol({ network: "mainnet" });
+  for (const u of [evmOn("base", 8453), evmOn("base", 137), evmOn("mychain", 5656), typedOn("base", 8453, 8453), typedOn("base", 8453, undefined), typedOn("base", 1, "x"), x402On("base"), x402On("eip155:5600")]) {
+    for (const allow of [p, pol({ network: "mainnet", allow_chains: ["base"] }), pol(MAINNET_BNB)]) assert.equal(bnbPayloadRefusal(allow, "base", u), null, JSON.stringify(u, (_k, v) => (typeof v === "bigint" ? String(v) : v)));
+  }
+});
+
+test("owsSigner refuses a chain name and chain_id that disagree, before it signs", async () => {
+  const signed: string[] = [];
+  const key = privateKeyToAccount(generatePrivateKey());
+  const wallet = { ...key, async signTransaction(...a: Parameters<typeof key.signTransaction>) { signed.push("tx"); return key.signTransaction(...a); } };
+  const asked: string[] = [];
+  const client = (id: number) => createPublicClient({ transport: custom({ async request({ method }: { method: string }) {
+    asked.push(method);
+    if (method === "eth_chainId") return `0x${id.toString(16)}`;
+    if (method === "eth_sendRawTransaction") return `0x${"2".repeat(64)}`;
+    if (method === "eth_getBlockByNumber") return { baseFeePerGas: "0x1", number: "0x1", gasLimit: "0x1c9c380", transactions: [] };
+    return "0x5208";
+  } }) }) as PublicClient;
+  const send = (chain: string, id: number) => owsSigner({ wallet, rpc: () => client(id) }).sendTransaction(evmOn(chain, id));
+  for (const [chain, id] of [["base", 56], ["bnb", 8453], ["base", 137], ["base-sepolia", 8453]] as const) {
+    const e = await send(chain, id).then(() => null, (x: unknown) => x as Error);
+    assert.ok(e, `${chain}/${id}`);
+    assert.equal(isProvenNotSent(e), true);
+    assert.match(e.message, new RegExp(`${chain}.*${EVM_CHAIN_IDS[chain]}.*${id}`));
+  }
+  assert.deepEqual([signed, asked], [[], []]);
+  // A pair that agrees, a local fork (31337), and a chain the kit does not know go on as before.
+  for (const [chain, id] of [["bnb", 56], ["base", 31337], ["mychain", 5656]] as const) await send(chain, id);
+  assert.equal(signed.length, 3);
 });
 
 // ── 7. spellings ────────────────────────────────────────────────────────────────

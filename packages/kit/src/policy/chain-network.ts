@@ -37,6 +37,12 @@ export function chainLabel(chain: string): string {
   return chain === "bnb" ? "BNB Chain (bnb)" : chain;
 }
 
+/** The limit a refusal names when an empty `allow_chains` meets an opt-in chain, and its message. */
+export const OPT_IN_LIMIT = `any except ${[...OPT_IN_CHAINS].join(",")}`;
+export function optInMessage(chain: string): string {
+  return `allow_chains is empty, which does not include ${chainLabel(chain)}. To allow it, list "${chain}" in allow_chains with every other chain you use; a list that is not empty allows only the chains on it.`;
+}
+
 /** The network a chain is on. A chain that is not in the table counts as mainnet. */
 export function chainNetwork(chain: string): "mainnet" | "testnet" {
   return Object.hasOwn(CHAIN_NETWORKS, chain) ? CHAIN_NETWORKS[chain as OdaChain] : "mainnet";

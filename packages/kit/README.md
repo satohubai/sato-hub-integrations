@@ -355,9 +355,13 @@ Also expect:
 - **`sato-kit mcp` with no signer configured is in research mode.** 0.1.x listed `swap_prepare`,
   `x402_prepare` and `execute` there too. Add `--mode trade` to the server's arguments to have them. A
   server started with `SATO_SIGNER` set, and one you build in code, offer what they did.
-- **A policy that does not name `bnb` refuses BNB Chain,** also when `allow_chains` is empty. 0.1.x had
-  no `bnb`, so nothing you prepare today changes, unless an action of your own reports `"bnb"` as its
-  chain: add it to `allow_chains`. See "BNB Chain" below.
+- **A policy that does not name `bnb` refuses BNB Chain,** also when `allow_chains` is empty. `prepare`
+  and `execute` read this from the payload (its chain name, its chain id, the chain id in a typed-data
+  domain, or the x402 network), whatever chain the action reports. The kit's own actions had no `bnb` in
+  0.1.x. If an action of your own makes payloads for chain id 56, have it report `"bnb"` as the chain and
+  add `bnb` to `allow_chains`. See "BNB Chain" below.
+- **`owsSigner` refuses a transaction whose chain name and `chain_id` disagree,** for the EVM chains the
+  kit knows. A local fork (chain id 31337) may keep the name of the chain it forks.
 - **`execute` has new errors and codes.** See "Spending limits in the library" above and "Host
   adapters: envelope and error codes" below.
 
@@ -521,6 +525,11 @@ Chain itself: what follows is covered by unit tests with stubbed RPCs.
 put `"bnb"` in `allow_chains`. A list that is not empty allows only the chains on it, so list the
 others you use as well.
 
+`prepare` and `execute` read the chain from the payload for this rule, also with an `evaluate` of your
+own. With `bnb` listed, they still refuse a BNB Chain payload when the action reports another chain, or
+when the payload names a second chain: the token, contract, recipient and amount limits are looked up by
+the reported chain.
+
 What works:
 
 - `chain.read`, `tx.simulate`, `token.approvals.list` and `token.approvals.revoke`. Set an RPC for it
@@ -544,11 +553,14 @@ What does not, and is refused with a message that names the chains that work:
 
 **Amounts and dollars.** The kit has no price for BNB or for any token on BNB Chain, so `usd_value` is
 null there. With a `max_usd_*` cap set, `unknown_verdict: "refuse"` (the default) refuses the spend.
-Use `max_per_trade` to cap by token. Its amounts are in base units, and USDT and USDC have 18 decimals
-on BNB Chain, not the 6 they have on most other chains: 1 USDT there is `"1000000000000000000"`.
+Use `max_per_trade` to cap by token. The key is the token's contract address, `"bnb:0x<token address>"`;
+only the native coin goes by its symbol (`"bnb:BNB"`). A key with a token's symbol, such as
+`"bnb:USDT"`, never matches what the kit reads from a transaction, and nothing warns you. Amounts are in base units, and USDT and
+USDC have 18 decimals on BNB Chain, not the 6 they have on most other chains: 1 USDT there is
+`"1000000000000000000"`.
 
-**A compiled policy with an empty `allow_chains`** and no address list has no chain condition, so the
-wallet provider does not stop a transaction on chain id 56, or on any other. That was so before the kit
+**A compiled policy with an empty `allow_chains`** and no address list has no chain condition, so it does
+not limit which chain the wallet provider signs for, chain id 56 included. That was so before the kit
 knew BNB Chain; `not_compiled` now says it. Name your chains to compile the limit.
 
 ## Solana

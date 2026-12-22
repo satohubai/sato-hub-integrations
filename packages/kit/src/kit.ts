@@ -59,7 +59,7 @@ import { sendSignedSolanaTx, simulateSolanaTx } from "./solana/index.js";
 import { proposeToSafeTxService } from "./safe/index.js";
 import { resolveSafeTxService, safeApiKeyFor } from "./safe/service.js";
 import { evaluatePreflight } from "./policy/preflight.js";
-import { payloadNetwork } from "./policy/payload-network.js";
+import { bnbPayloadRefusal, payloadNetwork } from "./policy/payload-network.js";
 import { simulateTx } from "./actions/tx_simulate.js";
 import { ActionRefusedError } from "./actions/_util.js";
 import { SignerNotSentError, isProvenNotSent } from "./signers/shared.js";
@@ -294,12 +294,12 @@ export function createKit(opts: KitOptions): Kit {
   }
 
   /**
-   * The pre-flight verdict for one payload kind: the evaluator, then the kit's
+   * The pre-flight verdict for one payload: the evaluator, then the kit's
    * constant rules. Used at prepare and again at execute against the CURRENT
    * policy, the bound facts and simulation, and the total read under the lock.
    */
   function judge(
-    kind: UnsignedPayload["kind"],
+    unsigned: UnsignedPayload,
     facts: BoundFacts,
     simulation: SimulationResult | null,
     simError: string | null,
@@ -307,7 +307,7 @@ export function createKit(opts: KitOptions): Kit {
     ttl_s: number,
   ): { ok: boolean; refusals: Refusal[] } {
     // evm_tx and solana_tx move funds when sent, so both must simulate and succeed.
-    const mustSimulate = kind === "evm_tx" || kind === "solana_tx";
+    const mustSimulate = unsigned.kind === "evm_tx" || unsigned.kind === "solana_tx";
     const verdict = evaluate(policy, { ...facts, usd_spent_today, simulation, ttl_s });
     // simulation_required applies to EVM transactions; an x402 payment is a signed
     // authorization with no transaction to simulate, so those rules do not apply.
@@ -324,6 +324,10 @@ export function createKit(opts: KitOptions): Kit {
         refusals.push(refusal("simulation_failed", "ok", simulation.error ?? "unknown", `Simulation failed: ${simulation.error ?? "unknown"}.`));
       }
     }
+    // BNB Chain is constant too, and read from the payload: the evaluator only sees the chain the action
+    // reports. Not listed twice when the evaluator refused bnb itself.
+    const bnb = bnbPayloadRefusal(policy, facts.chain, unsigned);
+    if (bnb && !refusals.some((r) => r.rule === "chain_allowlist" && r.observed.toLowerCase() === "bnb")) refusals.push(bnb);
     return { ok: refusals.length === 0, refusals };
   }
 
@@ -444,7 +448,7 @@ export function createKit(opts: KitOptions): Kit {
 
       const ttl_s = policy.intent_ttl_s;
       const facts = bindableFacts(built.facts);
-      const verdict = judge(kind, facts, simulation, simError, await usdSpentToday(), ttl_s);
+      const verdict = judge(built.unsigned, facts, simulation, simError, await usdSpentToday(), ttl_s);
       const summary = kind === "typed_data" && !built.summary.includes(TYPED_DATA_NO_SIMULATION_REASON)
         ? `${built.summary} ${TYPED_DATA_NO_SIMULATION_REASON}`
         : built.summary;
@@ -588,7 +592,7 @@ export function createKit(opts: KitOptions): Kit {
           throw new Error(`intent ${id} expired at ${record.intent.expires_at}; prepare a new intent${b.request ? " under a new request_id" : ""}`);
         }
         const signer = assertExecutable(record, b);
-        const now = judge(b.unsigned.kind, b.facts, b.simulation, null, await usdSpentToday(), b.ttl_s);
+        const now = judge(b.unsigned, b.facts, b.simulation, null, await usdSpentToday(), b.ttl_s);
         if (!now.ok) {
           throw Object.assign(new Error(`intent ${id} was refused by the current policy at execute: ${refusalList(now.refusals)}`), {
             refusals: [...now.refusals],
