@@ -42,8 +42,16 @@ if you use its subpath.
 - **Pre-flight, not enforcement.** `evaluatePreflight` runs before an intent is returned and names
   each refused rule with its limit and the observed value. Once a key is in play the kit enforces
   nothing: enforcement is the signer's (a CDP, Privy or Turnkey policy compiled from the same
-  `policy.json`, OWS's policy engine, or a Safe's owners). `viemLocalSigner` enforces only its
-  mainnet refusal.
+  `policy.json`, OWS's policy engine, or a Safe's owners). A local key enforces nothing: the mainnet
+  refusal of `viemLocalSigner` is a check in the same process that holds the key.
+- **The chain is read from the payload.** `prepare` and `execute` refuse a payload whose chain is not
+  the one the action reports, or that names two chains, because the token, contract, recipient and
+  amount limits are looked up by the reported chain. An `evaluate` of your own cannot drop this. Three
+  limits:
+  - A chain the kit does not know, in the payload or in the report, is not compared.
+  - Chain id 31337 names no chain, so a local fork can keep the name of the chain it forked.
+  - A typed-data signature that names no chain id is not tied to any chain, so the chain rule cannot
+    see which chain it will be used on. This includes data that carries the chain only in `domain.salt`.
 - **What the mainnet refusal at `execute` reads.** Unless the policy's `network` is `mainnet`,
   `execute` refuses a payload for a mainnet (`network_mainnet_not_enabled`), signs nothing and leaves
   the intent unused. It reads the payload: the chain name and chain id of a transaction, and for typed
@@ -150,6 +158,41 @@ are built at runtime from the provider you pass, and appear under toolset `all`.
   labelled devnet, and sends only through an RPC that reports the devnet genesis hash. There is no
   mainnet switch. Signing alone asks no RPC, so do not fund this key on mainnet-beta.
 - `humanApprove(signer, approve)` — wraps any signer so a person approves each summary before it signs.
+
+A signer serves a network family, EVM or Solana, and has only the methods of the families it serves.
+`describeSigner(signer)` returns what it states about itself:
+
+| Signer | Family and account | Who submits | Enforced outside this process | Approval |
+| --- | --- | --- | --- | --- |
+| `viemLocalSigner` | EVM, the key's address | the signer; typed-data signatures come back to the kit | nothing | none |
+| `owsSigner` | EVM, the OWS account | the signer, only with `rpc`; typed-data signatures come back to the kit | the OWS policy, if you attached one | none |
+| `cdpSigner` | EVM, the CDP account | Coinbase; typed-data signatures come back to the kit | policies registered with Coinbase, if any; the adapter registers none | none |
+| `solanaLocalSigner` | Solana devnet, the key's address | the signer, only with `rpc`; what `signSolanaTransaction` returns is yours to submit | nothing | none |
+| `humanApprove(signer)` | the wrapped signer's | the wrapped signer's | the wrapped signer's | each action |
+
+`describeSigner` lists checks the signer's own code makes under `checks`, apart from `enforces`: code in
+your process can be changed or bypassed by whatever else runs there. `humanApprove` calls your
+callback before each action; the kit cannot see who answers it.
+
+**Your own signer.** One written for 0.1.1 keeps working as it is, and every fact it does not state
+reads "not stated". To state them, set `signerDescription` (type `SignerDescription`). State only what
+is true: the kit cannot check a claim of enforcement. If you list families or operations, the list is
+complete, and the kit refuses the others. A Solana-only signer implements `SolanaSigner` and has no EVM
+methods.
+
+**What `execute` checks around a signer.**
+
+- Before the intent is reserved: the signer serves the payload's family and operation. If not, the
+  error names the signer and what it supports, and the intent stays unused.
+- Before the signer is called: its account is the one the intent was prepared for. If not, nothing is
+  signed and the USD is released.
+- After it returns: an EVM hash, a Solana signature, or a typed-data signature of the right shape. A
+  Solana transaction that the kit sends must be the one it asked for, with the fee payer's own
+  signature. A typed-data signature must recover to the account when the signer states that its account
+  is its key. Anything else is an uncertain send: the USD stay counted, the intent is not run again, and
+  you check the chain.
+
+An EVM hash cannot show which transaction it is for, so only its shape is checked.
 
 ### Policy compilers
 
@@ -322,6 +365,11 @@ without `allowMainnet`, `solanaLocalSigner`, or a stub marked `testOnly: true`).
 
 Also expect:
 
+- **`solanaLocalSigner` is a `SolanaSigner`, not a `Signer`.** It has no `address`, `sendTransaction` or
+  `signTypedData`; those only threw. Use `publicKey()` for its address, and type a variable that can
+  hold either kind as `AnySigner`. In an action of your own, `ctx.signer` is now set only when the
+  signer has an EVM account; `ctx.configuredSigner` is the signer you passed.
+- **An action must report the chain its payload is for.** One that reports another chain is refused.
 - **Intents prepared by 0.1.x and not yet used must be prepared again.** If 0.1.x already used one,
   `execute` says so: check its receipt or the chain first, because it may have been sent.
 - **On the day you upgrade, 0.1.x `failed` receipts from that UTC day count,** declined approvals
@@ -555,8 +603,9 @@ What does not, and is refused with a message that names the chains that work:
 null there. With a `max_usd_*` cap set, `unknown_verdict: "refuse"` (the default) refuses the spend.
 Use `max_per_trade` to cap by token. The key is the token's contract address, `"bnb:0x<token address>"`;
 only the native coin goes by its symbol (`"bnb:BNB"`). A key with a token's symbol, such as
-`"bnb:USDT"`, never matches what the kit reads from a transaction, and nothing warns you. Amounts are in base units, and USDT and
-USDC have 18 decimals on BNB Chain, not the 6 they have on most other chains: 1 USDT there is
+`"bnb:USDT"`, never matches what the kit reads from a transaction, and the pre-flight does not
+warn you. `compilePrivyPolicy` and `compileTurnkeyPolicy` do report such a key, in `not_compiled`.
+Amounts are in base units, and USDT and USDC have 18 decimals on BNB Chain, not the 6 they have on most other chains: 1 USDT there is
 `"1000000000000000000"`.
 
 **A compiled policy with an empty `allow_chains`** and no address list has no chain condition, so it does
@@ -565,7 +614,7 @@ knew BNB Chain; `not_compiled` now says it. Name your chains to compile the limi
 
 ## Solana
 
-The Solana actions need a Solana RPC (`solanaRpc` in `createKit`). `solanaLocalSigner` is devnet-only and needs `@solana/kit` 8 or later installed next to the kit (`npm i @solana/kit@^8`); it is not declared as a peer so that installs holding an older `@solana/kit` (for example through AgentKit) still resolve.
+The Solana actions need a Solana RPC (`solanaRpc` in `createKit`). `solanaLocalSigner` is devnet-only and has no EVM methods, and needs `@solana/kit` 8 or later installed next to the kit (`npm i @solana/kit@^8`); it is not declared as a peer so that installs holding an older `@solana/kit` (for example through AgentKit) still resolve.
 
 ## Use with Base MCP (Coinbase Wallet MCP)
 
