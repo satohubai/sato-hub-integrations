@@ -3,6 +3,7 @@ import type { AnyAction } from "../types.js";
 import { chainReadAction } from "./chain_read.js";
 import { erc8004LookupAction } from "./erc8004_lookup.js";
 import { swapPrepareAction } from "./swap_prepare.js";
+import { swapPreviewAction } from "./swap_preview.js";
 import { swapQuoteAction } from "./swap_quote.js";
 import { txSimulateAction } from "./tx_simulate.js";
 import { bridgeQuoteAction } from "./bridge_quote.js";
@@ -19,6 +20,7 @@ export function coreActions(): readonly AnyAction[] {
     erc8004RegisterAction(),
     bridgeQuoteAction(), bridgePrepareAction(),
     safeInfoAction(), safeProposeAction(),
+    swapPreviewAction(),
     ...solanaActions(),
   ];
 }

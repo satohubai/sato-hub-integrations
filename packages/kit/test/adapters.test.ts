@@ -137,7 +137,7 @@ test("actions_search and actions_describe accept an ODA id or a tool name", asyn
   const { kit, policy } = await fixtureKit();
   const s = kitSurface(kit, { policy });
   const found: any = await s.call("actions_search", { query: "swap" });
-  assert.deepEqual(found.result.results.map((r: any) => r.name).sort(), ["solana_swap_prepare", "solana_swap_quote", "swap_prepare", "swap_quote"]);
+  assert.deepEqual(found.result.results.map((r: any) => r.name).sort(), ["solana_swap_prepare", "solana_swap_quote", "swap_prepare", "swap_preview", "swap_quote"]);
   for (const q of ["swap.prepare", "swap_prepare"]) {
     const d: any = await s.call("actions_describe", { action: q });
     assert.equal(d.ok, true, q);

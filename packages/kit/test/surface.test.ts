@@ -15,8 +15,9 @@ test("default profile is exactly the eight tools, in order", () => {
   assert.deepEqual(toolDefinitions({ actions, toolsets: "default" }).map((t) => t.name), [...DEFAULT_TOOL_NAMES]);
 });
 
+// swap_preview is new and listed on purpose: under "all" only, because its Sato Hub endpoint is not live yet, so the default eight stay.
 test("all adds erc8004_lookup and tx_simulate after the default eight", () => {
-  assert.deepEqual(all.map((t) => t.name), [...DEFAULT_TOOL_NAMES, "erc8004_lookup", "tx_simulate", "token_approvals_list", "token_approvals_revoke", "erc8004_register", "bridge_quote", "bridge_prepare", "safe_info", "safe_propose", "solana_read", "solana_transfer", "solana_swap_quote", "solana_swap_prepare"]);
+  assert.deepEqual(all.map((t) => t.name), [...DEFAULT_TOOL_NAMES, "erc8004_lookup", "tx_simulate", "token_approvals_list", "token_approvals_revoke", "erc8004_register", "bridge_quote", "bridge_prepare", "safe_info", "safe_propose", "swap_preview", "solana_read", "solana_transfer", "solana_swap_quote", "solana_swap_prepare"]);
 });
 
 test("every tool passes the portable-schema lint (input and output) and the description lint", () => {
@@ -58,7 +59,7 @@ test("approval mapping follows effects", () => {
     if (!h.requiresUserInteraction) assert.ok(!("anthropic/requiresUserInteraction" in t._meta), t.name);
   }
   const by = (n: string) => all.find((t) => t.name === n)!;
-  for (const n of ["chain_read", "swap_quote", "status", "actions_search", "actions_describe", "erc8004_lookup", "tx_simulate"]) {
+  for (const n of ["chain_read", "swap_quote", "status", "actions_search", "actions_describe", "erc8004_lookup", "tx_simulate", "swap_preview"]) {
     assert.equal(by(n).annotations.readOnlyHint, true, n);
     assert.equal(by(n).annotations.idempotentHint, true, n);
     assert.equal(by(n).annotations.destructiveHint, false, n);

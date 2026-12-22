@@ -1,0 +1,83 @@
+// One bounded GET, and the cleaning for text that came from somewhere else.
+//
+// The kit's other HTTP helper (actions/_util.ts `http`) has a timeout but reads a
+// body of any size. An answer that is checked before it is shown is read here
+// instead: one request, no retry, no redirect, a time limit over the whole
+// exchange, and a size limit counted as the bytes arrive (after decompression,
+// whatever content-length said).
+import type { KitFetch } from "../types.js";
+
+/** One line of plain text: control, format (zero-width, bidi), lone-surrogate and separator characters become a space. */
+export function clean(value: unknown, max = 200): string {
+  const s = String(value).replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]+/gu, " ").trim();
+  return s.length > max ? `${s.slice(0, max)}…` : s;
+}
+
+/** The exchange took longer than its limit. */
+export class TimedOutError extends Error {
+  constructor() {
+    super("timed out");
+    this.name = "TimedOutError";
+  }
+}
+
+/** Runs `work` and gives up after `ms`, even when the injected fetch ignores its abort signal. */
+async function within<T>(ms: number, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new TimedOutError());
+      controller.abort();
+    }, ms);
+  });
+  try {
+    return await Promise.race([work(controller.signal), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The body as text, or null once it is larger than `maxBytes`. */
+async function readCapped(res: Response, maxBytes: number): Promise<string | null> {
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return Buffer.concat(chunks).toString("utf8");
+    size += value.byteLength;
+    if (size > maxBytes) {
+      reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+}
+
+export type BoundedAnswer = {
+  status: number;
+  headers: Headers;
+  /** The body; null when it was over the size limit, or not read for this status. */
+  text: string | null;
+};
+
+/** GET `url` once. Only a status in `read` has its body read. Throws TimedOutError, or whatever fetch threw. */
+export async function getBounded(
+  fetchImpl: KitFetch,
+  url: string,
+  opts: { timeoutMs: number; maxBytes: number; userAgent: string; read: readonly number[] },
+): Promise<BoundedAnswer> {
+  return within(opts.timeoutMs, async (signal) => {
+    const res = await fetchImpl(url, {
+      method: "GET",
+      headers: { accept: "application/json", "user-agent": opts.userAgent },
+      redirect: "error",
+      signal,
+    });
+    if (opts.read.includes(res.status)) return { status: res.status, headers: res.headers, text: await readCapped(res, opts.maxBytes) };
+    res.body?.cancel().catch(() => {});
+    return { status: res.status, headers: res.headers, text: null };
+  });
+}
