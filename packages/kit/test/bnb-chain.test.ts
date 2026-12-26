@@ -4,7 +4,7 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ActionProvider } from "@coinbase/agentkit";
@@ -293,10 +293,15 @@ test("x402: a payment asked on BNB Chain is refused under every network id it go
 
 test("Coinbase wallets: the installed SDK has no bnb network for a server-wallet send, and the signer says so before signing", async () => {
   const req = createRequire(join(PKG_ROOT, "package.json"));
-  const { CreatePolicyBodySchema } = req("@coinbase/cdp-sdk") as { CreatePolicyBodySchema: { safeParse(v: unknown): { success: boolean } } };
-  const body = (network: string) => ({ scope: "account", rules: [{ action: "accept", operation: "sendEvmTransaction", criteria: [{ type: "evmNetwork", networks: [network], operator: "in" }] }] });
-  for (const n of Object.values(CDP_NETWORKS)) assert.equal(CreatePolicyBodySchema.safeParse(body(n!)).success, true, n);
-  for (const n of ["bnb", "bsc"]) assert.equal(CreatePolicyBodySchema.safeParse(body(n)).success, false, n);
+  // The network criterion schema itself, not CreatePolicyBodySchema: in cdp-sdk
+  // 1.65.0, abitype/zod can load a hoisted zod 3 beside the SDK's zod 4, and the
+  // whole-body schema then throws on every input, supported networks included.
+  const { SendEvmTransactionEvmNetworkCriterionSchema: criterion } = req(join(dirname(req.resolve("@coinbase/cdp-sdk")), "policies", "evmSchema.js")) as {
+    SendEvmTransactionEvmNetworkCriterionSchema: { safeParse(v: unknown): { success: boolean } };
+  };
+  const body = (network: string) => ({ type: "evmNetwork", networks: [network], operator: "in" });
+  for (const n of Object.values(CDP_NETWORKS)) assert.equal(criterion.safeParse(body(n!)).success, true, n);
+  for (const n of ["bnb", "bsc"]) assert.equal(criterion.safeParse(body(n)).success, false, n);
   assert.equal(CDP_NETWORKS.bnb, undefined);
 
   let calls = 0;
