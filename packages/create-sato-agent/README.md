@@ -5,7 +5,7 @@ template that is checked nightly in
 [satohubai/sato-agent-templates](https://github.com/satohubai/sato-agent-templates);
 the CLI writes it into a new directory, runs `npm ci` and makes a first git commit.
 
-> **Status: 0.1.0.** The templates and each one's latest nightly result are listed at
+> **Status: 0.1.1.** The templates and each one's latest nightly result are listed at
 > [satohub.ai/templates](https://satohub.ai/templates) and [satohub.ai/status](https://satohub.ai/status).
 
 ```sh
@@ -15,7 +15,7 @@ npm create sato-agent -- "swap USDC to ETH on Base under a daily cap"
 ```
 
 The goal is sent to `POST https://satohub.ai/api/create` to choose a template.
-Sato Hub does not store it. Requests carry the user agent `create-sato-agent/0.1.0`.
+Sato Hub does not store it. Requests carry the user agent `create-sato-agent/0.1.1`.
 
 ## Options
 

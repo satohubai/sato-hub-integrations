@@ -64,7 +64,7 @@ Done. Nothing was signed, sent or spent.
 
 ## The fee, stated plainly
 
-The quote comes from Sato Route (`GET https://satohub.ai/api/route/swap`, through `satohub-core`). If you later build and sign a transaction from a Sato Route route, Sato Route takes a fee inside that transaction: 15 bps when either side is a volatile token (as with USDC → WETH), 3 bps stable-to-stable, 25 bps cross-chain. The quoted output already has the fee deducted. This starter never builds that transaction, so running it costs nothing. The full disclosure is printed word for word on every run. If you want a quote with no Sato fee, call a venue's own quote API instead.
+The quote comes from Sato Route (`GET https://satohub.ai/api/route/swap`, through `satohub-core`). If you later build and sign a transaction from a Sato Route route, Sato Route takes a fee inside that transaction. The current schedule is at https://satohub.ai/pricing. The quoted output already has the fee deducted. This starter never builds that transaction, so running it costs nothing. The full disclosure is printed word for word on every run. If you want a quote with no Sato fee, call a venue's own quote API instead.
 
 ## From starter to agent
 

@@ -501,7 +501,7 @@ of two modes, set when the process starts:
 
 - **Research** has no tool that prepares, signs or sends a transaction. The process reads
   `policy.json` and the RPC settings; it does not read a signer setting or a key, and it neither reads
-  nor creates `.sato/`. `swap_preview` answers `not_offered` until Sato Hub's preview endpoint is live
+  nor creates `.sato/`. `swap_preview` asks Sato Hub for a price with no wallet
   (see "Price preview without a wallet").
 - **Trade** has the prepare tools, `execute` and `payment`. Preparing needs no signer; `execute` does. Tools
   that sign, pay or broadcast carry `anthropic/requiresUserInteraction` in `_meta`. `payment` does too: it
@@ -991,7 +991,7 @@ const kit = createKit({ ...opts, actions: [...coreActions(), ...actions] });
 `swapPreview()` asks Sato Hub what a swap on Base would give. It needs no wallet, signer, policy or
 key, and it cannot start a swap: the result is an estimate with no transaction in it.
 
-**The Sato Hub endpoint is not live yet.** Until it is, a call that reaches Sato Hub ends with
+The Sato Hub endpoint is live. If it answers HTTP 404, the call ends with
 `status: "no_price"` and `reason: "not_offered"`.
 
 ```ts

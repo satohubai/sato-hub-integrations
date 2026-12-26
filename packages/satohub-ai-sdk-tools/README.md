@@ -132,9 +132,8 @@ Nothing the model reads has passed through a summariser of ours.
 
 `satohub_route_swap` never signs, holds, moves or broadcasts funds. It returns a
 quote and calldata for you to read and sign yourself; a route that is never
-signed costs nothing. The Sato fee — 3 bps stable-to-stable, 15 bps on any
-volatile leg — is in the response before anything is signed, including when it
-is zero. `amount` is an **integer string in the input token's smallest unit**,
+signed costs nothing. The Sato fee is in the response before anything is signed,
+including when it is zero; the schedule is at https://satohub.ai/pricing. `amount` is an **integer string in the input token's smallest unit**,
 which the schema enforces so a decimal figure never reaches the wire.
 
 ## Signed responses

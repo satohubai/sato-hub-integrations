@@ -127,8 +127,8 @@ are integer strings in the input token's smallest unit — 1 USDC is `"1000000"`
 This plugin never signs a transaction, holds a key, deploys anything, or moves
 funds. The swap action returns a **quote** and calldata for your operator to
 read and sign with its own signer; a route that is never signed costs nothing.
-The Sato fee — 3 bps stable-to-stable, 15 bps on any volatile leg — is stated in
-the response before anything is signed, including when it is zero.
+The Sato fee is stated in the response before anything is signed, including when
+it is zero; the schedule is at https://satohub.ai/pricing.
 
 ## Signed responses
 

@@ -27,6 +27,17 @@ an agent can reach them without anyone writing a fetch wrapper first.
 Two of those rows are deliberately not packages. Both SDKs speak MCP, and Sato
 Hub serves MCP; a package between them would be a wrapper around a URL.
 
+## Also in this repository
+
+| Package | What it is | Install |
+|---|---|---|
+| [`@satohub/kit`](packages/kit) | Sato Kit: a library that prepares an onchain action, runs a policy check on it, and hands it to your own signer to execute | `npm i @satohub/kit` |
+| [`create-sato-agent`](packages/create-sato-agent) | writes a starter agent repo from a plain-words goal | `npm create sato-agent` |
+
+To give an agent its own wallet, swaps and payments inside limits its owner
+sets, use [Sato Agent](https://github.com/satohubai/sato-agent), Sato Hub's
+onchain agent kit. It lives in its own repository.
+
 ## The four calls
 
 | Call | What it answers |
@@ -36,8 +47,9 @@ Hub serves MCP; a package between them would be a wrapper around a URL.
 | **route_swap** | Which venue would you route this swap to, on what readings, and what is the fee? |
 | **build_plan** | Here is my goal in plain words — what is the stack, and what is the first action? |
 
-All four are read-only. All 32 MCP tools are at
-[`https://satohub.ai/mcp`](https://satohub.ai/mcp) if you want the rest.
+All four are read-only. The full list of MCP tools is live at
+[`https://satohub.ai/api/mcp/tools.json`](https://satohub.ai/api/mcp/tools.json)
+if you want the rest.
 
 ## What these packages do, and do not
 
@@ -56,11 +68,14 @@ and does not match. An **unsigned** response is reported as unsigned — unknown
 not invalid. We never emit a placeholder signature and this code never invents
 one. ([the scheme](https://satohub.ai/.well-known/sato-signing.json))
 
-**Non-custodial, everywhere.** Nothing here signs a transaction, holds a key,
-deploys or moves funds. A swap tool returns a quote and calldata for the caller
-to read and sign with its own signer. An unsigned route costs nothing. The Sato
-fee — 3 bps stable-to-stable, 15 bps on any volatile leg — is stated in the
-response before anything is signed, including when it is zero.
+**Non-custodial.** The framework packages in the first table never sign a
+transaction, hold a key, deploy or move funds. A swap tool returns a quote and
+calldata for the caller to read and sign with its own signer. An unsigned route
+costs nothing. The Sato fee is stated in the response before anything is signed,
+including when it is zero. The schedule is at
+[satohub.ai/pricing](https://satohub.ai/pricing). `@satohub/kit` is different:
+its `execute` hands a prepared action to the signer you configure
+([its README](packages/kit)).
 
 ## The readings, and their limits
 
@@ -84,8 +99,8 @@ model read it.
 
 ## Development
 
-Zero runtime dependencies beyond `satohub-core`; the frameworks are peer
-dependencies, so nothing here drags a runtime into your tree.
+The framework packages have no runtime dependencies beyond `satohub-core`; the
+frameworks are peer dependencies, so they do not drag a runtime into your tree.
 
 ```sh
 npm install
@@ -117,8 +132,8 @@ from one endpoint constant: **<https://satohub.ai/install>**
 GitHub strips `cursor://` and `lmstudio://` links from READMEs, which is why the
 one-click buttons live on that page rather than here.
 
-Then drop in the [agent kit](https://satohub.ai/kit) — `AGENTS.md`,
-`CLAUDE.md`, `.cursor/rules/satohub.mdc`, `.windsurfrules` — so the model
-reaches for the server instead of answering from memory. Copies in
+Then drop in the [Agent Instructions](https://satohub.ai/instructions)
+(`AGENTS.md`, `CLAUDE.md`, `.cursor/rules/satohub.mdc`, `.windsurfrules`) so the
+model reaches for the server instead of answering from memory. Copies in
 [`kit/`](./kit).
 
