@@ -1,8 +1,8 @@
 {
   "name": "@satohub/kit",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "mcpName": "ai.satohub/kit",
-  "description": "Sato Kit: prepare -> execute for onchain agent actions, with a policy pre-flight, pluggable signers and a hash-chained receipt log. Preview, unpublished.",
+  "description": "Sato Kit: prepare -> execute for onchain agent actions, with a policy pre-flight, pluggable signers and a hash-chained receipt log.",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,

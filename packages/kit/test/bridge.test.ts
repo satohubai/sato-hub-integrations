@@ -278,7 +278,7 @@ test("a program that does not answer as the kit does runs no command, and it is 
   const old = createKitBridge({ cli: [process.execPath, "-e", "console.log('{}')"] });
   const check = await old.check();
   assert.equal(check.found, true);
-  assert.match(check.message, /newer than 0\.6\.7/);
+  assert.match(check.message, /0\.7\.0 or later/);
   const r = await old.tools({ actions: true }).find((t) => t.name === "sato_agent_send")!.execute(SEND);
   assert.equal(r.ran, false);
   assert.equal(r.outcome?.signed.state, "no");

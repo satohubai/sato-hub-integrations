@@ -352,7 +352,7 @@ test("x402 pre-flight: a Base payment is refused unless the policy's network is 
   // No policy at all is an error, not a default.
   assert.throws(() => buildX402Kit({ policy: undefined }), /schema must be/);
 
-  // The pinned release does not have that rule on this path, and the README has to say so.
+  // The README says what the pinned release does here.
   const readme = readFileSync(join(root, "cloudflare-agents-x402", "README.md"), "utf8").replace(/\s+/g, " ");
   assert.match(readme, new RegExp(`pinned \`@satohub/kit\` ${kitPkg.version.replace(/\./g, "\\.")}`));
   assert.match(readme, /network_mainnet_not_enabled/);

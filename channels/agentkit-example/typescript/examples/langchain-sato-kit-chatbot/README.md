@@ -28,12 +28,11 @@ wallet provider (here CDP) holds the key and applies its own policies.
 - The Sato Kit tools do not sign without a person: `execute` and the signer both ask at the terminal,
   and only an explicit `y` approves. There is no autonomous mode.
 - The Sato Kit tools do not prepare or send mainnet transactions as shipped: `policy.json` allows
-  `base-sepolia` only, so a Base swap is refused with `chain_allowlist`. That list is what refuses it.
-  On the pinned `@satohub/kit` 0.1.1 the policy's `network` does not: if you add `base` to
-  `allow_chains` or remove the list, a policy whose `network` is `testnet`, `fork` or left out still
-  approves a Base swap within the other limits, and a `y` at the terminal sends it when `NETWORK_ID`
-  is Base mainnet. Kit versions after 0.1.1 refuse it with `network_mainnet_not_enabled` unless
-  `network` is `mainnet`. Reads and quotes can still ask about mainnet chains.
+  `base-sepolia` only, so a Base swap is refused with `chain_allowlist`. On the pinned
+  `@satohub/kit` 0.2.0 the policy's `network` refuses it too: if you add `base` to `allow_chains` or
+  remove the list, a policy whose `network` is `testnet`, `fork` or left out still ends in
+  `network_mainnet_not_enabled`, at `prepare` or at `execute`, and nothing is sent. It takes
+  `network: "mainnet"` to send one. Reads and quotes can still ask about mainnet chains.
 - It does not treat the pre-flight as enforcement. What enforces is the wallet provider and its
   policies.
 - It does not estimate an unknown USD value: with `unknown_verdict: "refuse"` such a trade is refused.

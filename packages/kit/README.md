@@ -1,6 +1,6 @@
 # @satohub/kit
 
-**0.1.1 preview.**
+**0.2.0 preview.**
 
 Sato Kit wraps the tools agents already use (viem, signers, x402) with a prepare -> execute
 contract: an action prepares an unsigned intent, a policy pre-flight explains any refusal,
@@ -31,7 +31,7 @@ Contracts (`sato.action/v1`, `sato.policy/v1`, `sato.receipt/v1`) live in `src/s
 
 ```sh
 npm install @satohub/kit viem
-npx -y @satohub/kit@0.1 --help
+npx -y @satohub/kit@0.2 --help
 ```
 
 Node 20 or later. `viem` 2.40.0 or later is a peer; every framework SDK below is an optional peer, installed only
@@ -217,7 +217,7 @@ are built at runtime from the provider you pass, and appear under toolset `all`.
 
 If you already run the `sato-agent` command-line kit, or you want its wallet, its limits, perps, gift cards or all
 five of its chains, your framework agent can use it directly. Both then share one wallet, one set of limits and one
-history. It needs a `sato-agent` release newer than 0.6.7.
+history. It needs `sato-agent` 0.7.0 or later.
 
 ```ts
 import { createKitBridge } from "@satohub/kit/bridge";
@@ -488,7 +488,7 @@ What it does not do:
 
 ### MCP server
 
-`npx -y @satohub/kit@0.1 mcp` runs a stdio MCP server (registry name `ai.satohub/kit`). It runs in one
+`npx -y @satohub/kit@0.2 mcp` runs a stdio MCP server (registry name `ai.satohub/kit`). It runs in one
 of two modes, set when the process starts:
 
 | mode | default tools | `--toolsets all` adds |

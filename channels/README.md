@@ -6,9 +6,8 @@ anywhere.** Every submission below is a step the owner takes, from the account n
 
 ## Before any of these: what must be true
 
-1. **`@satohub/kit@0.1.1` is on npm.** Every draft installs or runs it by that exact version;
-   today `npm view @satohub/kit` returns 404. The owner publishes it from `packages/kit`
-   (see `PUBLISHING.md`).
+1. **`@satohub/kit@0.2.0` is on npm.** Every draft installs or runs it by that exact version.
+   The owner publishes it from `packages/kit` (see `PUBLISHING.md`).
 2. **It has been on npm for at least 7 days before the Scaffold-ETH extension is announced.**
    Scaffold-ETH 2 projects ship `npmMinimalAgeGate: 7d` in `.yarnrc.yml`; a fresh project refused
    `@modelcontextprotocol/sdk@1.30.1` (a kit dependency) as "quarantined" in our local run. The

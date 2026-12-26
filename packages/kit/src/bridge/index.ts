@@ -22,10 +22,10 @@ export type { BridgeResult, BridgeStatus, BridgeOutcome, KitEnvelope } from "./r
 export const DEFAULT_TIMEOUT_MS = 300_000;
 
 /** The kit's README install line. */
-export const KIT_INSTALL_COMMAND = "npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.6.7";
+export const KIT_INSTALL_COMMAND = "npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.7.0";
 
-/** v0.6.7 does not print the document the bridge reads; change the tag above with the first release that does. */
-export const KIT_TOO_OLD = "The bridge needs a sato-agent release newer than 0.6.7, one whose --json answer has a `sato_agent` block.";
+/** The bridge checks for the document, not a version number: v0.6.7 does not print it, v0.7.0 does. */
+export const KIT_TOO_OLD = "The bridge needs sato-agent 0.7.0 or later, one whose --json answer has a `sato_agent` block.";
 
 export type KitBridgeOptions = {
   /** The kit's program, or a program with its first arguments, such as ["node", "/path/bin/sato-agent.js"]. Default "sato-agent". */

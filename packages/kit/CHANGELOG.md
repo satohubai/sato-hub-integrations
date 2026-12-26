@@ -1,6 +1,6 @@
 # Changelog — @satohub/kit
 
-## Unreleased
+## 0.2.0 (2026-12-26)
 
 - **New: `@satohub/kit/bridge`, tools that drive an installed `sato-agent`.** A framework agent can use the
   command-line kit's wallet, limits and history. Read tools come by default; tools that spend have to be asked for.

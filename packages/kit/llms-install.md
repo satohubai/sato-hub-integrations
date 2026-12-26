@@ -1,9 +1,9 @@
 # Installing Sato Kit (@satohub/kit)
 
-Sato Kit runs locally as a stdio MCP server. Every install below pins **0.1**, so an upgrade is always a deliberate change.
+Sato Kit runs locally as a stdio MCP server. Every install below pins **0.2**, so an upgrade is always a deliberate change.
 
 ```bash
-npx -y @satohub/kit@0.1 mcp
+npx -y @satohub/kit@0.2 mcp
 ```
 
 Requirements: Node.js 20+ and npx. No API key. The network is **fork** by default; mainnet needs an
@@ -13,26 +13,26 @@ signer is what enforces limits.
 ## Claude Code
 
 ```bash
-claude mcp add sato-kit -- npx -y @satohub/kit@0.1 mcp
+claude mcp add sato-kit -- npx -y @satohub/kit@0.2 mcp
 ```
 
 Or install the plugin in this folder (`.claude-plugin/plugin.json` + `.mcp.json` + `skill/`).
 
 ## Cursor
 
-One-click: [Add Sato Kit to Cursor](cursor://anysphere.cursor-deeplink/mcp/install?name=sato-kit&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkBzYXRvaHViL2tpdEAwLjEiLCJtY3AiXX0=)
+One-click: [Add Sato Kit to Cursor](cursor://anysphere.cursor-deeplink/mcp/install?name=sato-kit&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkBzYXRvaHViL2tpdEAwLjIiLCJtY3AiXX0=)
 
-The `config` parameter is base64 of `{"command":"npx","args":["-y","@satohub/kit@0.1","mcp"]}`.
+The `config` parameter is base64 of `{"command":"npx","args":["-y","@satohub/kit@0.2","mcp"]}`.
 Or add to `~/.cursor/mcp.json`:
 
 ```json
-{ "mcpServers": { "sato-kit": { "command": "npx", "args": ["-y", "@satohub/kit@0.1", "mcp"] } } }
+{ "mcpServers": { "sato-kit": { "command": "npx", "args": ["-y", "@satohub/kit@0.2", "mcp"] } } }
 ```
 
 ## Codex
 
 ```bash
-codex mcp add sato-kit -- npx -y @satohub/kit@0.1 mcp
+codex mcp add sato-kit -- npx -y @satohub/kit@0.2 mcp
 ```
 
 Or use the plugin manifest in `.codex-plugin/plugin.json` (skills from `skill/`, server from `.mcp.json`).
@@ -44,7 +44,7 @@ Or use the plugin manifest in `.codex-plugin/plugin.json` (skills from `skill/`,
 ## Any MCP client
 
 ```json
-{ "command": "npx", "args": ["-y", "@satohub/kit@0.1", "mcp"] }
+{ "command": "npx", "args": ["-y", "@satohub/kit@0.2", "mcp"] }
 ```
 
 Started like this, with no signer configured, the server is in research mode: read, quote, preview,

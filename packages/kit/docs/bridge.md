@@ -17,15 +17,15 @@ sets of limits.
 
 ## Set up
 
-**The bridge needs a `sato-agent` release newer than 0.6.7**, one whose `--json` answer has a `sato_agent` block.
-0.6.7 does not print it: with that version the bridge runs nothing and says why. Job ids need a kit that lists the
-`job` command.
+**The bridge needs `sato-agent` 0.7.0 or later**, whose `--json` answer has a `sato_agent` block. The bridge checks
+for that block, not for a version number. 0.6.7 does not print it: with that version the bridge runs nothing and says
+why. Job ids need a kit that lists the `job` command.
 
 Install the kit, then have the owner run `sato-agent init` and set limits. The kit's README is the guide. Its install
-line, with the tag moved to such a release:
+line:
 
 ```
-npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.6.7
+npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.7.0
 ```
 
 ```ts
