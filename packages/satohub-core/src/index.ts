@@ -4,6 +4,7 @@ export * from "./verify.js";
 export * from "./custody.js";
 export * from "./guard.js";
 export * from "./scan.js";
+export * from "./swap.js";
 
 /**
  * The sentence every integration in this repo repeats, because a reader who
