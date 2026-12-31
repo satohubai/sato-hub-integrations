@@ -2,9 +2,10 @@
 
 ## 0.1.2
 
-- `--sato-agent-mcp` adds a `.mcp.json` that runs Sato Agent's local MCP server read-only (`sato-agent@0.8.0 mcp --read-only`).
-  Off by default; it creates no wallet.
-- A flag that takes no value is refused when it is given one, so `--i-accept-mainnet-risk=false` no longer accepts the risk.
+- `--sato-agent-mcp` adds a `sato-agent` entry to `.mcp.json`, creating it if needed: Sato Agent's local MCP server,
+  read-only (`sato-agent@0.8.0 mcp --read-only`). Off by default; it creates no wallet.
+- A flag that takes no value is refused when it is given one (`=false`, or a `false` or `true` right after it), so
+  `--i-accept-mainnet-risk=false` no longer accepts the risk and `--no-git=false` no longer turns git off.
 - README and `--help` say how this differs from `sato-agent`: this starts a new app, `sato-agent` adds to an agent you already have.
 - The published 0.1.1 README named itself 0.1.0. Tests now hold the README, `--version`, `--help` and this changelog to `package.json`.
 

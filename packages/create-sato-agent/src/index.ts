@@ -128,8 +128,6 @@ export function parseArgs(argv: string[]): Options {
     let value: string | undefined;
     const eq = name.indexOf("=");
     if (eq !== -1) { value = name.slice(eq + 1); name = name.slice(0, eq); }
-    if (name === "no-install") { o.install = false; continue; }
-    if (name === "no-git") { o.git = false; continue; }
     if (VALUE_FLAGS.has(name)) {
       if (value === undefined) {
         value = argv[++i];
@@ -138,11 +136,18 @@ export function parseArgs(argv: string[]): Options {
       (o as unknown as Record<string, unknown>)[name] = value;
       continue;
     }
+    const negated = name === "no-install" || name === "no-git";
     const key = BOOL_FLAGS[name];
-    if (!key) throw new Refusal("invalid_request", `unknown flag --${name}`, "cli.unknown_flag");
-    // `--flag=false` must not switch the flag on.
+    if (!negated && !key) throw new Refusal("invalid_request", `unknown flag --${name}`, "cli.unknown_flag");
+    // `--flag=false` and `--flag false` must not switch the flag on.
     if (value !== undefined) throw new Refusal("invalid_request", `--${name} takes no value`, "cli.flag_value");
-    (o as unknown as Record<string, unknown>)[key] = true;
+    const next = argv[i + 1];
+    if (next !== undefined && /^(true|false)$/i.test(next)) {
+      throw new Refusal("invalid_request", `--${name} takes no value; remove "${next}" (to use it in the goal, quote the whole goal)`, "cli.flag_value");
+    }
+    if (name === "no-install") o.install = false;
+    else if (name === "no-git") o.git = false;
+    else (o as unknown as Record<string, unknown>)[key!] = true;
   }
   if (positional.length) o.goal = positional.join(" ");
   return o;
@@ -280,7 +285,10 @@ function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-/** Adds Sato Agent's entry to the project's `.mcp.json`, keeping any server the template ships. */
+/**
+ * Adds Sato Agent's entry to the project's `.mcp.json`, creating the file if needed and keeping
+ * every other server in it. The exception: a `sato-agent` entry the template ships is replaced.
+ */
 function withSatoAgentMcp(files: FileOut[]): FileOut[] {
   const at = files.findIndex((f) => safeRelPath(f.path) === MCP_CONFIG_PATH);
   let config: unknown = {};
@@ -323,14 +331,17 @@ Usage: create-sato-agent "<goal>" [options]
   --dry-run                 print the plan, write nothing
   --json                    machine-readable output
   --offline                 copy the pinned template from GitHub; no server plan or manifest
-  --sato-agent-mcp          add ${MCP_CONFIG_PATH} with Sato Agent's local MCP server, read-only (off by default)
+  --sato-agent-mcp          adds a sato-agent entry to ${MCP_CONFIG_PATH}, creating it if needed:
+                            Sato Agent's local MCP server, read-only (off by default)
   --i-accept-mainnet-risk   required with --network mainnet when not confirming interactively
   --api <url>               create endpoint (default ${DEFAULT_API})
   --version                 print the version
   --help                    print this help
 
-create-sato-agent starts a new app. To add a wallet and actions to an agent you already
-have, use Sato Agent: npx -y sato-agent@${SATO_AGENT_VERSION} mcp --read-only
+create-sato-agent starts a new app. Sato Agent (sato-agent) adds a wallet and actions to
+an agent you already have. To try it read-first, have your MCP host run:
+  npx -y sato-agent@${SATO_AGENT_VERSION} mcp --read-only
+Setting up the actions: https://github.com/satohubai/sato-agent
 
 Exit codes: 0 ok, 2 refused, 1 error. The goal is sent to Sato Hub to pick a template and is not stored.
 `;
@@ -379,6 +390,9 @@ export async function main(io: Io): Promise<number> {
     const dirArg = opts.dir ?? slug(plan.template.id);
     const target = resolve(io.cwd, dirArg);
     if (!isEmptyDir(target)) throw new Refusal("dir_not_empty", `${dirArg} is not empty`, "cli.dir_not_empty");
+    // sato.create.json lists a sha256 per file; editing a .mcp.json it covers leaves that digest stale.
+    const planHas = (path: string) => plan.files.some((f) => safeRelPath(f.path) === path);
+    const staleDigest = opts.satoAgentMcp && planHas(MCP_CONFIG_PATH) && planHas("sato.create.json");
     if (opts.satoAgentMcp) plan.files = withSatoAgentMcp(plan.files);
     const paths = plan.files.map((f) => safeRelPath(f.path));
 
@@ -420,7 +434,8 @@ export async function main(io: Io): Promise<number> {
     } else {
       out(`\nCreated ${dirArg} from ${plan.template.id} (${plan.template.framework}).\n`);
       if (plan.env_names.length) out(`Set in .env: ${plan.env_names.join(", ")}\n`);
-      if (opts.satoAgentMcp) out(`Added ${MCP_CONFIG_PATH}: Sato Agent's local MCP server, read-only. Claude Code asks before it starts it.\n`);
+      if (opts.satoAgentMcp) out(`Added a sato-agent entry to ${MCP_CONFIG_PATH}, creating it if needed: Sato Agent's local MCP server, read-only. Claude Code asks before it starts it.\n`);
+      if (staleDigest) out(`sato.create.json records the sha256 of ${MCP_CONFIG_PATH} from before this edit, so that digest no longer matches the file.\n`);
       out(`\nNext:\n${nextAfter.map((c) => "  " + c).join("\n")}\n`);
       out(plan.last_green ? `\nThis template last passed its nightly checks on ${plan.last_green}. https://satohub.ai/status\n` : `\nNightly check status: not available. https://satohub.ai/status\n`);
     }

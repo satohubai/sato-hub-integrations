@@ -332,7 +332,8 @@ test("--sato-agent-mcp writes a read-only config, online and offline, and runs n
   }
   const human = mkIo(["goal", "--sato-agent-mcp", "--no-install", "--no-git", "--api", `${base}/api/create`]);
   assert.equal(await main(human.io), 0);
-  assert.match(human.out(), /Added \.mcp\.json: Sato Agent's local MCP server, read-only/);
+  assert.match(human.out(), /Added a sato-agent entry to \.mcp\.json, creating it if needed: Sato Agent's local MCP server, read-only/);
+  assert.doesNotMatch(human.out(), /sha256/, "no digest note when no manifest covers the file");
   human.cleanup();
 });
 
@@ -372,7 +373,7 @@ test("--sato-agent-mcp refuses a template .mcp.json it cannot read, and writes n
 });
 
 test("a flag that takes no value refuses one, so =false never switches it on", async () => {
-  for (const flag of ["--i-accept-mainnet-risk=false", "--sato-agent-mcp=false", "--yes=false"]) {
+  for (const flag of ["--i-accept-mainnet-risk=false", "--sato-agent-mcp=false", "--yes=false", "--no-git=false", "--no-install=false"]) {
     const before = seen.length;
     const t = mkIo(["goal", "--network", "mainnet", flag, "--json", "--api", `${base}/api/create`]);
     assert.equal(await main(t.io), 2, flag);
@@ -380,4 +381,68 @@ test("a flag that takes no value refuses one, so =false never switches it on", a
     assert.equal(seen.length, before, "no request was made");
     t.cleanup();
   }
+});
+
+test("a literal true or false after a flag that takes no value is refused, not read as the goal", async () => {
+  const flags = ["--i-accept-mainnet-risk", "--sato-agent-mcp", "--yes", "-y", "--dry-run", "--no-git", "--no-install"];
+  for (const flag of flags) {
+    for (const word of ["false", "true", "False"]) {
+      const before = seen.length;
+      const t = mkIo(["goal", "--network", "mainnet", "--json", "--api", `${base}/api/create`, flag, word]);
+      assert.equal(await main(t.io), 2, `${flag} ${word}`);
+      const r = JSON.parse(t.out());
+      assert.equal(r.rule, "cli.flag_value");
+      assert.match(r.message, /takes no value/);
+      assert.equal(seen.length, before, "no request was made");
+      t.cleanup();
+    }
+  }
+});
+
+test("a goal that starts with false still works before a flag, quoted after one, or after --", () => {
+  assert.equal(parseArgs(["false alarm bot", "--sato-agent-mcp"]).goal, "false alarm bot");
+  assert.equal(parseArgs(["--sato-agent-mcp", "false alarm bot"]).goal, "false alarm bot");
+  assert.equal(parseArgs(["false", "alarm", "bot", "--yes"]).goal, "false alarm bot");
+  assert.equal(parseArgs(["--yes", "--", "false", "alarm"]).goal, "false alarm");
+});
+
+test("--sato-agent-mcp keeps the server entry the Sato Hub create API ships", async () => {
+  const hub = { mcpServers: { satohub: { type: "http", url: "https://satohub.ai/api/mcp" } } };
+  const t = mkIo(["goal", "--sato-agent-mcp", "--json", "--no-install", "--no-git"],
+    serving([{ path: ".mcp.json", encoding: "utf8", content: JSON.stringify(hub, null, 2) + "\n" }]));
+  assert.equal(await main(t.io), 0, t.out());
+  const r = JSON.parse(t.out());
+  assert.deepEqual(JSON.parse(readFileSync(join(r.dir, ".mcp.json"), "utf8")), {
+    mcpServers: { satohub: hub.mcpServers.satohub, "sato-agent": { command: "npx", args: MCP_ARGS } },
+  });
+  t.cleanup();
+});
+
+test("rewriting a .mcp.json that sato.create.json covers is said, and the manifest is left alone", async () => {
+  const manifest = '{"schema":"sato.create/v1","files":[{"path":".mcp.json","sha256":"00"}]}\n';
+  const files = [
+    { path: ".mcp.json", encoding: "utf8", content: '{"mcpServers":{}}' },
+    { path: "sato.create.json", encoding: "utf8", content: manifest },
+  ];
+  const t = mkIo(["goal", "--sato-agent-mcp", "--no-install", "--no-git"], serving(files));
+  assert.equal(await main(t.io), 0);
+  assert.match(t.out(), /sato\.create\.json records the sha256 of \.mcp\.json from before this edit, so that digest no longer matches/);
+  assert.equal(readFileSync(join(t.cwd, "base-guarded-trader", "sato.create.json"), "utf8"), manifest);
+  t.cleanup();
+
+  const without = mkIo(["goal", "--no-install", "--no-git"], serving(files));
+  assert.equal(await main(without.io), 0);
+  assert.doesNotMatch(without.out(), /sha256/);
+  without.cleanup();
+
+  assert.match(pkgFile("README.md"), /`sato\.create\.json` records the sha256 of\s+`\.mcp\.json` from before this edit/);
+});
+
+test("--help says the read-only command is a way to try it, and links the action setup", async () => {
+  const h = mkIo(["--help"]);
+  await main(h.io);
+  h.cleanup();
+  assert.match(h.out(), new RegExp(`To try it read-first, have your MCP host run:\\s+npx -y sato-agent@${SATO_AGENT_VERSION.replaceAll(".", "\\.")} mcp --read-only`));
+  assert.match(h.out(), /Setting up the actions: https:\/\/github\.com\/satohubai\/sato-agent/);
+  assert.match(h.out(), /adds a sato-agent entry to \.mcp\.json, creating it if needed/);
 });

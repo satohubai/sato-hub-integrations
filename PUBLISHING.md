@@ -18,6 +18,8 @@ npm publish --access public -w create-sato-agent   # 2FA
 npm view create-sato-agent version                 # 0.1.2
 ```
 
+After publishing, bump `CREATE_CLI_VERSION` in the Sato Hub app (private).
+
 ## satohub-core 0.2.3 (stablecoin table: five real tokens 0.2.2 missed)
 
 0.2.2's table missed BNB Chain USDT (BSC-USD), Base's bridged USDT, Optimism's legacy USDT and

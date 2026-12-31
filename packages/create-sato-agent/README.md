@@ -41,12 +41,14 @@ Sato Hub does not store it. Requests carry the user agent `create-sato-agent/0.1
 | `--offline` | skip the API: download the templates repo at a pinned commit and copy `templates/<id>/<fw>/` as-is — no server plan, no signed manifest, `last_green` is `null` |
 | `--i-accept-mainnet-risk` | required with `--network mainnet` unless you confirm at an interactive prompt |
 | `--api <url>` | create endpoint (default `https://satohub.ai/api/create`) |
-| `--sato-agent-mcp` | add a `.mcp.json` that runs Sato Agent's local MCP server read-only (off by default) |
+| `--sato-agent-mcp` | adds a `sato-agent` entry to `.mcp.json`, creating it if needed: Sato Agent's local MCP server, read-only (off by default) |
 | `--version`, `--help` | print the version or the help |
 
 ## Sato Agent in the new project (optional)
 
-`--sato-agent-mcp` adds this to the project, with or without `--offline`:
+`--sato-agent-mcp` adds a `sato-agent` entry to `.mcp.json`, creating it if needed,
+with or without `--offline`. Other servers in the file are kept. In a new file it
+reads:
 
 ```json
 {
@@ -64,6 +66,9 @@ MCP host, copy the entry into its own config. `--read-only` serves tools that lo
 things up and none that signs or pays, and starting it creates no wallet. If this
 computer already has a Sato Agent wallet, those tools can show your MCP host its
 addresses, balances and limits.
+
+Without `--offline`, the project's `sato.create.json` records the sha256 of
+`.mcp.json` from before this edit, so that digest no longer matches the file.
 
 ## Agent and CI mode — it never prompts
 
