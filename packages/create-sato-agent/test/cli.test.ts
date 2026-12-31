@@ -399,6 +399,18 @@ test("a literal true or false after a flag that takes no value is refused, not r
   }
 });
 
+test("a no after the mainnet flag never accepts the risk", async () => {
+  for (const word of ["no", "No", "off", "0", "yes", "on", "1"]) {
+    const before = seen.length;
+    const t = mkIo(["goal", "--network", "mainnet", "--json", "--api", `${base}/api/create`, "--i-accept-mainnet-risk", word]);
+    assert.equal(await main(t.io), 2, word);
+    assert.equal(JSON.parse(t.out()).rule, "cli.flag_value");
+    assert.equal(seen.length, before, "no request was made");
+    t.cleanup();
+  }
+  assert.equal(parseArgs(["--yes", "no", "loss", "bot"]).goal, "no loss bot");
+});
+
 test("a goal that starts with false still works before a flag, quoted after one, or after --", () => {
   assert.equal(parseArgs(["false alarm bot", "--sato-agent-mcp"]).goal, "false alarm bot");
   assert.equal(parseArgs(["--sato-agent-mcp", "false alarm bot"]).goal, "false alarm bot");
