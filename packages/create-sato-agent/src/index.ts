@@ -143,9 +143,12 @@ export function parseArgs(argv: string[]): Options {
     if (value !== undefined) throw new Refusal("invalid_request", `--${name} takes no value`, "cli.flag_value");
     const next = argv[i + 1];
     // "no", "off" and "0" count too for the mainnet flag: they would otherwise accept the risk and join the goal.
-    const looksLikeValue = name === "i-accept-mainnet-risk" ? /^(true|false|yes|no|on|off|0|1)$/i : /^(true|false)$/i;
+    const mainnet = name === "i-accept-mainnet-risk";
+    const looksLikeValue = mainnet ? /^(true|false|yes|no|y|n|on|off|0|1)$/i : /^(true|false)$/i;
     if (next !== undefined && looksLikeValue.test(next)) {
-      throw new Refusal("invalid_request", `--${name} takes no value; remove "${next}" (if it starts your goal, put the goal before the flags)`, "cli.flag_value");
+      // Never tell someone who said no to just remove the word: the flag alone means yes.
+      const alone = mainnet ? "passing it accepts the risk. To decline, leave the flag out" : "passing it turns it on. If you don't want it, leave the flag out";
+      throw new Refusal("invalid_request", `--${name} takes no value: ${alone}. If "${next}" starts your goal, put the goal before the flags`, "cli.flag_value");
     }
     if (name === "no-install") o.install = false;
     else if (name === "no-git") o.git = false;
