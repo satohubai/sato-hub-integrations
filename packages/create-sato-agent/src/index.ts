@@ -140,14 +140,14 @@ export function parseArgs(argv: string[]): Options {
     const key = BOOL_FLAGS[name];
     if (!negated && !key) throw new Refusal("invalid_request", `unknown flag --${name}`, "cli.unknown_flag");
     // `--flag=false` and `--flag false` must not switch the flag on.
-    if (value !== undefined) throw new Refusal("invalid_request", `--${name} takes no value`, "cli.flag_value");
+    const mainnet = name === "i-accept-mainnet-risk";
+    // Never tell someone who said no to just remove the word: the flag alone means yes.
+    const alone = mainnet ? "passing it accepts the risk. To decline, leave the flag out" : "passing it is enough to apply it. If you don't want it, leave the flag out";
+    if (value !== undefined) throw new Refusal("invalid_request", `--${name} takes no value: ${alone}`, "cli.flag_value");
     const next = argv[i + 1];
     // "no", "off" and "0" count too for the mainnet flag: they would otherwise accept the risk and join the goal.
-    const mainnet = name === "i-accept-mainnet-risk";
     const looksLikeValue = mainnet ? /^(true|false|yes|no|y|n|on|off|0|1)$/i : /^(true|false)$/i;
     if (next !== undefined && looksLikeValue.test(next)) {
-      // Never tell someone who said no to just remove the word: the flag alone means yes.
-      const alone = mainnet ? "passing it accepts the risk. To decline, leave the flag out" : "passing it turns it on. If you don't want it, leave the flag out";
       throw new Refusal("invalid_request", `--${name} takes no value: ${alone}. If "${next}" starts your goal, put the goal before the flags`, "cli.flag_value");
     }
     if (name === "no-install") o.install = false;

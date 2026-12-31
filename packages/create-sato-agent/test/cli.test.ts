@@ -400,10 +400,11 @@ test("a literal true or false after a flag that takes no value is refused, not r
 });
 
 test("a one-word answer after the mainnet flag is refused, and the message says how to decline", async () => {
-  for (const word of ["no", "No", "n", "N", "off", "0", "false", "yes", "y", "on", "1"]) {
+  const spaced = ["no", "No", "n", "N", "off", "0", "false", "yes", "y", "on", "1"].map((word) => ["--i-accept-mainnet-risk", word]);
+  for (const args of [...spaced, ["--i-accept-mainnet-risk=false"], ["--i-accept-mainnet-risk=no"], ["--i-accept-mainnet-risk="]]) {
     const before = seen.length;
-    const t = mkIo(["goal", "--network", "mainnet", "--json", "--api", `${base}/api/create`, "--i-accept-mainnet-risk", word]);
-    assert.equal(await main(t.io), 2, word);
+    const t = mkIo(["goal", "--network", "mainnet", "--json", "--api", `${base}/api/create`, ...args]);
+    assert.equal(await main(t.io), 2, args.join(" "));
     const r = JSON.parse(t.out());
     assert.equal(r.rule, "cli.flag_value");
     assert.match(r.message, /passing it accepts the risk\. To decline, leave the flag out/);
