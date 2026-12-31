@@ -11,13 +11,21 @@ import { dirname, isAbsolute, join, normalize, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { readTarGz } from "./tar.js";
 
-export const VERSION = "0.1.1";
+export const VERSION = "0.1.2";
 export const USER_AGENT = `create-sato-agent/${VERSION}`;
 export const DEFAULT_API = "https://satohub.ai/api/create";
 /** The templates commit the --offline path copies from. Bumped by hand with each release. */
 export const TEMPLATES_SHA = "fe1b4cbf7dca74e8daed2035f841e97f18b9f707";
 export const TEMPLATES_TARBALL_URL = `https://codeload.github.com/satohubai/sato-agent-templates/tar.gz/${TEMPLATES_SHA}`;
 export const DEFAULT_OFFLINE_TEMPLATE = "base-guarded-trader";
+/** The `sato-agent` release `--sato-agent-mcp` pins. Bumped by hand with each release. */
+export const SATO_AGENT_VERSION = "0.8.0";
+export const MCP_CONFIG_PATH = ".mcp.json";
+/** `mcp` starts the local server; `--read-only` serves no tool that signs or pays. Keep both. */
+export const SATO_AGENT_MCP_SERVER = {
+  command: "npx",
+  args: ["-y", `sato-agent@${SATO_AGENT_VERSION}`, "mcp", "--read-only"],
+};
 
 export const FRAMEWORKS = ["plain-ts", "agentkit", "eliza", "ai-sdk", "claude-agent-sdk", "openai-agents"] as const;
 export const CHAINS = ["base", "base-sepolia", "solana"] as const;
@@ -73,6 +81,7 @@ export interface Options {
   json: boolean;
   offline: boolean;
   acceptMainnetRisk: boolean;
+  satoAgentMcp: boolean;
   api: string;
   help: boolean;
   version: boolean;
@@ -98,6 +107,7 @@ const BOOL_FLAGS: Record<string, keyof Options> = {
   json: "json",
   offline: "offline",
   "i-accept-mainnet-risk": "acceptMainnetRisk",
+  "sato-agent-mcp": "satoAgentMcp",
   help: "help",
   h: "help",
   version: "version",
@@ -106,7 +116,7 @@ const BOOL_FLAGS: Record<string, keyof Options> = {
 export function parseArgs(argv: string[]): Options {
   const o: Options = {
     yes: false, install: true, git: true, dryRun: false, json: false, offline: false,
-    acceptMainnetRisk: false, api: DEFAULT_API, help: false, version: false, flagsPassed: false,
+    acceptMainnetRisk: false, satoAgentMcp: false, api: DEFAULT_API, help: false, version: false, flagsPassed: false,
   };
   const positional: string[] = [];
   for (let i = 0; i < argv.length; i++) {
@@ -130,6 +140,8 @@ export function parseArgs(argv: string[]): Options {
     }
     const key = BOOL_FLAGS[name];
     if (!key) throw new Refusal("invalid_request", `unknown flag --${name}`, "cli.unknown_flag");
+    // `--flag=false` must not switch the flag on.
+    if (value !== undefined) throw new Refusal("invalid_request", `--${name} takes no value`, "cli.flag_value");
     (o as unknown as Record<string, unknown>)[key] = true;
   }
   if (positional.length) o.goal = positional.join(" ");
@@ -264,6 +276,27 @@ async function planOffline(opts: Options, io: Io): Promise<Plan> {
   return { template: { id, framework: fw }, files, env_names, next_commands: next, last_green: null, offline: true };
 }
 
+function isObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/** Adds Sato Agent's entry to the project's `.mcp.json`, keeping any server the template ships. */
+function withSatoAgentMcp(files: FileOut[]): FileOut[] {
+  const at = files.findIndex((f) => safeRelPath(f.path) === MCP_CONFIG_PATH);
+  let config: unknown = {};
+  const shipped = files[at];
+  if (shipped) {
+    const text = shipped.encoding === "base64" ? Buffer.from(shipped.content, "base64").toString("utf8") : shipped.content;
+    try { config = JSON.parse(text); } catch { config = null; }
+  }
+  if (!isObject(config) || (config.mcpServers !== undefined && !isObject(config.mcpServers))) {
+    throw new Refusal("mcp_config_unreadable", `the template's ${MCP_CONFIG_PATH} could not be read; run again without --sato-agent-mcp`, "cli.mcp_config");
+  }
+  const merged = { ...config, mcpServers: { ...(config.mcpServers as object | undefined), "sato-agent": SATO_AGENT_MCP_SERVER } };
+  const out: FileOut = { path: MCP_CONFIG_PATH, encoding: "utf8", content: JSON.stringify(merged, null, 2) + "\n" };
+  return shipped ? files.map((f, i) => (i === at ? out : f)) : [...files, out];
+}
+
 function isEmptyDir(p: string): boolean {
   return !existsSync(p) || readdirSync(p).length === 0;
 }
@@ -290,8 +323,14 @@ Usage: create-sato-agent "<goal>" [options]
   --dry-run                 print the plan, write nothing
   --json                    machine-readable output
   --offline                 copy the pinned template from GitHub; no server plan or manifest
+  --sato-agent-mcp          add ${MCP_CONFIG_PATH} with Sato Agent's local MCP server, read-only (off by default)
   --i-accept-mainnet-risk   required with --network mainnet when not confirming interactively
   --api <url>               create endpoint (default ${DEFAULT_API})
+  --version                 print the version
+  --help                    print this help
+
+create-sato-agent starts a new app. To add a wallet and actions to an agent you already
+have, use Sato Agent: npx -y sato-agent@${SATO_AGENT_VERSION} mcp --read-only
 
 Exit codes: 0 ok, 2 refused, 1 error. The goal is sent to Sato Hub to pick a template and is not stored.
 `;
@@ -340,6 +379,7 @@ export async function main(io: Io): Promise<number> {
     const dirArg = opts.dir ?? slug(plan.template.id);
     const target = resolve(io.cwd, dirArg);
     if (!isEmptyDir(target)) throw new Refusal("dir_not_empty", `${dirArg} is not empty`, "cli.dir_not_empty");
+    if (opts.satoAgentMcp) plan.files = withSatoAgentMcp(plan.files);
     const paths = plan.files.map((f) => safeRelPath(f.path));
 
     const nextCommands = [`cd ${dirArg}`, ...plan.next_commands];
@@ -380,6 +420,7 @@ export async function main(io: Io): Promise<number> {
     } else {
       out(`\nCreated ${dirArg} from ${plan.template.id} (${plan.template.framework}).\n`);
       if (plan.env_names.length) out(`Set in .env: ${plan.env_names.join(", ")}\n`);
+      if (opts.satoAgentMcp) out(`Added ${MCP_CONFIG_PATH}: Sato Agent's local MCP server, read-only. Claude Code asks before it starts it.\n`);
       out(`\nNext:\n${nextAfter.map((c) => "  " + c).join("\n")}\n`);
       out(plan.last_green ? `\nThis template last passed its nightly checks on ${plan.last_green}. https://satohub.ai/status\n` : `\nNightly check status: not available. https://satohub.ai/status\n`);
     }

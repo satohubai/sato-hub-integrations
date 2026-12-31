@@ -2,6 +2,22 @@
 
 Everything here is gated on an npm login this repo's build agent does not hold; everything short of that is done and checked in.
 
+## create-sato-agent 0.1.2 (`--sato-agent-mcp`, and the 0.1.1 README's stale version)
+
+The published 0.1.1 tarball's README says 0.1.0; its code matches the repo. 0.1.2 ships the corrected
+README, the `--sato-agent-mcp` flag and the refusal of `--flag=value` on flags that take none.
+
+Before publishing, check two hand-bumped pins in `packages/create-sato-agent/src/index.ts`:
+`TEMPLATES_SHA` (green `main` of `satohubai/sato-agent-templates`) and `SATO_AGENT_VERSION`
+(`npm view sato-agent version`; the README tests hold the README to it).
+
+```sh
+git checkout main && git pull && npm install
+npm run typecheck && npm test
+npm publish --access public -w create-sato-agent   # 2FA
+npm view create-sato-agent version                 # 0.1.2
+```
+
 ## satohub-core 0.2.3 (stablecoin table: five real tokens 0.2.2 missed)
 
 0.2.2's table missed BNB Chain USDT (BSC-USD), Base's bridged USDT, Optimism's legacy USDT and

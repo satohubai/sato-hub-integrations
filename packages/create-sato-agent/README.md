@@ -5,7 +5,14 @@ template that is checked nightly in
 [satohubai/sato-agent-templates](https://github.com/satohubai/sato-agent-templates);
 the CLI writes it into a new directory, runs `npm ci` and makes a first git commit.
 
-> **Status: 0.1.1.** The templates and each one's latest nightly result are listed at
+**A new app, or an agent you already have?**
+
+- `create-sato-agent` (this package) starts a new app from a template.
+- [`sato-agent`](https://github.com/satohubai/sato-agent) (Sato Agent, the onchain
+  agent kit) adds a wallet and actions to an agent you already have. To try it
+  read-first, have your MCP host run `npx -y sato-agent@0.8.0 mcp --read-only`.
+
+> **Status: 0.1.2.** The templates and each one's latest nightly result are listed at
 > [satohub.ai/templates](https://satohub.ai/templates) and [satohub.ai/status](https://satohub.ai/status).
 
 ```sh
@@ -15,7 +22,7 @@ npm create sato-agent -- "swap USDC to ETH on Base under a daily cap"
 ```
 
 The goal is sent to `POST https://satohub.ai/api/create` to choose a template.
-Sato Hub does not store it. Requests carry the user agent `create-sato-agent/0.1.1`.
+Sato Hub does not store it. Requests carry the user agent `create-sato-agent/0.1.2`.
 
 ## Options
 
@@ -34,6 +41,29 @@ Sato Hub does not store it. Requests carry the user agent `create-sato-agent/0.1
 | `--offline` | skip the API: download the templates repo at a pinned commit and copy `templates/<id>/<fw>/` as-is — no server plan, no signed manifest, `last_green` is `null` |
 | `--i-accept-mainnet-risk` | required with `--network mainnet` unless you confirm at an interactive prompt |
 | `--api <url>` | create endpoint (default `https://satohub.ai/api/create`) |
+| `--sato-agent-mcp` | add a `.mcp.json` that runs Sato Agent's local MCP server read-only (off by default) |
+| `--version`, `--help` | print the version or the help |
+
+## Sato Agent in the new project (optional)
+
+`--sato-agent-mcp` adds this to the project, with or without `--offline`:
+
+```json
+{
+  "mcpServers": {
+    "sato-agent": {
+      "command": "npx",
+      "args": ["-y", "sato-agent@0.8.0", "mcp", "--read-only"]
+    }
+  }
+}
+```
+
+Claude Code reads `.mcp.json` and asks before it starts the server; for another
+MCP host, copy the entry into its own config. `--read-only` serves tools that look
+things up and none that signs or pays, and starting it creates no wallet. If this
+computer already has a Sato Agent wallet, those tools can show your MCP host its
+addresses, balances and limits.
 
 ## Agent and CI mode — it never prompts
 

@@ -5,9 +5,12 @@ import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, existsSync, rmSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
-import { main, parseArgs, detectAgent, canPrompt, USER_AGENT, type Io } from "../src/index.js";
+import { main, parseArgs, detectAgent, canPrompt, USER_AGENT, VERSION, SATO_AGENT_VERSION, type Io } from "../src/index.js";
 
 const FIXTURE = readFileSync(new URL("../../test/fixtures/templates.tar.gz", import.meta.url));
+const pkgFile = (name: string) => readFileSync(new URL(`../../${name}`, import.meta.url), "utf8");
+const PKG_VERSION: string = JSON.parse(pkgFile("package.json")).version;
+const MCP_ARGS = ["-y", `sato-agent@${SATO_AGENT_VERSION}`, "mcp", "--read-only"];
 
 interface Seen { method: string; url: string; ua: string; body: any }
 let server: Server;
@@ -264,4 +267,117 @@ test("path traversal in server files is refused", async () => {
   assert.equal(await main(t.io), 1);
   assert.equal(JSON.parse(t.out()).error, "bad_path");
   t.cleanup();
+});
+
+test("the code, --version, --help, README and CHANGELOG all name package.json's version", async () => {
+  assert.equal(VERSION, PKG_VERSION);
+  assert.equal(USER_AGENT, `create-sato-agent/${PKG_VERSION}`);
+  const v = mkIo(["--version"]);
+  assert.equal(await main(v.io), 0);
+  assert.equal(v.out(), `${PKG_VERSION}\n`);
+  v.cleanup();
+  const h = mkIo(["--help"]);
+  assert.equal(await main(h.io), 0);
+  assert.equal(h.out().split("\n")[0], `create-sato-agent ${PKG_VERSION}`);
+  h.cleanup();
+
+  const readme = pkgFile("README.md");
+  const all = (re: RegExp) => [...readme.matchAll(re)].map((m) => m[1]!);
+  assert.deepEqual(all(/Status: (\d+\.\d+\.\d+)/g), [PKG_VERSION]);
+  const agents = all(/create-sato-agent\/(\d+\.\d+\.\d+)/g);
+  assert.ok(agents.length > 0);
+  for (const a of agents) assert.equal(a, PKG_VERSION, "user agent in README");
+  for (const pin of all(/create-sato-agent@([\d.]+)/g)) assert.ok(`${PKG_VERSION}.`.startsWith(`${pin}.`), `README pins create-sato-agent@${pin}`);
+  assert.equal(/^## (\S+)/m.exec(pkgFile("CHANGELOG.md"))?.[1], PKG_VERSION, "newest CHANGELOG entry");
+});
+
+test("README and --help tell the generator from sato-agent, and pin the release the generator writes", async () => {
+  const readme = pkgFile("README.md");
+  assert.match(readme, /`create-sato-agent` \(this package\) starts a new app/);
+  assert.match(readme, /adds a wallet and actions to an agent you already have/);
+  const h = mkIo(["--help"]);
+  await main(h.io);
+  h.cleanup();
+  for (const text of [readme, h.out()]) {
+    const pins = [...text.matchAll(/(?<!create-)sato-agent@([\d.]+\d)/g)].map((m) => m[1]);
+    assert.ok(pins.length > 0);
+    for (const pin of pins) assert.equal(pin, SATO_AGENT_VERSION);
+  }
+  const shown = JSON.parse(/```json\n(\{\n  "mcpServers"[\s\S]*?)\n```/.exec(readme)![1]!);
+  assert.deepEqual(shown.mcpServers["sato-agent"], { command: "npx", args: MCP_ARGS });
+});
+
+test("no .mcp.json unless --sato-agent-mcp is passed", async () => {
+  for (const extra of [["--api", `${base}/api/create`], ["--offline"]]) {
+    const t = mkIo(["goal with sato agent mcp", "--json", "--no-install", "--no-git", ...extra]);
+    assert.equal(await main(t.io), 0, t.out());
+    const r = JSON.parse(t.out());
+    assert.ok(!r.files_written.includes(".mcp.json"));
+    assert.equal(existsSync(join(r.dir, ".mcp.json")), false);
+    t.cleanup();
+  }
+});
+
+test("--sato-agent-mcp writes a read-only config, online and offline, and runs nothing for it", async () => {
+  for (const extra of [["--api", `${base}/api/create`], ["--offline"]]) {
+    const t = mkIo(["goal", "--sato-agent-mcp", "--json", "--no-install", "--no-git", ...extra]);
+    assert.equal(await main(t.io), 0, t.out());
+    const r = JSON.parse(t.out());
+    assert.ok(r.files_written.includes(".mcp.json"));
+    assert.deepEqual(JSON.parse(readFileSync(join(r.dir, ".mcp.json"), "utf8")), {
+      mcpServers: { "sato-agent": { command: "npx", args: MCP_ARGS } },
+    });
+    assert.deepEqual(t.calls, [], "no init, no wallet, no child process");
+    t.cleanup();
+  }
+  const human = mkIo(["goal", "--sato-agent-mcp", "--no-install", "--no-git", "--api", `${base}/api/create`]);
+  assert.equal(await main(human.io), 0);
+  assert.match(human.out(), /Added \.mcp\.json: Sato Agent's local MCP server, read-only/);
+  human.cleanup();
+});
+
+test("--sato-agent-mcp --dry-run lists .mcp.json and writes nothing", async () => {
+  const t = mkIo(["goal", "--sato-agent-mcp", "--dry-run", "--json", "--api", `${base}/api/create`]);
+  assert.equal(await main(t.io), 0);
+  const r = JSON.parse(t.out());
+  assert.ok(r.files.includes(".mcp.json"));
+  assert.equal(existsSync(r.dir), false);
+  t.cleanup();
+});
+
+function serving(files: unknown[]): Partial<Io> {
+  return { fetch: (async () => new Response(JSON.stringify({ ...OK_RESPONSE, files }), { status: 200 })) as typeof fetch };
+}
+
+test("--sato-agent-mcp keeps a server the template ships", async () => {
+  const own = { mcpServers: { docs: { command: "node", args: ["docs.js"] }, "sato-agent": { command: "sato-agent", args: [] } } };
+  const t = mkIo(["goal", "--sato-agent-mcp", "--json", "--no-install", "--no-git"],
+    serving([{ path: "./.mcp.json", encoding: "base64", content: Buffer.from(JSON.stringify(own)).toString("base64") }]));
+  assert.equal(await main(t.io), 0, t.out());
+  const r = JSON.parse(t.out());
+  assert.deepEqual(r.files_written, [".mcp.json"]);
+  const written = JSON.parse(readFileSync(join(r.dir, ".mcp.json"), "utf8"));
+  assert.deepEqual(written.mcpServers.docs, own.mcpServers.docs);
+  assert.deepEqual(written.mcpServers["sato-agent"], { command: "npx", args: MCP_ARGS });
+  t.cleanup();
+});
+
+test("--sato-agent-mcp refuses a template .mcp.json it cannot read, and writes nothing", async () => {
+  const t = mkIo(["goal", "--sato-agent-mcp", "--json", "--no-install", "--no-git"],
+    serving([{ path: ".mcp.json", encoding: "utf8", content: "not json" }]));
+  assert.equal(await main(t.io), 2);
+  assert.equal(JSON.parse(t.out()).rule, "cli.mcp_config");
+  assert.equal(existsSync(join(t.cwd, "base-guarded-trader")), false);
+  t.cleanup();
+});
+
+test("a flag that takes no value refuses one, so =false never switches it on", async () => {
+  for (const flag of ["--i-accept-mainnet-risk=false", "--sato-agent-mcp=false", "--yes=false"]) {
+    const before = seen.length;
+    const t = mkIo(["goal", "--network", "mainnet", flag, "--json", "--api", `${base}/api/create`]);
+    assert.equal(await main(t.io), 2, flag);
+    assert.equal(JSON.parse(t.out()).rule, "cli.flag_value");
+    assert.equal(seen.length, before, "no request was made");
+    t.cleanup();
+  }
 });
